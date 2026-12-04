@@ -6,11 +6,12 @@ import pytest
 import uvicorn
 from mcp.types import LATEST_PROTOCOL_VERSION
 
-from postoffice import auth, cli, db
+from postoffice import auth, cli, db, server
 from tests.helpers import add_repo, audit_rows, call, execute, issue, mcp_session
 
 INPUT_FREE_TOOLS = {"whoami", "list_boxes", "list_repos"}
-TOOL_NAMES = INPUT_FREE_TOOLS | {"send", "check_box"}
+MARK_TOOLS = {"read", "ack"}
+TOOL_NAMES = INPUT_FREE_TOOLS | MARK_TOOLS | {"send", "check_box", "get_thread"}
 MCP_HEADERS = {
     "Accept": "application/json, text/event-stream",
     "Content-Type": "application/json",
@@ -84,7 +85,7 @@ async def test_lists_exactly_the_tools_and_whoami_names_the_box(url):
     async with mcp_session(url, issue("claude_code")) as (session, _):
         tools = await session.list_tools()
         assert {tool.name for tool in tools.tools} == TOOL_NAMES
-        assert len(tools.tools) == 5
+        assert len(tools.tools) == 8
         assert await call(session, "whoami") == {
             "box_id": "claude_code",
             "current_repo": None,
@@ -200,15 +201,153 @@ def test_identity_comes_from_each_request_not_the_session(url):
     session_id = open_session(url, token_a)
 
     response = raw_whoami(url, token_b, session_id)
-    assert response.status_code == 200
-    content = rpc_message(response)["result"]["structuredContent"]
-    assert content["box_id"] == "troy"
-    assert audit_rows()[-1][:2] == ("troy", "whoami")
+    assert response.status_code == 403
+    assert not any(row[0] == "troy" for row in audit_rows())
 
     response = raw_whoami(url, token_a, session_id)
     assert rpc_message(response)["result"]["structuredContent"]["box_id"] == (
         "claude_code"
     )
+
+
+def assert_forbidden(response: httpx.Response, session_id: str) -> None:
+    assert response.status_code == 403
+    assert response.json() == {"error": "forbidden"}
+    assert not any(name in response.text for name in TOOL_NAMES)
+    assert not any(box in response.text for box in ("claude_code", "troy"))
+    assert session_id not in response.text
+
+
+def session_request(
+    url: str, method: str, token: str, session_id: str
+) -> httpx.Response:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "text/event-stream",
+        "mcp-session-id": session_id,
+        "mcp-protocol-version": LATEST_PROTOCOL_VERSION,
+    }
+    return httpx.request(method, f"{url}/mcp", headers=headers, timeout=10)
+
+
+def whoami_box(url: str, token: str, session_id: str) -> str:
+    response = raw_whoami(url, token, session_id)
+    assert response.status_code == 200
+    box_id: str = rpc_message(response)["result"]["structuredContent"]["box_id"]
+    return box_id
+
+
+def test_cross_box_post_is_403_with_no_audit_row(url):
+    session_id = open_session(url, issue("claude_code"))
+    token_b = issue("troy")
+    before = audit_rows()
+    assert_forbidden(raw_whoami(url, token_b, session_id), session_id)
+    assert audit_rows() == before
+
+
+def test_cross_box_get_is_403(url):
+    session_id = open_session(url, issue("claude_code"))
+    response = session_request(url, "GET", issue("troy"), session_id)
+    assert_forbidden(response, session_id)
+
+
+def test_cross_box_delete_is_403_and_keeps_the_session(url):
+    token_a = issue("claude_code")
+    session_id = open_session(url, token_a)
+    response = session_request(url, "DELETE", issue("troy"), session_id)
+    assert_forbidden(response, session_id)
+    assert whoami_box(url, token_a, session_id) == "claude_code"
+
+
+def test_replaced_token_of_the_same_box_keeps_the_session(url):
+    token_a1 = issue("claude_code")
+    session_id = open_session(url, token_a1)
+    conn = db.connect()
+    try:
+        with conn:
+            auth.revoke(conn, auth.hash_token(token_a1))
+    finally:
+        conn.close()
+    token_a2 = issue("claude_code")
+    assert whoami_box(url, token_a2, session_id) == "claude_code"
+
+
+@pytest.mark.parametrize("revoked", [True, False])
+def test_bad_token_on_a_bound_session_is_401_not_403(url, revoked):
+    token_a = issue("claude_code")
+    session_id = open_session(url, token_a)
+    token = token_a if revoked else "po_" + "x" * 43
+    if revoked:
+        conn = db.connect()
+        try:
+            with conn:
+                auth.revoke(conn, auth.hash_token(token_a))
+        finally:
+            conn.close()
+    before = audit_rows()
+    assert raw_whoami(url, token, session_id).status_code == 401
+    added = audit_rows()[len(before) :]
+    assert [row[:2] for row in added] == [(None, "auth_fail")]
+
+
+def test_owner_delete_drops_the_binding(url):
+    token_a = issue("claude_code")
+    session_id = open_session(url, token_a)
+    assert session_request(url, "DELETE", token_a, session_id).status_code == 200
+    assert raw_whoami(url, issue("troy"), session_id).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_sdk_404_on_a_session_drops_the_binding(postoffice_home):
+    ended = set()
+
+    async def sdk(scope, receive, send):
+        headers = dict(scope["headers"])
+        session_id = headers.get(b"mcp-session-id")
+        status = 404 if session_id in ended else 200
+        response_headers = [] if session_id else [(b"mcp-session-id", b"s1")]
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": response_headers,
+            }
+        )
+        await send({"type": "http.response.body", "body": b""})
+
+    app = server.AuthMiddleware(sdk, postoffice_home)
+    tokens = {box: issue(box) for box in ("claude_code", "troy")}
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+
+        async def request(box: str, session_id: str | None = None) -> int:
+            headers = {"Authorization": f"Bearer {tokens[box]}"}
+            if session_id is not None:
+                headers["mcp-session-id"] = session_id
+            return (await client.post("/mcp", headers=headers)).status_code
+
+        assert await request("claude_code") == 200
+        assert await request("troy", "s1") == 403
+        ended.add(b"s1")
+        assert await request("claude_code", "s1") == 404
+        assert await request("troy", "s1") == 404
+
+
+def test_any_repeated_session_id_of_another_box_is_403(url):
+    session_id = open_session(url, issue("claude_code"))
+    token_b = issue("troy")
+    other_session = open_session(url, token_b)
+    for values in ([session_id, other_session], [other_session, session_id]):
+        headers = [
+            *MCP_HEADERS.items(),
+            ("Authorization", f"Bearer {token_b}"),
+            ("mcp-protocol-version", LATEST_PROTOCOL_VERSION),
+            *(("mcp-session-id", value) for value in values),
+        ]
+        response = httpx.post(
+            f"{url}/mcp", json=TOOLS_LIST, headers=headers, timeout=10
+        )
+        assert_forbidden(response, session_id)
 
 
 def test_repo_comes_from_each_request_not_the_session(url, tmp_path):
@@ -295,7 +434,7 @@ async def test_instructions_schemas_and_hints(url):
             assert tool.outputSchema is not None
             assert tool.annotations is not None
             assert tool.annotations.openWorldHint is False
-        for name in INPUT_FREE_TOOLS | {"check_box"}:
+        for name in INPUT_FREE_TOOLS | {"check_box", "get_thread"}:
             annotations = tools[name].annotations
             assert annotations is not None
             assert annotations.readOnlyHint is True
@@ -306,6 +445,14 @@ async def test_instructions_schemas_and_hints(url):
         assert annotations.readOnlyHint is False
         assert annotations.idempotentHint is False
         assert annotations.destructiveHint is False
+        for name in MARK_TOOLS:
+            annotations = tools[name].annotations
+            assert annotations is not None
+            assert annotations.readOnlyHint is False
+            assert annotations.idempotentHint is True
+            assert annotations.destructiveHint is False
+        for name in MARK_TOOLS | {"get_thread"}:
+            assert "untrusted" in (tools[name].description or "")
         result = await session.call_tool("whoami", {})
         assert result.structuredContent is not None
 

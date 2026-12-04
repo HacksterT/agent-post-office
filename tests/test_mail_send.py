@@ -1,36 +1,11 @@
 import hashlib
 import sqlite3
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
 from postoffice import db, mail
-
-TEXT = [{"text": "hi"}]
-
-
-@pytest.fixture
-def conn() -> Iterator[sqlite3.Connection]:
-    connection = db.connect()
-    with connection:
-        for repo_id in ("repo-a", "repo-b"):
-            connection.execute(
-                "INSERT INTO repos (repo_id, path) VALUES (?, ?)",
-                (repo_id, f"/checkouts/{repo_id}"),
-            )
-    try:
-        yield connection
-    finally:
-        connection.close()
-
-
-def send(conn: sqlite3.Connection, sender: str, **kwargs: Any) -> mail.SendResult:
-    kwargs.setdefault("to", "claude_desktop")
-    kwargs.setdefault("summary", "hello")
-    kwargs.setdefault("parts", TEXT)
-    with conn:
-        return mail.send(conn, sender, **kwargs)
+from tests.helpers import add_blob, deliveries, send
 
 
 def rejected(conn: sqlite3.Connection, sender: str = "troy", **kwargs: Any) -> str:
@@ -58,26 +33,6 @@ def message(conn: sqlite3.Connection, message_id: str) -> sqlite3.Row:
     finally:
         conn.row_factory = None
     return row
-
-
-def deliveries(conn: sqlite3.Connection, message_id: str) -> list[Any]:
-    return conn.execute(
-        "SELECT recipient_box, recipient_repo, read_at, acked_at, notified_at"
-        " FROM deliveries WHERE message_id = ? ORDER BY recipient_box",
-        (message_id,),
-    ).fetchall()
-
-
-def add_blob(conn: sqlite3.Connection) -> str:
-    blob_id = hashlib.sha256(b"file body").hexdigest()
-    with conn:
-        conn.execute(
-            "INSERT INTO blobs (blob_id, filename, media_type, size_bytes,"
-            " uploaded_by, created_at) VALUES (?, 'x.md', 'text/markdown', 9,"
-            " 'troy', ?)",
-            (blob_id, db.utc_now()),
-        )
-    return blob_id
 
 
 def test_sender_is_the_given_box_whatever_the_parts_say(conn):

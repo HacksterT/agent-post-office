@@ -1,28 +1,12 @@
 """Sender stamping and repo isolation, end to end through the MCP client."""
 
-from pathlib import Path
 from typing import Any
 
 import pytest
 from mcp import ClientSession
-from mcp.types import CallToolResult
 
 from postoffice import db
-from tests.helpers import add_repo, audit_rows, call, execute, issue, mcp_session
-
-REPO_HEADER = "X-PostOffice-Repo-Path"
-
-
-@pytest.fixture
-def repos(tmp_path: Path) -> dict[str, dict[str, str]]:
-    """Register repo-a and repo-b; return the session headers selecting each."""
-    headers = {}
-    for repo_id in ("repo-b", "repo-a"):
-        checkout = tmp_path / "checkouts" / repo_id
-        checkout.mkdir(parents=True)
-        add_repo(repo_id, checkout)
-        headers[repo_id] = {REPO_HEADER: str(checkout)}
-    return headers
+from tests.helpers import audit_rows, call, execute, issue, mcp_session, text_of
 
 
 def rows(sql: str) -> list[Any]:
@@ -39,12 +23,6 @@ def counts() -> tuple[int, int, int]:
         rows("SELECT count(*) FROM deliveries")[0][0],
         rows("SELECT count(*) FROM audit_log")[0][0],
     )
-
-
-def text_of(result: CallToolResult) -> str:
-    [block] = result.content
-    assert block.type == "text"
-    return block.text
 
 
 async def inbox(session: ClientSession, **arguments: Any) -> list[str]:
