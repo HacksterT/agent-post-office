@@ -1,0 +1,38 @@
+"""Identifiers: ULIDs for rows, short ids a human can type."""
+
+import secrets
+import threading
+import time
+
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+SHORT_ALPHABET = "abcdefghijkmnopqrstuvwxyz"
+
+_lock = threading.Lock()
+_last = 0
+
+
+def new_ulid() -> str:
+    """Return a 26-character ULID: 48-bit Unix ms timestamp, then 80 random bits.
+
+    Monotonic: an id made in the same millisecond as the previous one (or after
+    the clock steps back) is the previous id plus one, so ids sort in creation
+    order.
+    """
+    global _last
+    ms = time.time_ns() // 1_000_000
+    with _lock:
+        if ms <= _last >> 80:
+            value = _last + 1
+        else:
+            value = ms << 80 | secrets.randbits(80)
+        _last = value
+    chars = []
+    for _ in range(26):
+        chars.append(CROCKFORD[value & 0x1F])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+def short_id() -> str:
+    """Return 5 random lowercase letters without 'l'."""
+    return "".join(secrets.choice(SHORT_ALPHABET) for _ in range(5))

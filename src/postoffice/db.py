@@ -1,0 +1,52 @@
+"""The SQLite store: opening it, its schema and seed, and timestamps."""
+
+import os
+import sqlite3
+from datetime import UTC, datetime
+from importlib import resources
+from pathlib import Path
+
+from postoffice import config
+
+SCHEMA_VERSION = 1
+
+# Boxes present in every new store (Phase 1).
+SEED_SQL = """
+INSERT OR IGNORE INTO boxes (box_id, display_name, notify_kind, active) VALUES
+  ('claude_code', 'Claude Code', 'none', 1),
+  ('claude_desktop', 'Claude Desktop', 'none', 1),
+  ('troy', 'Troy', 'none', 1);
+"""
+
+
+def utc_now() -> str:
+    """Return the current UTC time as ISO 8601 with milliseconds and a Z suffix."""
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
+    """Open the store in `home` (default: the data home), creating it if missing.
+
+    The schema is applied on every open; it is idempotent. A new store
+    (user_version 0) also gets the seed boxes, in the same transaction that
+    sets user_version.
+    """
+    home = Path(home) if home is not None else config.data_home()
+    home.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(home / "postoffice.db")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        schema = resources.files("postoffice").joinpath("schema.sql").read_text()
+        seed = SEED_SQL if version == 0 else ""
+        conn.executescript(
+            f"BEGIN IMMEDIATE;\n{schema}\n{seed}\n"
+            f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
+        )
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        conn.close()
+        raise
+    return conn
