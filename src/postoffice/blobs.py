@@ -3,7 +3,8 @@
 `put_file` and `get_file` in `server` call these. Neither function commits
 or writes the audit log; the tool does both, as in `mail`. Errors are
 mail.MailError, or mail.SecretFound for a secret match, so the tools
-surface them the way they surface mail errors.
+surface them the way they surface mail errors. A filesystem failure under
+blobs/ is MailError(STORE_UNAVAILABLE), which holds no path.
 """
 
 import base64
@@ -33,6 +34,7 @@ CONTROL_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
 SEPARATOR_PATTERN = re.compile(r"[/\\]")
 # A temp file's name starts with a dot, so it is never a 64-hex blob id.
 TEMP_PREFIX = ".tmp-"
+STORE_UNAVAILABLE = "file store unavailable"
 
 
 class FileMeta(TypedDict):
@@ -121,7 +123,8 @@ def put(
     FILE_MAX_BYTES, an allowed media type, a usable base name, strict UTF-8,
     and no secret pattern in the text or the base name. Identical content is
     stored once; its first uploader, filename and media type are kept.
-    Doesn't commit or audit.
+    A filesystem failure raises MailError(STORE_UNAVAILABLE). Doesn't commit
+    or audit.
     """
     if len(data) > FILE_MAX_BYTES:
         raise mail.MailError(
@@ -140,13 +143,16 @@ def put(
 
     blob_id = hashlib.sha256(data).hexdigest()
     directory = blob_dir(home)
-    directory.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(directory, 0o700)
     path = directory / blob_id
-    if path.exists():
-        os.chmod(path, 0o600)
-    else:
-        _write(directory, path, data)
+    try:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+        if path.exists():
+            os.chmod(path, 0o600)
+        else:
+            _write(directory, path, data)
+    except OSError:
+        raise mail.MailError(STORE_UNAVAILABLE) from None
     conn.execute(
         "INSERT OR IGNORE INTO blobs (blob_id, filename, media_type, size_bytes,"
         " uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -164,7 +170,8 @@ def get(
     """Return a blob `box` may see, with its stored metadata and bytes.
 
     Raises MailError(NOT_FOUND) for a malformed, unknown or invisible id and
-    for a blob whose file is missing. Doesn't commit or audit.
+    for a blob whose file is missing, and MailError(STORE_UNAVAILABLE) for
+    any other filesystem failure reading it. Doesn't commit or audit.
     """
     sender_box = mail.blob_visible_to(conn, box, blob_id)
     if sender_box is None:
@@ -177,6 +184,8 @@ def get(
         data = (blob_dir(home) / blob_id).read_bytes()
     except FileNotFoundError:
         raise mail.MailError(mail.NOT_FOUND) from None
+    except OSError:
+        raise mail.MailError(STORE_UNAVAILABLE) from None
     meta = FileMeta(
         filename=filename,
         media_type=media_type,

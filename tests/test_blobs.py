@@ -107,16 +107,42 @@ def test_dedupe_keeps_one_file_one_row_and_the_first_uploader(conn, postoffice_h
 
 
 def test_failed_rename_leaves_no_file(conn, postoffice_home, monkeypatch):
+    blobs_path = str(postoffice_home / "blobs")
+
     def fail(*args: Any) -> None:
-        raise OSError("rename failed")
+        raise PermissionError(13, "Permission denied", blobs_path)
 
     monkeypatch.setattr(os, "replace", fail)
-    with pytest.raises(OSError, match="rename failed"):
+    with pytest.raises(mail.MailError) as error:
         put(conn, postoffice_home)
+    assert str(error.value) == blobs.STORE_UNAVAILABLE
+    assert blobs_path not in str(error.value) and "Errno" not in str(error.value)
     blob_id = hashlib.sha256(NOTES).hexdigest()
     assert not (postoffice_home / "blobs" / blob_id).exists()
     assert stored_files(postoffice_home) == []
     assert rows(conn) == []
+
+
+def test_put_into_a_broken_store_is_unavailable(conn, postoffice_home):
+    (postoffice_home / "blobs").write_bytes(b"not a directory")
+    with pytest.raises(mail.MailError) as error:
+        put(conn, postoffice_home)
+    assert str(error.value) == blobs.STORE_UNAVAILABLE
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__ is True
+    assert rows(conn) == []
+
+
+def test_get_from_a_broken_store_is_unavailable(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, box="troy")
+    path = postoffice_home / "blobs" / blob_id
+    os.unlink(path)
+    path.mkdir()
+    with pytest.raises(mail.MailError) as error:
+        get(conn, postoffice_home, "troy", blob_id)
+    assert str(error.value) == blobs.STORE_UNAVAILABLE
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__ is True
 
 
 def test_upload_over_the_cap_is_rejected(conn, postoffice_home):
