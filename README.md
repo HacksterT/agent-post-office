@@ -10,11 +10,14 @@ Features are built by a software factory that runs inside
 [Claude Code](https://claude.com/claude-code). Each GitHub issue labeled
 `factory` goes through intake, spec, build, automated checks, review and
 approval, and ends as one pull request. The approver merges what it is sure of
-and leaves the rest labeled `factory:needs-human` for a maintainer.
+and leaves the rest labeled `factory:needs-human` for a maintainer. Leftovers
+that reviewers notice along the way are captured as small stories in `tasks/`
+and filed as new issues.
 
 ```
 /factory run          build every open issue labeled `factory`
 /factory run <n>      build issue #n now
+/factory plan <what>  plan a feature into stories in tasks/, one issue per story
 /factory <anything>   ask about jobs, give feedback, or file a feature
 ```
 
@@ -28,5 +31,6 @@ opening an issue never starts a build on its own.
 
 ## License
 
-See [`NOTICE.md`](NOTICE.md) for the third-party software factory, which is
-licensed under GPLv3.
+[MIT](LICENSE), except the software factory files listed in
+[`NOTICE.md`](NOTICE.md), which are adapted from a third-party project and
+remain under [GPLv3](LICENSES/GPL-3.0.txt).

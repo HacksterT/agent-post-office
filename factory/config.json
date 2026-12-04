@@ -6,8 +6,11 @@
   "labels": {
     "queue": "factory",
     "needs_info": "factory:needs-info",
-    "needs_human": "factory:needs-human"
+    "needs_human": "factory:needs-human",
+    "planned": "factory:planned",
+    "parked": "factory:parked"
   },
+  "parking": { "max_per_job": 3 },
   "routing": {
     "low":    { "code": "haiku" },
     "medium": { "code": "sonnet" },

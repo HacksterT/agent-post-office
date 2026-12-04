@@ -31,6 +31,12 @@ What the project is for: Agent Post Office's purpose and scope are defined in
 `docs/DESIGN.md`. Accept only work that serves that design. If `docs/DESIGN.md`
 doesn't exist yet, nothing can be judged to fit: answer NEEDS-INFO.
 
+When the issue body in `issue.md` begins with `Story file:`, the factory filed the issue from a
+story in `tasks/`. `Kind: planned story` came from a plan the maintainer
+approved; `Kind: parked item` is a follow-up from an earlier job. The story is
+the brief: accept it unless the code or the design no longer supports it, or
+the work is already done. Rescope only when it can't land as one PR.
+
 - **ACCEPT** when the request is clear, fits the project, and can be built and
   reviewed as one pull request. If it is too big, accept a smaller first slice
   that is useful on its own, and say what you left out. If it is vague but the

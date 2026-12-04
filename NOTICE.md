@@ -15,6 +15,7 @@ These paths are covered by that license:
 factory/bin/job
 factory/bin/gate
 factory/bin/route
+factory/bin/tasks
 factory/checks.sh
 factory/config.json
 factory/dashboard.html
@@ -28,5 +29,13 @@ Local modifications, made 2026-12-04:
   intake runs on that model) and the `claude-sonnet-5-5` cache-read price
   corrected to $0.10/MTok.
 - `factory/checks.sh`: placeholder replaced with this project's checks.
-- `.claude/agents/intake.md` and `.claude/agents/approver.md`: tailored to this
-  project, as the upstream install instructions direct.
+- `.claude/agents/intake.md`, `.claude/agents/spec-writer.md` and
+  `.claude/agents/approver.md`: tailored to this project; the approver's
+  escalation rules loosened for an experimental repository.
+- `.claude/skills/factory/SKILL.md`: added `/factory plan` and the park step;
+  port text follows `config.json`.
+- Added `.claude/agents/parker.md` and `factory/bin/tasks`, which turn story
+  files in `tasks/` into GitHub issues.
+
+Everything else in this repository is under the MIT license in
+[`LICENSE`](LICENSE).

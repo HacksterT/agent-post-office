@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Story files in tasks/ become GitHub issues the factory builds.
+
+Usage:
+  tasks open                         print the tasks worktree's path, creating it
+                                     on a fresh factory/tasks-<time> branch from origin/<base>
+  tasks land "<title>"               commit the worktree's tasks/ changes, merge them
+                                     through a PR, remove the worktree, then `file`
+  tasks file [--dry-run] [--ref REF] file one issue per open story on REF
+                                     (default origin/<base>) that has none yet
+  tasks pending                      jobs with a decision.md and no parked.md, in a
+                                     final stage: the parker hasn't run for them
+
+Stories are prd-creator F##-S## files in tasks/ or tasks/backlog/, never
+tasks/completed/. An issue belongs to a story when its title starts with the
+story id, so `file` is safe to run again. Planned stories get the queue label
+plus labels.planned; parking-lot items (front matter `type: parking-lot-item`)
+get labels.parked.
+
+All story writing happens in .worktrees/tasks, never in the main checkout,
+and `land` refuses any change outside tasks/.
+"""
+
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+FACTORY = REPO / "factory"
+JOBS = FACTORY / "jobs"
+CONFIG = json.loads((FACTORY / "config.json").read_text())
+LABELS = CONFIG["labels"]
+BASE = CONFIG["base_branch"]
+WORKTREE = REPO / ".worktrees" / "tasks"
+STORY = re.compile(r"^tasks/(?:backlog/)?(F\d\d-S\d\d)-[^/]+\.md$")
+FINAL = {"merged", "needs-human"}
+
+
+def die(msg):
+    print(f"tasks: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(cmd, cwd=REPO, check=True, stdin=None):
+    res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, input=stdin)
+    if check and res.returncode != 0:
+        die(f"`{' '.join(cmd)}` failed: {(res.stderr or res.stdout).strip()}")
+    return res
+
+
+def git(*args, cwd=REPO, check=True):
+    return run(["git", *args], cwd=cwd, check=check)
+
+
+def worktree_branch():
+    for block in git("worktree", "list", "--porcelain").stdout.split("\n\n"):
+        lines = dict(l.split(" ", 1) for l in block.splitlines() if " " in l)
+        if Path(lines.get("worktree", "")).resolve() == WORKTREE.resolve():
+            return lines.get("branch", "").removeprefix("refs/heads/")
+    return None
+
+
+def cmd_open():
+    if worktree_branch() is None:
+        git("fetch", "origin", BASE)
+        branch = "factory/tasks-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        git("worktree", "add", "-b", branch, str(WORKTREE), f"origin/{BASE}")
+    for d in ("backlog", "completed"):
+        (WORKTREE / "tasks" / d).mkdir(parents=True, exist_ok=True)
+    print(WORKTREE)
+
+
+def changed_paths():
+    paths = []
+    for line in git("status", "--porcelain", "--untracked-files=all", cwd=WORKTREE).stdout.splitlines():
+        entry = line[3:]
+        paths.extend(p.strip('"') for p in entry.split(" -> "))
+    return paths
+
+
+def remove_worktree(branch):
+    git("worktree", "remove", "--force", str(WORKTREE))
+    git("branch", "-D", branch, check=False)
+
+
+def cmd_land(title):
+    if not title.strip():
+        die("land needs a title")
+    branch = worktree_branch()
+    if branch is None:
+        die("no tasks worktree; run `tasks open` first")
+    paths = changed_paths()
+    if not paths:
+        remove_worktree(branch)
+        print("nothing to land")
+        return cmd_file(dry_run=False, ref=None)
+    outside = [p for p in paths if not p.startswith("tasks/")]
+    if outside:
+        die("refusing to land changes outside tasks/: " + ", ".join(outside))
+    git("add", "--", "tasks", cwd=WORKTREE)
+    git("commit", "-q", "-m", title, cwd=WORKTREE)
+    git("push", "-q", "-u", "origin", branch, cwd=WORKTREE)
+    body = "Story files only, written by the software factory.\n\n" + "\n".join(f"- `{p}`" for p in sorted(paths))
+    run(["gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title, "--body", body])
+    merged = run(["gh", "pr", "merge", branch, f"--{CONFIG['merge_method']}"], check=False)
+    if merged.returncode != 0:
+        die(f"PR for {branch} is open but didn't merge: {(merged.stderr or merged.stdout).strip()}\n"
+            "Merge it on GitHub, then run `factory/bin/tasks file`. The worktree is kept.")
+    git("push", "origin", "--delete", branch, check=False)
+    remove_worktree(branch)
+    print(f"landed {branch}: {len(paths)} file(s)")
+    cmd_file(dry_run=False, ref=None)
+
+
+def front_matter(text):
+    m = re.match(r"^---\n(.*?)\n---\n?", text, re.S)
+    if not m:
+        return {}, text
+    fields = {}
+    for line in m.group(1).splitlines():
+        key, sep, value = line.partition(":")
+        if sep and not line.startswith((" ", "\t", "#")):
+            fields[key.strip()] = value.split("#", 1)[0].strip()
+    return fields, text[m.end():]
+
+
+def cmd_file(dry_run, ref):
+    if ref is None:
+        git("fetch", "-q", "origin", BASE)
+        ref = f"origin/{BASE}"
+    stories = []
+    for path in git("ls-tree", "-r", "--name-only", ref, "--", "tasks").stdout.splitlines():
+        m = STORY.match(path)
+        if m:
+            stories.append((m.group(1), path))
+    if not stories:
+        print("no open stories")
+        return
+    issues = json.loads(run(["gh", "issue", "list", "--state", "all", "--limit", "1000",
+                             "--json", "number,title"]).stdout)
+    filed = {}
+    for issue in issues:
+        m = re.match(r"(F\d\d-S\d\d)\b", issue["title"])
+        if m:
+            filed.setdefault(m.group(1), issue["number"])
+    repo = json.loads(run(["gh", "repo", "view", "--json", "nameWithOwner"]).stdout)["nameWithOwner"]
+    for story_id, path in sorted(stories):
+        if story_id in filed:
+            continue
+        fields, body = front_matter(git("show", f"{ref}:{path}").stdout)
+        if fields.get("status") == "completed":
+            continue
+        heading = next((l[2:].strip() for l in body.splitlines() if l.startswith("# ")), story_id)
+        title = heading if heading.startswith(story_id) else f"{story_id}: {heading}"
+        parked = fields.get("type") == "parking-lot-item"
+        kind = "parked item" if parked else "planned story"
+        issue_body = (
+            f"Story file: [`{path}`](https://github.com/{repo}/blob/{BASE}/{path})\n"
+            f"Kind: {kind}\n\n"
+            "The story file is the brief. Where it names a branch or pull-request steps, "
+            "the factory's own (a `factory/<job-id>` branch and one draft PR) apply instead.\n\n"
+            f"---\n\n{body.strip()}\n"
+        )
+        labels = [LABELS["queue"], LABELS["parked" if parked else "planned"]]
+        if dry_run:
+            print(f"would file: {title} [{', '.join(labels)}] from {path}")
+            continue
+        cmd = ["gh", "issue", "create", "--title", title, "--body-file", "-"]
+        for label in labels:
+            cmd += ["--label", label]
+        url = run(cmd, stdin=issue_body).stdout.strip()
+        print(f"filed {url.rsplit('/', 1)[-1]}: {title}")
+
+
+def cmd_pending():
+    if not JOBS.exists():
+        return
+    for d in sorted(JOBS.iterdir()):
+        job_file = d / "job.json"
+        if not job_file.exists() or not (d / "decision.md").exists() or (d / "parked.md").exists():
+            continue
+        if json.loads(job_file.read_text())["stage"] in FINAL:
+            print(d.name)
+
+
+def main(argv):
+    if argv == ["open"]:
+        cmd_open()
+    elif len(argv) == 2 and argv[0] == "land":
+        cmd_land(argv[1])
+    elif argv and argv[0] == "file":
+        rest = argv[1:]
+        dry_run = "--dry-run" in rest
+        rest = [a for a in rest if a != "--dry-run"]
+        if rest and (len(rest) != 2 or rest[0] != "--ref"):
+            die(__doc__.strip())
+        cmd_file(dry_run, rest[1] if rest else None)
+    elif argv == ["pending"]:
+        cmd_pending()
+    else:
+        die(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

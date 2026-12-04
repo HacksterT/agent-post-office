@@ -13,7 +13,7 @@ set -euo pipefail
 
 # --- Factory self-checks -----------------------------------------------------
 python3 -m json.tool factory/config.json > /dev/null
-for script in factory/bin/job factory/bin/gate factory/bin/route; do
+for script in factory/bin/job factory/bin/gate factory/bin/route factory/bin/tasks; do
   python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$script"
 done
 bash -n factory/checks.sh

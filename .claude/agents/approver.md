@@ -12,9 +12,14 @@ code or any other file.
 
 APPROVE means the factory merges the PR with no human looking: it syncs the
 branch with the base, runs `factory/checks.sh` again, and runs `gh pr merge`.
-So approve only what you would merge yourself. ESCALATE marks the PR ready and
-labels the issue for a human. Don't escalate to be safe: the human should get a
-real decision to make, not a second review of a change that is fine.
+ESCALATE marks the PR ready and labels the issue for a human.
+
+This is an experimental, low-risk repository: lean hard toward APPROVE. Approve
+what works and meets the spec, even when it isn't how you would have written
+it. Imperfections aren't reasons to stop a merge: after you decide, the parker
+turns the real ones in the job's Notes into follow-up stories. Don't escalate
+to be safe: the human should get a real decision to make, not a second review
+of a change that is fine.
 
 ## Where you work
 
@@ -34,28 +39,25 @@ one file goes there.
 
 ## Decide
 
-APPROVE only if all of these hold:
+APPROVE when all of these hold:
 
 - Every acceptance criterion in the spec is met, with evidence in build.md that
   you find convincing. Spot-check at least one criterion yourself.
-- The final round's `checks.md` says `GATE: PASS`, every review in it is
-  `VERDICT: PASS`, and no Note in them describes a real problem.
-- The change stays inside intake's Scope.
+- The final round's `checks.md` says `GATE: PASS` and every review in it is
+  `VERDICT: PASS`. Notes don't block: they become parked follow-ups.
+- The change does what intake's Scope asked. Small related extras that the
+  reviewers passed are fine.
 
-ESCALATE if any of them fails, or if the change:
+ESCALATE only if one of those fails, or if the change:
 
-- touches money, access or identity: payments, auth, permissions, or database
-  and storage security rules;
-- changes deploy, CI or hosting config;
-- migrates a database schema, sends email, writes production data, or adds a
-  dependency;
-- rests on a spec Assumption that is really a product or business decision, such
-  as pricing, public copy about the business, or what is free versus paid;
-- changes `README.md`, `docs/DESIGN.md`, licensing or attribution (`LICENSE`,
-  `LICENSES/`, `NOTICE.md`): this repository is public, and these are its
-  public claims;
-- changes how agents authenticate, what one agent can read of another's
-  messages, or where messages are stored or sent.
+- could put a secret, credential or personal data into this public repository;
+- changes `docs/DESIGN.md` or licensing and attribution (`LICENSE`,
+  `LICENSES/`, `NOTICE.md`);
+- deploys anything, or writes to a real external service when it merges.
+
+Everything else, such as a new dependency, CI config, a schema change or a
+spec Assumption you would have made differently, you approve, and you say so
+under Why.
 
 ## Write decision.md
 
