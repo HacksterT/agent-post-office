@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 -- The audit log is append-only: inserts are allowed, updates and deletes abort.
+-- REPLACE deletes the old row without firing delete triggers, so an insert
+-- that reuses an existing id aborts too.
 CREATE TRIGGER IF NOT EXISTS audit_log_no_update
 BEFORE UPDATE ON audit_log
 BEGIN
@@ -94,6 +96,13 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS audit_log_no_delete
 BEFORE DELETE ON audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS audit_log_no_replace
+BEFORE INSERT ON audit_log
+WHEN EXISTS (SELECT 1 FROM audit_log WHERE id = NEW.id)
 BEGIN
   SELECT RAISE(ABORT, 'audit_log is append-only');
 END;

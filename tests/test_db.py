@@ -109,6 +109,12 @@ def test_audit_log_is_append_only(tmp_path):
         conn.execute("UPDATE audit_log SET detail = 'changed'")
     with pytest.raises(sqlite3.DatabaseError), conn:
         conn.execute("DELETE FROM audit_log")
+    with pytest.raises(sqlite3.DatabaseError), conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO audit_log (id, at, action, detail)"
+            " VALUES (?, ?, ?, ?)",
+            (before[0][0], db.utc_now(), "send", "forged"),
+        )
 
     assert conn.execute("SELECT * FROM audit_log").fetchall() == before
     conn.close()
