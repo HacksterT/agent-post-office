@@ -37,6 +37,10 @@ Everything else in the default list (new dependencies, CI config, schema
 changes, spec Assumptions you'd have made differently) you approve, and say
 so under Why.
 
+## Code
+
+None. `AGENTS.md` covers this project's code conventions.
+
 ## Security
 
 Mail is an injection channel and the server holds credentials; these are the
