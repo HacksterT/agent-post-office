@@ -28,6 +28,10 @@ the change:
 - changes `docs/design.md` or licensing and attribution (`LICENSE`,
   `LICENSES/`, `NOTICE.md`);
 - deploys anything, or writes to a real external service when it merges.
+- changes authentication, sender identity, box isolation or
+  `allowed_recipients` enforcement, token storage, or the access proxy's
+  allowlist and tiers. A bug there breaks the post office's trust model
+  silently, so a human reads every such change.
 
 Everything else in the default list (new dependencies, CI config, schema
 changes, spec Assumptions you'd have made differently) you approve, and say
