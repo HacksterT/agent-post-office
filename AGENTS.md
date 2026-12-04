@@ -51,8 +51,10 @@ against the data home:
 
 A token is shown once on stdout, or, with `--keychain` and/or `--env-file`,
 goes only to the Keychain (service `postoffice`, account `<box>`) and/or the
-env file (which must be git-ignored; it ends at mode 0600). If a destination
-fails, the new credential is revoked. Only sha256 hashes of tokens are
+env file (which must be git-ignored; it ends at mode 0600). The env-file
+write is refused when git cannot tell whether the file is ignored, that is
+when `git rev-parse` fails for a reason other than "not a git repository".
+If a destination fails, the new credential is revoked. Only sha256 hashes of tokens are
 stored. Every successful admin command writes one audit row. Admin commands
 are never exposed over MCP.
 

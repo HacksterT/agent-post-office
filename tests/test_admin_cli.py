@@ -330,6 +330,59 @@ def test_env_file_symlink_to_tracked_file_is_refused(repo, tmp_path, capsys):
     assert credentials() == []
 
 
+class RevParseStub:
+    """Stands in for subprocess.run: records rev-parse calls, runs the rest.
+
+    With a `stderr`, rev-parse fails with exit 128 and that message; without
+    one, it runs for real.
+    """
+
+    def __init__(self, stderr: str | None = None) -> None:
+        self.stderr = stderr
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, args: list[str], **kwargs: Any) -> Any:
+        if "rev-parse" not in args:
+            return REAL_RUN(args, **kwargs)
+        self.calls.append(kwargs)
+        if self.stderr is None:
+            return REAL_RUN(args, **kwargs)
+        return subprocess.CompletedProcess(args, 128, "", self.stderr)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    ["fatal: detected dubious ownership in repository at '{dir}'\n", ""],
+    ids=["dubious_ownership", "empty_stderr"],
+)
+def test_env_file_refused_when_rev_parse_fails(tmp_path, capsys, monkeypatch, stderr):
+    env = tmp_path / ".env"
+    monkeypatch.setattr(subprocess, "run", RevParseStub(stderr.format(dir=tmp_path)))
+    code, out, err = run(capsys, "admin", "issue-token", "troy", "--env-file", str(env))
+    assert code == 1
+    assert out == ""
+    assert "git rev-parse failed" in err
+    assert not env.exists()
+    assert credentials() == []
+    assert audit_rows() == []
+
+
+def test_env_file_rev_parse_runs_in_the_c_locale(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    stub = RevParseStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    env = tmp_path / ".env"
+    code, _, _ = run(capsys, "admin", "issue-token", "troy", "--env-file", str(env))
+    assert code == 0
+    [kwargs] = stub.calls
+    assert kwargs["env"]["LC_ALL"] == "C"
+    assert (
+        kwargs["env"]["GIT_CEILING_DIRECTORIES"]
+        == os.environ["GIT_CEILING_DIRECTORIES"]
+    )
+    assert os.environ["LC_ALL"] == "de_DE.UTF-8"
+
+
 # --- --keychain -------------------------------------------------------------
 
 
