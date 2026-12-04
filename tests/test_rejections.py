@@ -72,7 +72,7 @@ def rejections() -> list[tuple[str, str, str]]:
     found = []
     for box_id, action, message_id, detail in audit_entries():
         assert_clean(detail)
-        if action in ("send_rejected", "ack_rejected"):
+        if action.endswith("_rejected"):
             assert message_id is None
             assert REJECTION_DETAIL.fullmatch(detail)
             found.append((box_id, action, detail))
@@ -158,6 +158,21 @@ async def test_ack_rejections_are_coalesced_apart_from_send(rejecting):
         assert_clean(conn.execute("SELECT * FROM audit_log").fetchall())
     finally:
         conn.close()
+
+
+@pytest.mark.anyio
+async def test_put_file_rejections_are_coalesced(rejecting):
+    arguments = {
+        "filename": "notes.md",
+        "media_type": "text/markdown",
+        "content": SECRETS["github_token"],
+    }
+    async with mcp_session(rejecting.url, issue("troy")) as (session, _):
+        for _ in range(5):
+            result = await session.call_tool("put_file", arguments)
+            assert result.isError
+            assert "secret detected (github_token)" in text_of(result)
+    assert rejections() == [("troy", "put_file_rejected", "pattern=github_token")]
 
 
 @pytest.mark.anyio

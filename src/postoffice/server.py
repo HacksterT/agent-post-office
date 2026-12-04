@@ -3,9 +3,9 @@
 Every request except GET /healthz passes the bearer-token check in
 AuthMiddleware before the MCP layer sees it, and a request on an MCP session
 another box opened is refused there too. Tools are thin: they read the caller
-from `context`, call `mail`, write one audit row and commit. A rejected send
-or ack writes a `send_rejected` or `ack_rejected` row instead, coalesced per
-box, action and secret pattern (see record_rejection in create_app).
+from `context`, call `mail`, write one audit row and commit. A send, ack or
+put_file rejected for a secret pattern writes a `<tool>_rejected` row instead,
+coalesced per box, action and pattern (see record_rejection in create_app).
 """
 
 import sqlite3
