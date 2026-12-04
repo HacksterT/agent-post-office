@@ -31,7 +31,9 @@ No env files are needed yet.
 ## Data home
 
 The store lives in the data home: `$POSTOFFICE_HOME` if set, otherwise
-`~/PostOffice`. It holds `postoffice.db` (later also `blobs/`). Tests must
+`~/PostOffice`. It holds `postoffice.db` and `blobs/`, the files handed
+over with `put_file`: one file per blob, named by the sha256 of its content.
+`blobs.put` makes `blobs/` 0700 and each blob file 0600. Tests must
 always use a temporary home, never the real one: the autouse fixture in
 `tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`.
 `db.connect` makes the data home 0700 and `postoffice.db` with its `-wal` and

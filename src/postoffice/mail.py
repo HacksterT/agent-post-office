@@ -40,6 +40,7 @@ TASK_STATES = frozenset(
 PART_CONTENT_KEYS = ("text", "data", "url")
 PART_OPTIONAL_KEYS = frozenset({"mediaType", "filename", "metadata"})
 BLOB_URL_PATTERN = re.compile(r"blob:sha256:([0-9a-f]{64})")
+BLOB_ID_PATTERN = re.compile(r"[0-9a-f]{64}")
 # One error for unknown and invisible ids, so ids can't be probed.
 NOT_FOUND = "message not found"
 UNKNOWN_BOX = "unknown box"
@@ -230,6 +231,18 @@ class Envelope(TypedDict):
     created_at: str
 
 
+class FileEnvelope(TypedDict):
+    """A file as `get_file` returns it, marked as untrusted."""
+
+    untrusted_content: bool
+    notice: str
+    sender_box: str
+    filename: str
+    media_type: str
+    size_bytes: int
+    content: str
+
+
 def _repo_ids(conn: sqlite3.Connection) -> list[str]:
     return [
         row[0] for row in conn.execute("SELECT repo_id FROM repos ORDER BY repo_id")
@@ -307,6 +320,35 @@ def visible_to(
         params,
     ).fetchone()
     return row
+
+
+def blob_visible_to(
+    conn: sqlite3.Connection, box_id: str, blob_id: object
+) -> str | None:
+    """Return the sender_box to show `box_id` for a blob, or None if it can't see it.
+
+    That is the sender of the newest message `box_id` has a delivery of whose
+    parts carry the blob's url; failing that, `box_id` itself when it
+    uploaded the blob. A malformed or unknown id gives None.
+    """
+    if not isinstance(blob_id, str) or BLOB_ID_PATTERN.fullmatch(blob_id) is None:
+        return None
+    blob = conn.execute(
+        "SELECT uploaded_by FROM blobs WHERE blob_id = ?", (blob_id,)
+    ).fetchone()
+    if blob is None:
+        return None
+    row = conn.execute(
+        "SELECT m.sender_box FROM messages m"
+        f" WHERE {DELIVERED_TO} AND EXISTS (SELECT 1 FROM json_each(m.parts_json)"
+        " WHERE json_extract(value, '$.url') = ?)"
+        " ORDER BY m.message_id DESC LIMIT 1",
+        (box_id, f"blob:sha256:{blob_id}"),
+    ).fetchone()
+    if row is not None:
+        sender_box: str = row[0]
+        return sender_box
+    return box_id if blob[0] == box_id else None
 
 
 def send(

@@ -13,7 +13,10 @@ from tests.helpers import add_repo, audit_rows, call, execute, issue, mcp_sessio
 
 INPUT_FREE_TOOLS = {"whoami", "list_boxes", "list_repos"}
 MARK_TOOLS = {"read", "ack"}
-TOOL_NAMES = INPUT_FREE_TOOLS | MARK_TOOLS | {"send", "check_box", "get_thread"}
+FILE_TOOLS = {"put_file", "get_file"}
+TOOL_NAMES = (
+    INPUT_FREE_TOOLS | MARK_TOOLS | FILE_TOOLS | {"send", "check_box", "get_thread"}
+)
 MCP_HEADERS = {
     "Accept": "application/json, text/event-stream",
     "Content-Type": "application/json",
@@ -87,7 +90,7 @@ async def test_lists_exactly_the_tools_and_whoami_names_the_box(url):
     async with mcp_session(url, issue("claude_code")) as (session, _):
         tools = await session.list_tools()
         assert {tool.name for tool in tools.tools} == TOOL_NAMES
-        assert len(tools.tools) == 8
+        assert len(tools.tools) == 10
         assert await call(session, "whoami") == {
             "box_id": "claude_code",
             "current_repo": None,
@@ -554,7 +557,7 @@ async def test_instructions_schemas_and_hints(url):
             assert tool.outputSchema is not None
             assert tool.annotations is not None
             assert tool.annotations.openWorldHint is False
-        for name in INPUT_FREE_TOOLS | {"check_box", "get_thread"}:
+        for name in INPUT_FREE_TOOLS | {"check_box", "get_thread", "get_file"}:
             annotations = tools[name].annotations
             assert annotations is not None
             assert annotations.readOnlyHint is True
@@ -565,13 +568,13 @@ async def test_instructions_schemas_and_hints(url):
         assert annotations.readOnlyHint is False
         assert annotations.idempotentHint is False
         assert annotations.destructiveHint is False
-        for name in MARK_TOOLS:
+        for name in MARK_TOOLS | {"put_file"}:
             annotations = tools[name].annotations
             assert annotations is not None
             assert annotations.readOnlyHint is False
             assert annotations.idempotentHint is True
             assert annotations.destructiveHint is False
-        for name in MARK_TOOLS | {"get_thread"}:
+        for name in MARK_TOOLS | {"get_thread", "get_file"}:
             assert "untrusted" in (tools[name].description or "")
         result = await session.call_tool("whoami", {})
         assert result.structuredContent is not None

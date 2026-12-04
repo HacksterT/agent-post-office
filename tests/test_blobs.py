@@ -1,0 +1,363 @@
+"""The blob store: put, get, decode and blob_visible_to, without MCP."""
+
+import base64
+import hashlib
+import os
+import sqlite3
+import stat
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from postoffice import blobs, ids, mail
+from tests.helpers import send
+
+TOKEN = "gh" + "p_" + "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAbcde"
+PEM = "-----" + "BEGIN RSA PRIVATE KEY" + "-----"
+NOTES = b"# Notes\n\nSome *markdown*.\n"
+ALLOWED = (
+    "text/*",
+    "application/json",
+    "application/yaml",
+    "application/x-yaml",
+    "application/toml",
+    "application/xml",
+)
+
+
+def put(
+    conn: sqlite3.Connection,
+    home: Path,
+    box: str = "troy",
+    filename: str = "notes.md",
+    media_type: str = "text/markdown",
+    data: bytes = NOTES,
+) -> str:
+    with conn:
+        return blobs.put(conn, home, box, filename, media_type, data)
+
+
+def get(
+    conn: sqlite3.Connection, home: Path, box: str, blob_id: Any
+) -> tuple[blobs.FileMeta, bytes]:
+    with conn:
+        return blobs.get(conn, home, box, blob_id)
+
+
+def rows(conn: sqlite3.Connection) -> list[Any]:
+    return conn.execute(
+        "SELECT blob_id, filename, media_type, size_bytes, uploaded_by FROM blobs"
+    ).fetchall()
+
+
+def stored_files(home: Path) -> list[str]:
+    directory = home / "blobs"
+    return sorted(os.listdir(directory)) if directory.exists() else []
+
+
+def rejected(conn: sqlite3.Connection, home: Path, **kwargs: Any) -> str:
+    """Return the MailError text of a put that must fail and write nothing."""
+    with pytest.raises(mail.MailError) as error:
+        put(conn, home, **kwargs)
+    assert stored_files(home) == []
+    assert rows(conn) == []
+    return str(error.value)
+
+
+def attach(blob_id: str) -> list[dict[str, Any]]:
+    return [{"url": f"blob:sha256:{blob_id}"}]
+
+
+def test_put_stores_one_file_named_by_its_sha256(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home)
+    assert blob_id == hashlib.sha256(NOTES).hexdigest()
+    assert (postoffice_home / "blobs" / blob_id).read_bytes() == NOTES
+    assert rows(conn) == [(blob_id, "notes.md", "text/markdown", len(NOTES), "troy")]
+
+
+def test_modes(conn, postoffice_home):
+    directory = postoffice_home / "blobs"
+    directory.mkdir(mode=0o755)
+    os.chmod(directory, 0o755)
+    blob_id = put(conn, postoffice_home)
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE((directory / blob_id).stat().st_mode) == 0o600
+
+
+def test_new_blobs_dir_is_0700(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home)
+    directory = postoffice_home / "blobs"
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE((directory / blob_id).stat().st_mode) == 0o600
+
+
+def test_dedupe_keeps_one_file_one_row_and_the_first_uploader(conn, postoffice_home):
+    first = put(conn, postoffice_home, box="troy")
+    second = put(
+        conn,
+        postoffice_home,
+        box="claude_desktop",
+        filename="other.txt",
+        media_type="text/plain",
+    )
+    assert first == second
+    assert stored_files(postoffice_home) == [first]
+    assert rows(conn) == [(first, "notes.md", "text/markdown", len(NOTES), "troy")]
+
+
+def test_failed_rename_leaves_no_file(conn, postoffice_home, monkeypatch):
+    def fail(*args: Any) -> None:
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="rename failed"):
+        put(conn, postoffice_home)
+    blob_id = hashlib.sha256(NOTES).hexdigest()
+    assert not (postoffice_home / "blobs" / blob_id).exists()
+    assert stored_files(postoffice_home) == []
+    assert rows(conn) == []
+
+
+def test_upload_over_the_cap_is_rejected(conn, postoffice_home):
+    text = rejected(conn, postoffice_home, data=b"a" * (blobs.FILE_MAX_BYTES + 1))
+    assert "5242880" in text and "5 MiB" in text
+    assert not (postoffice_home / "blobs").exists()
+
+
+def test_upload_at_the_cap_is_stored(conn, postoffice_home):
+    assert blobs.FILE_MAX_BYTES == 5 * 1024 * 1024
+    data = b"a" * blobs.FILE_MAX_BYTES
+    blob_id = put(conn, postoffice_home, data=data)
+    assert (postoffice_home / "blobs" / blob_id).stat().st_size == len(data)
+
+
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("text/plain", "text/plain"),
+        ("text/markdown", "text/markdown"),
+        ("TEXT/Markdown", "text/markdown"),
+        ("text/x-python", "text/x-python"),
+        ("text/vnd.a+b", "text/vnd.a+b"),
+        ("application/json", "application/json"),
+        ("Application/JSON", "application/json"),
+        ("application/yaml", "application/yaml"),
+        ("application/x-yaml", "application/x-yaml"),
+        ("application/toml", "application/toml"),
+        ("application/xml", "application/xml"),
+    ],
+)
+def test_media_types_accepted(conn, postoffice_home, given, stored):
+    blob_id = put(conn, postoffice_home, media_type=given)
+    assert rows(conn)[0][:3] == (blob_id, "notes.md", stored)
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "image/png",
+        "text/plain; charset=utf-8",
+        "text/plain;charset=utf-8",
+        "text/",
+        "text",
+        "text/-x",
+        " text/plain",
+        "text/plain\n",
+        "text/pl ain",
+        "application/octet-stream",
+        "application/json+x",
+        "",
+    ],
+)
+def test_media_types_rejected_with_the_allowed_list(conn, postoffice_home, media_type):
+    text = rejected(conn, postoffice_home, media_type=media_type)
+    for allowed in ALLOWED:
+        assert allowed in text
+
+
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("../../etc/passwd", "passwd"),
+        ("dir/notes.md", "notes.md"),
+        ("C:\\Users\\x\\notes.md", "notes.md"),
+        ("a/b\\c.txt", "c.txt"),
+        ("..notes", "..notes"),
+        (".env.example", ".env.example"),
+        ("x" * 255, "x" * 255),
+        ("é" * 127, "é" * 127),
+    ],
+)
+def test_filename_is_cut_to_its_base_name(conn, postoffice_home, given, stored):
+    put(conn, postoffice_home, filename=given)
+    assert rows(conn)[0][1] == stored
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "..",
+        ".",
+        "",
+        "a/..",
+        "a/.",
+        "dir/",
+        "dir\\",
+        "a\x00b",
+        "a\nb",
+        "a\x7fb",
+        "x" * 256,
+        "é" * 128,
+        "\ud800.md",
+    ],
+)
+def test_bad_filenames_are_rejected(conn, postoffice_home, filename):
+    text = rejected(conn, postoffice_home, filename=filename)
+    assert "filename" in text
+
+
+def test_non_utf8_content_is_rejected(conn, postoffice_home):
+    data = blobs.decode(base64.b64encode(b"\xff\xfe").decode(), "base64")
+    assert data == b"\xff\xfe"
+    assert "UTF-8" in rejected(conn, postoffice_home, data=data)
+
+
+@pytest.mark.parametrize(
+    ("data", "pattern"),
+    [
+        (f"token: {TOKEN}\n".encode(), "github_token"),
+        (f"key:\n{PEM}\nabc\n".encode(), "private_key"),
+    ],
+)
+def test_secrets_in_content_are_rejected(conn, postoffice_home, data, pattern):
+    with pytest.raises(mail.SecretFound) as error:
+        put(conn, postoffice_home, data=data)
+    assert error.value.pattern == pattern
+    assert TOKEN not in str(error.value) and PEM not in str(error.value)
+    assert stored_files(postoffice_home) == []
+    assert rows(conn) == []
+
+
+def test_secret_in_filename_is_rejected(conn, postoffice_home):
+    with pytest.raises(mail.SecretFound) as error:
+        put(conn, postoffice_home, filename=f"dir/{TOKEN}.md")
+    assert error.value.pattern == "github_token"
+    assert stored_files(postoffice_home) == []
+
+
+def test_empty_content_is_accepted(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, data=b"")
+    assert blob_id == hashlib.sha256(b"").hexdigest()
+    assert rows(conn)[0][3] == 0
+
+
+def test_decode():
+    assert blobs.decode("héllo", "text") == "héllo".encode()
+    assert blobs.decode(base64.b64encode(NOTES).decode(), "base64") == NOTES
+    assert blobs.decode("", "base64") == b""
+
+
+@pytest.mark.parametrize(
+    ("content", "encoding", "message"),
+    [
+        ("not base64!", "base64", "base64"),
+        ("YWJj\n", "base64", "base64"),
+        ("YWJ", "base64", "base64"),
+        ("é", "base64", "base64"),
+        ("\ud800", "text", "UTF-8"),
+        ("abc", "hex", "text or base64"),
+        ("abc", "Text", "text or base64"),
+    ],
+)
+def test_decode_rejects_bad_input(content, encoding, message):
+    with pytest.raises(mail.MailError) as error:
+        blobs.decode(content, encoding)
+    assert message in str(error.value)
+
+
+def test_visible_to_the_recipient_as_the_newest_sender(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home)
+    assert mail.blob_visible_to(conn, "claude_desktop", blob_id) is None
+    send(conn, "troy", to="claude_desktop", parts=attach(blob_id))
+    assert mail.blob_visible_to(conn, "claude_desktop", blob_id) == "troy"
+    send(conn, "claude_code", to="claude_desktop", parts=attach(blob_id))
+    assert mail.blob_visible_to(conn, "claude_desktop", blob_id) == "claude_code"
+
+
+def test_visible_to_the_uploader(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, box="troy")
+    assert mail.blob_visible_to(conn, "troy", blob_id) == "troy"
+    send(conn, "claude_code", to="troy", parts=attach(blob_id))
+    assert mail.blob_visible_to(conn, "troy", blob_id) == "claude_code"
+
+
+def test_not_visible_to_others(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, box="troy")
+    other = put(conn, postoffice_home, data=b"other")
+    send(conn, "troy", to="claude_desktop", parts=attach(blob_id))
+    send(conn, "troy", to="claude_code", parts=attach(other))
+    send(conn, "troy", to="claude_code", parts=[{"text": f"blob:sha256:{blob_id}"}])
+    assert mail.blob_visible_to(conn, "claude_code", blob_id) is None
+    # Sending a blob is not seeing it: claude_desktop neither uploaded nor
+    # received this one.
+    sent_only = put(conn, postoffice_home, box="troy", data=b"sent only")
+    send(conn, "claude_desktop", to="claude_code", parts=attach(sent_only))
+    assert mail.blob_visible_to(conn, "claude_desktop", sent_only) is None
+
+
+def test_message_to_oneself_counts_as_a_delivery(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, box="troy")
+    send(conn, "claude_code", to="claude_code", parts=attach(blob_id))
+    assert mail.blob_visible_to(conn, "claude_code", blob_id) == "claude_code"
+
+
+@pytest.mark.parametrize(
+    "blob_id",
+    [
+        None,
+        123,
+        "xyz",
+        "",
+        hashlib.sha256(b"never stored").hexdigest(),
+        hashlib.sha256(NOTES).hexdigest().upper(),
+        hashlib.sha256(NOTES).hexdigest()[:63],
+        hashlib.sha256(NOTES).hexdigest() + "\n",
+        f"blob:sha256:{hashlib.sha256(NOTES).hexdigest()}",
+    ],
+)
+def test_malformed_or_unknown_ids_are_never_visible(conn, postoffice_home, blob_id):
+    put(conn, postoffice_home, box="troy")
+    assert mail.blob_visible_to(conn, "troy", blob_id) is None
+
+
+def test_get_returns_the_stored_metadata_and_bytes(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, box="troy", filename="../a/notes.md")
+    parts = [{"url": f"blob:sha256:{blob_id}", "filename": "x.txt"}]
+    send(conn, "troy", to="claude_desktop", parts=parts)
+    meta, data = get(conn, postoffice_home, "claude_desktop", blob_id)
+    assert data == NOTES
+    assert meta == {
+        "filename": "notes.md",
+        "media_type": "text/markdown",
+        "size_bytes": len(NOTES),
+        "sender_box": "troy",
+    }
+    assert get(conn, postoffice_home, "troy", blob_id)[0]["sender_box"] == "troy"
+
+
+def test_get_refusals_share_the_not_found_error(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, box="troy")
+    missing = put(conn, postoffice_home, box="claude_code", data=b"gone")
+    os.unlink(postoffice_home / "blobs" / missing)
+    refusals: list[tuple[str, Any]] = [
+        ("claude_code", blob_id),
+        ("claude_code", hashlib.sha256(ids.new_ulid().encode()).hexdigest()),
+        ("claude_code", "xyz"),
+        ("claude_code", 123),
+        ("claude_code", missing),
+    ]
+    for box, value in refusals:
+        with pytest.raises(mail.MailError) as error:
+            get(conn, postoffice_home, box, value)
+        assert str(error.value) == mail.NOT_FOUND
