@@ -1,4 +1,4 @@
-"""The postoffice command line: `postoffice admin ...`, `serve` and `shim`.
+"""The postoffice command line: `admin ...`, `serve`, `shim`, `hook` and `setup`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import uvicorn
 
-from postoffice import audit, auth, config, db, ids, server, shim
+from postoffice import audit, auth, config, db, hook, ids, server, shim
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
@@ -28,6 +28,40 @@ channel push:
 
   where postoffice is the shim's MCP server name in Claude Code's config.
   The flag is ignored with -p.
+"""
+CLAUDE_CODE_SETUP = """\
+One-time wiring of Claude Code for every repo. Nothing here has been run or
+written; run each step yourself.
+
+1. Issue the claude_code token. The Keychain copy is what the shim and the
+   hook read; the git-ignored .env in your checkout is your record of it.
+
+postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env
+
+2. Add the shim as a user-scope MCP server named postoffice.
+
+claude mcp add --scope user postoffice -- postoffice shim
+
+3. Merge this into ~/.claude/settings.json to list waiting mail at session start.
+
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "postoffice hook session-start"
+          }
+        ]
+      }
+    ]
+  }
+}
+
+4. Add this alias to your shell profile to start Claude Code with channel push.
+
+alias claude-po='claude --dangerously-load-development-channels server:postoffice'
 """
 
 
@@ -262,11 +296,19 @@ def run_shim(args: argparse.Namespace) -> int:
     return shim.run(url)
 
 
+def setup_claude_code() -> int:
+    """Print the Claude Code wiring; run and write nothing."""
+    print(CLAUDE_CODE_SETUP, end="")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="postoffice", description="Agent Post Office."
     )
-    groups = parser.add_subparsers(dest="group", metavar="{admin,serve,shim}")
+    groups = parser.add_subparsers(
+        dest="group", metavar="{admin,serve,shim,hook,setup}"
+    )
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes and repos"
     )
@@ -329,6 +371,21 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"MCP endpoint of the post office (default $POSTOFFICE_URL"
         f" or {shim.DEFAULT_URL})",
     )
+
+    cmd = groups.add_parser("hook", help="run a Claude Code hook")
+    hooks = cmd.add_subparsers(dest="command", required=True)
+    hooks.add_parser(
+        "session-start",
+        help="list waiting mail headers for a new session (SessionStart hook)",
+    )
+
+    cmd = groups.add_parser(
+        "setup", help="print how to wire an agent to the post office"
+    )
+    agents = cmd.add_subparsers(dest="command", required=True)
+    agents.add_parser(
+        "claude-code", help="print the one-time Claude Code wiring; writes nothing"
+    )
     return parser
 
 
@@ -342,6 +399,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return serve(args)
     if args.group == "shim":
         return run_shim(args)
+    if args.group == "hook":
+        return hook.session_start()
+    if args.group == "setup":
+        return setup_claude_code()
     conn = db.connect()
     try:
         with conn:
