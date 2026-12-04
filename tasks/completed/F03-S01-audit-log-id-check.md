@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,15 +18,15 @@ The `audit_log_no_replace` trigger in `src/postoffice/schema.sql` aborts any ins
 
 ## Acceptance Criteria
 
-- [ ] Inserting an `audit_log` row with an explicit id of -1 (or 0) raises `sqlite3.DatabaseError`.
-- [ ] Inserts that omit `id` still succeed, before and after the failed insert.
-- [ ] A test in `tests/test_db.py` covers both, and the "Data model" section of `docs/design.md` matches the DDL.
+- [x] Inserting an `audit_log` row with an explicit id of -1 (or 0) raises `sqlite3.DatabaseError`.
+- [x] Inserts that omit `id` still succeed, before and after the failed insert.
+- [x] A test in `tests/test_db.py` covers both, and the "Data model" section of `docs/design.md` matches the DDL.
 
 ## Tasks
 
-- [ ] Add `CHECK (id > 0)` to `audit_log.id` in `schema.sql`, or make the trigger skip negative `NEW.id` values.
-- [ ] Add the test.
-- [ ] If the DDL changed, update `docs/design.md` and decide whether `SCHEMA_VERSION` needs a bump (existing stores keep the old table because of `IF NOT EXISTS`).
+- [x] Add `CHECK (id > 0)` to `audit_log.id` in `schema.sql`, or make the trigger skip negative `NEW.id` values.
+- [x] Add the test.
+- [x] If the DDL changed, update `docs/design.md` and decide whether `SCHEMA_VERSION` needs a bump (existing stores keep the old table because of `IF NOT EXISTS`).
 
 ## Technical Notes
 

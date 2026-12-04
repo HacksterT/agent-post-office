@@ -120,6 +120,57 @@ def test_audit_log_is_append_only(tmp_path):
     conn.close()
 
 
+def insert_audit(
+    conn: sqlite3.Connection, verb: str = "INSERT", audit_id: int | None = None
+) -> int:
+    with conn:
+        cursor = conn.execute(
+            f"{verb} INTO audit_log (id, at, action) VALUES (?, ?, ?)",
+            (audit_id, db.utc_now(), "send"),
+        )
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+def test_audit_log_rejects_non_positive_ids(tmp_path):
+    conn = db.connect(tmp_path)
+    first = insert_audit(conn)
+    assert first > 0
+    before = conn.execute("SELECT * FROM audit_log").fetchall()
+
+    for verb, audit_id in [("INSERT", -1), ("INSERT", 0), ("INSERT OR REPLACE", -1)]:
+        with pytest.raises(sqlite3.DatabaseError, match="id must be positive"):
+            insert_audit(conn, verb, audit_id)
+        assert conn.execute("SELECT * FROM audit_log").fetchall() == before
+
+    second = insert_audit(conn)
+    assert second > first > 0
+    conn.close()
+
+
+def test_connect_restores_positive_id_trigger(tmp_path):
+    conn = db.connect(tmp_path)
+    triggers = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+    }
+    assert triggers == {
+        "audit_log_no_update",
+        "audit_log_no_delete",
+        "audit_log_no_replace",
+        "audit_log_positive_id",
+    }
+    with conn:
+        conn.execute("DROP TRIGGER audit_log_positive_id")
+    conn.close()
+
+    conn = db.connect(tmp_path)
+    with pytest.raises(sqlite3.DatabaseError, match="id must be positive"):
+        insert_audit(conn, audit_id=-1)
+    assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
+    conn.close()
+
+
 def test_connect_without_argument_uses_postoffice_home(tmp_path):
     assert config.data_home() == tmp_path
     db.connect().close()
