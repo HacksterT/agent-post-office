@@ -66,5 +66,5 @@ def test_prints_the_four_items_in_order(tmp_path):
 def test_help_lists_hook_and_setup(tmp_path):
     finished = run(tmp_path, "--help")
     assert finished.returncode == 0
-    assert "{admin,serve,shim,hook,setup}" in finished.stdout
+    assert "{admin,serve,window,shim,hook,setup}" in finished.stdout
     assert "hook " in finished.stdout and "setup " in finished.stdout

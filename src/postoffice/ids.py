@@ -8,6 +8,7 @@ import time
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 SHORT_ALPHABET = "abcdefghijkmnopqrstuvwxyz"
 NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+ULID_PATTERN = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 
 _lock = threading.Lock()
 _last = 0
@@ -43,3 +44,8 @@ def short_id() -> str:
 def valid_name(value: str) -> bool:
     """Return whether `value` is a valid box or repo id: ^[a-z0-9][a-z0-9_-]{0,63}$."""
     return NAME_PATTERN.fullmatch(value) is not None
+
+
+def valid_ulid(value: str) -> bool:
+    """Return whether `value` is a ULID: 26 uppercase Crockford chars, 0-7 first."""
+    return ULID_PATTERN.fullmatch(value) is not None
