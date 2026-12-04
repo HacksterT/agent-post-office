@@ -1,19 +1,23 @@
-"""Shared helpers: tokens, direct SQL, repos, direct mail and MCP sessions.
+"""Shared helpers: tokens, direct SQL, repos, direct mail, servers and MCP sessions.
 
 The fixtures (`url`, `conn`, `repos`, `clock`) live in conftest.py.
 """
 
 import hashlib
 import sqlite3
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
+import uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.types import CallToolResult, InitializeResult
+from starlette.types import ASGIApp
 
 from postoffice import auth, cli, db, mail
 
@@ -92,6 +96,41 @@ def add_blob(conn: sqlite3.Connection) -> str:
             (blob_id, db.utc_now()),
         )
     return blob_id
+
+
+class FakeClock:
+    """A monotonic clock that only moves when the test advances it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@contextmanager
+def serve(app: ASGIApp) -> Iterator[str]:
+    """Run `app` with uvicorn on a free 127.0.0.1 port in a thread; yield its URL."""
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=0,
+        log_level="warning",
+        timeout_graceful_shutdown=2,
+    )
+    srv = uvicorn.Server(config)
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not srv.started:
+        assert thread.is_alive() and time.monotonic() < deadline
+        time.sleep(0.01)
+    port = srv.servers[0].sockets[0].getsockname()[1]
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        srv.should_exit = True
+        thread.join(10)
 
 
 @asynccontextmanager

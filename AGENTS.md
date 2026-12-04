@@ -86,7 +86,10 @@ curl -s http://127.0.0.1:<port>/mcp -H "Authorization: Bearer <token>" \
 A request without a valid token gets 401. An unknown, revoked or
 inactive-box token writes at most one `auth_fail` audit row per 8-character
 hash prefix per 5 minutes, and the next row for that prefix carries the number
-of failures suppressed in between as `suppressed=<n>`. A request carrying an
+of failures suppressed in between as `suppressed=<n>`. A `send` or `ack`
+rejected for a secret pattern writes at most one `send_rejected` or
+`ack_rejected` row per box, action and pattern per 5 minutes, and the next row
+for that group carries `suppressed=<n>`. A request carrying an
 `mcp-session-id` opened by another box gets 403. `GET /healthz` needs no token and
 returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 `127.0.0.1` (the default), `::1` or `localhost`, and the default port is 7311.
