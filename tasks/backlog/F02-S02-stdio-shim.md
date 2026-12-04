@@ -29,7 +29,7 @@ The server (F01, F02-S01) is a FastMCP app over Streamable HTTP at `http://127.0
 - Its tools are `whoami`, `list_boxes`, `list_repos`, `send`, `check_box`, `read`, `ack`, `get_thread`, `put_file` and `get_file`.
 - `send` rejects a task to `claude_code` without a repo with a tool error whose structured content is `{error: "repo_required", box, repos: [...]}`. The server never elicits.
 
-Read "Architecture" and "Auth and identity" in `docs/design.md`. The design puts tokens in the macOS Keychain or the agent's own config, never in a repo. The repository is public: examples use placeholder paths and tokens.
+Read "Architecture" and "Auth and identity" in `docs/design.md`. Tokens are never committed. Troy keeps them in the gitignored `.env` at the root of the post office checkout, one line per box, `POSTOFFICE_TOKEN_<BOX>=<token>` (box id upper-cased), mode 0600, written by `postoffice admin issue-token <box> --env-file <path>`. The repository is public: examples use placeholder paths and tokens.
 
 Claude Code starts a stdio MCP server once per session, in the session's working directory. Several sessions in different repos therefore run several shims at once, all with the same `claude_code` token.
 
@@ -38,8 +38,10 @@ Claude Code starts a stdio MCP server once per session, in the session's working
 - `postoffice shim [--server URL]`. The default URL is `$POSTOFFICE_URL` or `http://127.0.0.1:7311/mcp`.
 - `src/postoffice/token.py` `load_token()`:
   - Uses `$POSTOFFICE_TOKEN` if set.
-  - Otherwise reads the macOS Keychain with `security find-generic-password -s postoffice -a <box> -w`, where `<box>` is `$POSTOFFICE_BOX` (default `claude_code`).
-  - It never logs the token. With no token, the shim still starts and every tool returns `postoffice: no token (set POSTOFFICE_TOKEN or add a Keychain item: service postoffice, account <box>)`.
+  - Otherwise reads `POSTOFFICE_TOKEN_<BOX>` from the file named by `$POSTOFFICE_ENV_FILE`, where `<BOX>` is `$POSTOFFICE_BOX` (default `claude_code`) upper-cased.
+  - The parser is the standard library only: `KEY=VALUE` lines, `#` comments, optional surrounding quotes. It reads only that one key and never puts other lines into the environment.
+  - It warns on stderr, without the token, when the file is readable by group or others.
+  - It never logs the token. With no token, the shim still starts and every tool returns `postoffice: no token (set POSTOFFICE_TOKEN, or POSTOFFICE_ENV_FILE with a POSTOFFICE_TOKEN_<BOX> line)`.
 - Repo detection at start-up: `git rev-parse --show-toplevel` and `git remote get-url origin` from the working directory. Outside a git repo, no repo headers are sent.
 - The shim connects to the server as an MCP client (`mcp.client.streamable_http`) with the bearer and repo headers, mirrors the server's tool list, and forwards each call, returning the server's result unchanged.
 - If the server is unreachable, the shim still starts and each tool returns `postoffice server not reachable at <url>`. It reconnects on the next call.
@@ -67,7 +69,7 @@ Claude Code starts a stdio MCP server once per session, in the session's working
 
 - [ ] Launched over stdio in a registered temp git repo, the shim lists the server's tools plus the extra `save_to` and `overwrite` on `get_file`, and `whoami` through the shim returns the token's box and that repo id.
 - [ ] Launched in a directory that isn't a git repo, `whoami` returns `current_repo: null`.
-- [ ] With `POSTOFFICE_TOKEN` unset and the Keychain lookup failing (stubbed in tests), the shim starts and each tool returns the no-token message.
+- [ ] With `POSTOFFICE_TOKEN` unset and `POSTOFFICE_ENV_FILE` pointing at a temp file holding `POSTOFFICE_TOKEN_CLAUDE_CODE=<token>` and another box's line, the shim authenticates as `claude_code`. With neither set, the shim starts and each tool returns the no-token message.
 - [ ] With the server down, the shim starts and tools return the not-reachable message. After the server starts, the next call succeeds without restarting the shim.
 - [ ] `get_file(blob_id, save_to="docs/received.md")` writes the file inside the repo with identical bytes.
   - `save_to="../outside.md"`, an absolute path outside the repo, a symlink that escapes the repo, and `.git/config` are all refused.
@@ -83,13 +85,13 @@ Claude Code starts a stdio MCP server once per session, in the session's working
 ### Automated
 
 - [ ] `tests/test_shim.py`: run the server in-process on a free port and the shim as a subprocess over stdio (`mcp.client.stdio`) with `cwd` set to a temp git repo registered with `admin add-repo`. Cover each criterion.
-- [ ] `tests/test_token.py`: env first, Keychain second (`subprocess.run` stubbed), no-token path.
+- [ ] `tests/test_token.py`: env var first, env file second, quoting and comments, only the one key read, the permission warning, the no-token path.
 - [ ] `tests/test_save_to.py`: the path rules, including the symlink escape.
 - [ ] Command: `bash factory/checks.sh`.
 
 ### Manual (Troy's Mac)
 
-- [ ] Add a Keychain item (`security add-generic-password -s postoffice -a claude_code -w <token>`), unset `POSTOFFICE_TOKEN`, and confirm `whoami` through the shim works. The Keychain is Mac-only.
+None.
 
 ## Tasks
 
@@ -108,7 +110,7 @@ Claude Code starts a stdio MCP server once per session, in the session's working
 
 - [ ] Each acceptance criterion mapped to its test
 - [ ] How to verify: `bash factory/checks.sh`
-- [ ] Mac-only follow-up: the Keychain check above
+- [ ] Mac-only follow-up: None
 
 ## Files likely touched
 

@@ -51,7 +51,7 @@ Each story file is the whole prompt for one factory job and one PR. This canvas 
 ## Dependencies
 
 - F01 complete.
-- For the manual checks: Troy's Claude Code login (channels need claude.ai or Console auth), the Keychain, and his agreement to run Claude Code with the development-channels flag.
+- For the manual checks: Troy's Claude Code login (channels need claude.ai or Console auth), his tokens in the gitignored `.env`, and his agreement to run Claude Code with the development-channels flag.
 
 ## Success Metrics
 
