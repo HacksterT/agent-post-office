@@ -175,7 +175,7 @@ Notes for the builder:
 - `task_state` uses lowercase versions of A2A v1.0 `TaskState` values, including `auth_required` for a task waiting on Troy's approval. It is informational; the server never transitions it on its own.
 - `task_id` separates a task from the messages about it, as A2A does: a `kind='task'` message has `task_id = message_id`, and a reply that reports on it (sets `task_state`) carries the same `task_id`. One thread can hold several tasks.
 - Each part in `parts_json` is A2A v1.0 Part JSON: exactly one of `text`, `data` or `url`, plus optional `mediaType`, `filename` and `metadata`. A file is `{"url": "blob:sha256:<hex>", "filename": ..., "mediaType": ...}`; only `blob:` URLs are accepted in v1.
-- File bytes live in the blob store (`~/PostOffice/blobs/<sha256>`), not in message rows. Message size cap 64 KB; file cap 5 MB to start, text formats first.
+- File bytes live in the blob store (`~/PostOffice/blobs/<sha256>`), not in message rows. Message size cap 64 KB; file cap 5 MiB (5242880 bytes), text formats first.
 - Unknown booleans are NULL, not false.
 
 ## Tool API

@@ -93,6 +93,8 @@ of failures suppressed in between as `suppressed=<n>`. A `send`, `ack` or
 `ack_rejected` or `put_file_rejected` row per box, action and pattern per 5
 minutes, and the next row for that group carries `suppressed=<n>`.
 A request carrying an `mcp-session-id` opened by another box gets 403.
+A `/mcp` request body over 7056044 bytes (a 5 MiB file as base64 plus
+64 KiB) gets 413.
 `GET /events` is push: an authenticated Server-Sent Events stream of
 header-only events (`message_id`, `thread_id`, `sender_box`, `kind`,
 `repo_id`, `summary`, `response_expected`; never parts) for the caller's box

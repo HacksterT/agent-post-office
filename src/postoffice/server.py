@@ -34,6 +34,9 @@ REPO_REMOTE_HEADER = b"x-postoffice-repo-remote"
 AUTH_FAIL_WINDOW_SECONDS = 300
 AUTH_FAIL_MAX_PREFIXES = 1024
 REJECTION_WINDOW_SECONDS = 300
+# A put_file at the file cap, sent as base64, plus headroom for the JSON-RPC
+# envelope: the transport must not refuse an upload put_file would accept.
+MAX_REQUEST_BODY_BYTES = 4 * -(-blobs.FILE_MAX_BYTES // 3) + 64 * 1024
 
 INSTRUCTIONS = """\
 Agent Post Office is a store-and-forward mailbox shared by the owner's \
@@ -307,7 +310,10 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
     `clock` times the coalescing of rejection audit rows.
     """
     server = PostOfficeMCP(
-        "postoffice", instructions=INSTRUCTIONS, streamable_http_path=MCP_PATH
+        "postoffice",
+        instructions=INSTRUCTIONS,
+        streamable_http_path=MCP_PATH,
+        max_request_body_size=MAX_REQUEST_BODY_BYTES,
     )
     hub = events.Hub()
 
@@ -544,14 +550,17 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         """Store a text file and return the blob_id to attach to a message.
 
         `encoding` is `text` (content as given, stored as UTF-8) or `base64`.
-        The decoded file must be UTF-8 text of at most 5 MiB. `media_type` is
-        `text/*` or one of application/json, application/yaml,
-        application/x-yaml, application/toml and application/xml, without
-        parameters. `filename` is cut to its base name, the part after the
-        last / or \\; an empty name, `.`, `..`, control characters or a name
-        over 255 bytes is rejected. Content or a filename matching a secret
-        pattern is rejected. Identical content gives the same blob_id. Attach
-        it to `send` as a part `{"url": "blob:sha256:<blob_id>"}`.
+        The decoded file must be UTF-8 text of at most 5 MiB (5242880 bytes).
+        Base64 content at that size always fits the request limit, while text
+        content counts after JSON escaping, so send text heavy in quotes,
+        backslashes or control characters as base64. `media_type` is `text/*`
+        or one of application/json, application/yaml, application/x-yaml,
+        application/toml and application/xml, without parameters. `filename`
+        is cut to its base name, the part after the last / or \\; an empty
+        name, `.`, `..`, control characters or a name over 255 bytes is
+        rejected. Content or a filename matching a secret pattern is rejected.
+        Identical content gives the same blob_id. Attach it to `send` as a
+        part `{"url": "blob:sha256:<blob_id>"}`.
         """
         caller = context.current_caller()
 
