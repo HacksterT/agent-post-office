@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,18 +18,18 @@ F03-S06 coalesces `auth_fail` audit rows per 8-character token hash prefix, so r
 
 ## Acceptance Criteria
 
-- [ ] Many failing requests, each with a different unknown token, inside one time window leave a bounded number of `auth_fail` rows (a test sends at least 10 times the bound and asserts the row count stays at or under it).
-- [ ] Failures over the bound are counted, and the count reaches the audit table in a later row (for example `suppressed=<n>`) without updating or deleting any row.
-- [ ] Every failing request still gets 401, and valid tokens are unaffected.
-- [ ] Rows never hold the raw token or the full hash.
-- [ ] The existing per-prefix coalescing tests still pass, and the window can be tested without real sleeping.
+- [x] Many failing requests, each with a different unknown token, inside one time window leave a bounded number of `auth_fail` rows (a test sends at least 10 times the bound and asserts the row count stays at or under it).
+- [x] Failures over the bound are counted, and the count reaches the audit table in a later row (for example `suppressed=<n>`) without updating or deleting any row.
+- [x] Every failing request still gets 401, and valid tokens are unaffected.
+- [x] Rows never hold the raw token or the full hash.
+- [x] The existing per-prefix coalescing tests still pass, and the window can be tested without real sleeping.
 
 ## Tasks
 
-- [ ] Choose the global bound and window without a schema change, and state the choice in the PR.
-- [ ] Implement it in `AuthMiddleware.record_auth_fail` in `src/postoffice/server.py`, keeping in-memory state bounded.
-- [ ] Add fake-clock tests.
-- [ ] Update the coalescing note in AGENTS.md "Dev server".
+- [x] Choose the global bound and window without a schema change, and state the choice in the PR.
+- [x] Implement it in `AuthMiddleware.record_auth_fail` in `src/postoffice/server.py`, keeping in-memory state bounded.
+- [x] Add fake-clock tests.
+- [x] Update the coalescing note in AGENTS.md "Dev server".
 
 ## Technical Notes
 
