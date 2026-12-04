@@ -36,7 +36,11 @@ The repository is public. Tests and fixtures use made-up repo paths such as `/tm
   - `resolve_caller(conn, raw_token)` returns the box id or `None`. It hashes the token, looks it up, rejects revoked tokens and inactive boxes, and compares in constant time.
 - `src/postoffice/audit.py`: `record(conn, box_id, action, message_id=None, detail=None)`. `detail` is a short string; it never contains a token or a message body.
 - Admin CLI under `postoffice admin`:
-  - `issue-token <box> [--label L]` prints the token once, with a warning that it isn't shown again.
+  - `issue-token <box> [--label L] [--env-file PATH]`. Without `--env-file`, it prints the token once, with a warning that it isn't shown again.
+  - With `--env-file`, it doesn't print the token. It writes `POSTOFFICE_TOKEN_<BOX>=<token>` (box id upper-cased) into that file, replacing an existing line for the box and keeping every other line, then prints `token for <box> written to <path>`.
+  - It creates the file with mode 0600 and tightens a looser mode to 0600.
+  - It refuses, writing nothing to the file and issuing no token, when the file sits inside a git work tree and `git check-ignore` says it isn't ignored. A token must never land in a tracked file.
+  - This is how Troy keeps his tokens: in the gitignored `.env` at the root of this repository (`.env.example` lists the keys).
   - `revoke <hash-prefix>` takes at least 8 hex characters and refuses an ambiguous prefix.
   - `tokens` lists box, label, hash prefix (8 characters), created and revoked dates. It never shows a full hash or a token.
   - `add-box <box_id> --name N`.
@@ -47,7 +51,7 @@ The repository is public. Tests and fixtures use made-up repo paths such as `/tm
 ## Out of Scope
 
 - The MCP server and HTTP transport (F01-S03).
-- Keychain storage. Troy keeps tokens in the Keychain or in an agent's config by hand; the setup docs in F02 explain how.
+- Keychain storage. Tokens live in the gitignored `.env`; the shim reads them from there (F02-S02).
 - OAuth or per-connector cloud auth (Phase 2).
 
 ## Acceptance Criteria
@@ -56,6 +60,8 @@ The repository is public. Tests and fixtures use made-up repo paths such as `/tm
 - [ ] `resolve_caller` returns `claude_code` for that token, `None` for an unknown token, `None` after `revoke`, and `None` when the box is set inactive.
 - [ ] Each failed `resolve_caller` can be recorded as an `auth_fail` audit row whose detail holds no token material.
 - [ ] `issue-token` for an unknown box exits non-zero with `unknown box: <id>`.
+- [ ] `issue-token claude_code --env-file <tmp>/.env` writes `POSTOFFICE_TOKEN_CLAUDE_CODE=po_...` to a 0600 file and prints no token. Running it again replaces that line and leaves other lines untouched. The written token resolves to `claude_code`.
+- [ ] `--env-file` pointing at a tracked or non-ignored file in a temp git repo exits non-zero, writes nothing to the file and adds no credential row. An ignored path in the same repo succeeds.
 - [ ] `revoke` with an ambiguous or too-short prefix exits non-zero and revokes nothing.
 - [ ] `add-repo` refuses relative paths, duplicate ids and duplicate paths, and `repos` lists what was added.
 - [ ] Every admin command writes one audit row with `box_id` NULL and an action such as `admin_issue_token`.
