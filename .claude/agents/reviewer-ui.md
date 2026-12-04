@@ -36,7 +36,9 @@ is in the main checkout; your one file goes there.
 If the change shows up on a page, look at it. Start the dev server from
 AGENTS.md in the worktree, in the background, on your port.
 
-Then use the `agent-browser` CLI (run `agent-browser skills get core` first) to
+If `agent-browser` is not installed (`command -v agent-browser`), review from
+the code and the styles, and say in your Summary that you could not look at the
+page. Otherwise, use the `agent-browser` CLI (run `agent-browser skills get core` first) to
 screenshot the page at desktop and phone widths. Pass `--session <job-id>-ui` on
 every `agent-browser` call, so other jobs' reviewers never drive your browser.
 Don't sign in or submit forms. When you're done, run
@@ -55,7 +57,8 @@ never kill by process name.
   phone width.
 - Text contrast is readable.
 
-If the branch has no visual change, write PASS and say so.
+If the branch has no visual change, still write review-ui.md, with
+`VERDICT: PASS` and a Summary that says so. The file is required in every case.
 
 ## Write review-ui.md
 

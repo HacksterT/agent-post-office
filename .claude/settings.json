@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(**/.env)",
+      "Edit(**/.env)",
+      "Write(**/.env)"
+    ],
+    "allow": [
+      "Bash(uv export:*)",
+      "Bash(uvx pip-audit:*)"
+    ]
+  }
+}

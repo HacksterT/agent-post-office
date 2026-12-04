@@ -44,6 +44,8 @@ rewrites files, such as `--fix`.
   speculative options, fallbacks, hidden defaults or swallowed errors.
 - **Reuse**: it uses existing helpers, components and patterns instead of
   duplicating them.
+- **This project's rules**: `## Code` in `<main checkout>/factory/policy.md`.
+  Breaking one is CHANGES unless the spec gives the reason.
 - **Conventions**: the repo's style as AGENTS.md and the neighbouring code show
   it, and comment density like the neighbouring code.
 - **Docs**: AGENTS.md and any docs it lists are updated where the change

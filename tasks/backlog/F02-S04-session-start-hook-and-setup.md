@@ -21,7 +21,7 @@ What exists:
 
 - The server (`postoffice serve`, default `http://127.0.0.1:7311/mcp`) with the tools `whoami`, `list_boxes`, `list_repos`, `send`, `check_box`, `read`, `ack`, `get_thread`, `put_file` and `get_file`, and an SSE stream at `/events`.
 - The admin CLI (`postoffice admin issue-token | revoke | tokens | add-box | add-repo | repos`).
-- The stdio shim (`postoffice shim`). It loads the token from `$POSTOFFICE_TOKEN` or from the Keychain (service `postoffice`, account `$POSTOFFICE_BOX`, default `claude_code`). It detects the repo from the working directory, forwards tools, writes `get_file(save_to=...)` locally, asks the human for a missing task repo through elicitation, and pushes channel events when Claude Code starts with `--dangerously-load-development-channels server:postoffice`.
+- The stdio shim (`postoffice shim`). It loads the token from `$POSTOFFICE_TOKEN` or from the macOS Keychain (service `postoffice`, account `$POSTOFFICE_BOX`, default `claude_code`). It detects the repo from the working directory, forwards tools, writes `get_file(save_to=...)` locally, asks the human for a missing task repo through elicitation, and pushes channel events when Claude Code starts with `--dangerously-load-development-channels server:postoffice`.
 
 The helpers in `src/postoffice/token.py` and the shim's repo detection are reusable.
 
@@ -41,12 +41,12 @@ The repository is public. The guide uses placeholders (`<token>`, `~/Projects/<r
 - `postoffice setup claude-code` prints, without running or writing anything:
   - the `claude mcp add --scope user postoffice -- postoffice shim` command;
   - the JSON to add to `~/.claude/settings.json` for the SessionStart hook;
-  - the Keychain command for the token;
+  - the `issue-token claude_code --keychain --env-file <checkout>/.env` command, which stores the token in the Keychain for the shim and hook and records it in the gitignored `.env`;
   - the launch alias `claude --dangerously-load-development-channels server:postoffice`.
 - `docs/setup.md`:
   - Installing the CLI with `uv tool install --editable <checkout>`.
   - Running the server by hand, plus an example LaunchAgent plist with placeholder paths that Troy installs himself (the factory never deploys).
-  - Issuing tokens and storing them in the Keychain, and registering repos.
+  - Issuing tokens with `--keychain --env-file`: the Keychain is what the code reads, and the gitignored `.env` is the owner's record. Then registering repos.
   - Wiring Claude Code with the output of `postoffice setup claude-code`.
   - Troubleshooting: `whoami`, `/healthz`, and channels not loading.
 - `scripts/phase1-gate.md`: the Phase 1 gate as a numbered checklist, from `docs/design.md`. A Claude Code session in repo A sends a task with a file to `claude_code@<repo B>`; the running session in repo B is pushed and saves the file with `get_file(save_to=...)`. Plus the expected result at each step.

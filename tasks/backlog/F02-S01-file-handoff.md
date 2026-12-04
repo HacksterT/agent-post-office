@@ -13,11 +13,11 @@ priority: high
 
 ## Summary
 
-Let an agent hand another agent a file without Troy copying it. `put_file` stores bytes in a content-addressed blob store and returns a `blob_id` the sender attaches to a message as a `file` part. `get_file` returns the content, but only to a box that received a message carrying that blob. Uploads are size-capped and secret-scanned. This is the design's third functional requirement ("file handoff without copy and paste"), minus the local `save_to` write, which the stdio shim adds in F02-S02.
+Let an agent hand another agent a file without Troy copying it. `put_file` stores bytes in a content-addressed blob store and returns a `blob_id` the sender attaches to a message as a part `{"url": "blob:sha256:<blob_id>"}`. `get_file` returns the content, but only to a box that received a message carrying that blob. Uploads are size-capped and secret-scanned. This is the design's third functional requirement ("file handoff without copy and paste"), minus the local `save_to` write, which the stdio shim adds in F02-S02.
 
 ## Context
 
-F01 built the server: a FastMCP app over localhost Streamable HTTP, a caller box from the bearer token (`context.current_caller()`), `mail.py` with `send`, `check_box`, `read`, `ack` and `get_thread`, the shared not-found error, `scan.find_secret(text)`, and `audit.record`. `send` already accepts `{type: "file", blob_id}` parts when the id exists in the `blobs` table, and `read` already expands them to `{type, blob_id, filename, media_type, size_bytes}`. Read "Data model" (the `blobs` table and the builder notes) and "Tool API" in `docs/design.md`.
+F01 built the server: a FastMCP app over localhost Streamable HTTP, a caller box from the bearer token (`context.current_caller()`), `mail.py` with `send`, `check_box`, `read`, `ack` and `get_thread`, the shared not-found error, `scan.find_secret(text)`, and `audit.record`. Message parts are A2A v1.0 Part JSON (`docs/a2a-memo.md`): `send` already accepts a part `{"url": "blob:sha256:<hex>"}` when that hash exists in the `blobs` table. `read` already fills its `filename` and `mediaType` from `blobs` and adds `metadata.size_bytes`. Read "Data model" (the `blobs` table and the builder notes) and "Tool API" in `docs/design.md`.
 
 Blobs live at `<home>/blobs/<sha256>`, where `<home>` is `$POSTOFFICE_HOME` or `~/PostOffice`. The design caps files at 5 MB to start, text formats first.
 
@@ -51,7 +51,7 @@ Blobs live at `<home>/blobs/<sha256>`, where `<home>` is `$POSTOFFICE_HOME` or `
 
 ## Acceptance Criteria
 
-- [ ] A `put_file` of a Markdown file followed by `send` with a `file` part lets the recipient `get_file` it, with identical bytes and the original filename and media type.
+- [ ] A `put_file` of a Markdown file followed by `send` with a part `{"url": "blob:sha256:<blob_id>"}` lets the recipient `get_file` it, with identical bytes and the original filename and media type.
 - [ ] A third box that received no message with that blob gets the shared not-found error from `get_file`, identical to the error for a random sha256.
 - [ ] A 5 MB + 1 byte upload is rejected, and nothing is written to `blobs/`.
 - [ ] An `image/png` upload is rejected with a message listing the allowed types.

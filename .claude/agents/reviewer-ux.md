@@ -33,7 +33,9 @@ is in the main checkout; your one file goes there.
 If the change shows up on a page, use it like a visitor would. Start the dev
 server from AGENTS.md in the worktree, in the background, on your port.
 
-Then use the `agent-browser` CLI (run `agent-browser skills get core` first).
+If `agent-browser` is not installed (`command -v agent-browser`), review from
+the code, and say in your Summary that you could not use the page. Otherwise,
+use the `agent-browser` CLI (run `agent-browser skills get core` first).
 Pass `--session <job-id>-ux` on every `agent-browser` call, so other jobs'
 reviewers never drive your browser. Don't sign in or submit forms: the dev
 server may talk to real services. When you're done, run
@@ -54,7 +56,8 @@ never kill by process name.
   alt text.
 - Mobile: it works at phone width.
 
-If the branch has no user-facing change, write PASS and say so.
+If the branch has no user-facing change, still write review-ux.md, with
+`VERDICT: PASS` and a Summary that says so. The file is required in every case.
 
 ## Write review-ux.md
 
