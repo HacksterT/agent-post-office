@@ -1,14 +1,11 @@
 import sqlite3
-import threading
-import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import uvicorn
 
 from postoffice import db, server
-from tests.helpers import add_repo
+from tests.helpers import add_repo, serve
 
 REPO_HEADER = "X-PostOffice-Repo-Path"
 
@@ -28,24 +25,8 @@ def anyio_backend():
 @pytest.fixture
 def url(postoffice_home: Path) -> Iterator[str]:
     """Run create_app(home) with uvicorn on a free 127.0.0.1 port in a thread."""
-    config = uvicorn.Config(
-        server.create_app(postoffice_home),
-        host="127.0.0.1",
-        port=0,
-        log_level="warning",
-        timeout_graceful_shutdown=2,
-    )
-    srv = uvicorn.Server(config)
-    thread = threading.Thread(target=srv.run, daemon=True)
-    thread.start()
-    deadline = time.monotonic() + 10
-    while not srv.started:
-        assert thread.is_alive() and time.monotonic() < deadline
-        time.sleep(0.01)
-    port = srv.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}"
-    srv.should_exit = True
-    thread.join(10)
+    with serve(server.create_app(postoffice_home)) as base:
+        yield base
 
 
 @pytest.fixture

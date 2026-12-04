@@ -9,7 +9,15 @@ import uvicorn
 from mcp.types import LATEST_PROTOCOL_VERSION
 
 from postoffice import auth, cli, db, server
-from tests.helpers import add_repo, audit_rows, call, execute, issue, mcp_session
+from tests.helpers import (
+    FakeClock,
+    add_repo,
+    audit_rows,
+    call,
+    execute,
+    issue,
+    mcp_session,
+)
 
 INPUT_FREE_TOOLS = {"whoami", "list_boxes", "list_repos"}
 MARK_TOOLS = {"read", "ack"}
@@ -169,16 +177,6 @@ BAD_A, BAD_B, BAD_C = ("po_" + letter * 43 for letter in "abc")
 
 def prefix(token: str) -> str:
     return auth.hash_token(token)[: auth.MIN_PREFIX_LEN]
-
-
-class FakeClock:
-    """A monotonic clock that only moves when the test advances it."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 class Throttled:

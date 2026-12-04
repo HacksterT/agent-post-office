@@ -3,7 +3,9 @@
 Every request except GET /healthz passes the bearer-token check in
 AuthMiddleware before the MCP layer sees it, and a request on an MCP session
 another box opened is refused there too. Tools are thin: they read the caller
-from `context`, call `mail`, write one audit row and commit.
+from `context`, call `mail`, write one audit row and commit. A send, ack or
+put_file rejected for a secret pattern writes a `<tool>_rejected` row instead,
+coalesced per box, action and pattern (see record_rejection in create_app).
 """
 
 import sqlite3
@@ -27,6 +29,7 @@ REPO_PATH_HEADER = b"x-postoffice-repo-path"
 REPO_REMOTE_HEADER = b"x-postoffice-repo-remote"
 AUTH_FAIL_WINDOW_SECONDS = 300
 AUTH_FAIL_MAX_PREFIXES = 1024
+REJECTION_WINDOW_SECONDS = 300
 
 INSTRUCTIONS = """\
 Agent Post Office is a store-and-forward mailbox shared by the owner's \
@@ -294,8 +297,11 @@ class AuthMiddleware:
         self.auth_fails[prefix] = (now, 0)
 
 
-def create_app(home: Path) -> ASGIApp:
-    """Return the post office ASGI app, backed by the store in `home`."""
+def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIApp:
+    """Return the post office ASGI app, backed by the store in `home`.
+
+    `clock` times the coalescing of rejection audit rows.
+    """
     server = PostOfficeMCP(
         "postoffice", instructions=INSTRUCTIONS, streamable_http_path=MCP_PATH
     )
@@ -324,15 +330,39 @@ def create_app(home: Path) -> ASGIApp:
         finally:
             conn.close()
 
+    # (box, action, pattern) -> (clock time of its last rejection row,
+    # rejections suppressed since).
+    rejections: dict[tuple[str, str, str], tuple[float, int]] = {}
+
     def record_rejection(action: str, pattern: str) -> None:
-        """Commit one `action` audit row (a rejection) naming the secret pattern."""
+        """Commit an `action` audit row (a rejection) naming the secret pattern.
+
+        The first rejection for a box, action and pattern writes a row.
+        Repeats within REJECTION_WINDOW_SECONDS of that row write nothing and
+        are counted in memory; the next row for the group after the window
+        carries the count as `suppressed=<n>`. The group's entry is reset
+        only after the row commits, so a failed write leaves the next
+        rejection to be written.
+        """
         caller = context.current_caller()
+        key = (caller, action, pattern)
+        now = clock()
+        detail = f"pattern={pattern}"
+        tracked = rejections.get(key)
+        if tracked is not None:
+            last_written, suppressed = tracked
+            if now - last_written < REJECTION_WINDOW_SECONDS:
+                rejections[key] = (last_written, suppressed + 1)
+                return
+            if suppressed:
+                detail += f" suppressed={suppressed}"
         conn = db.connect(home)
         try:
             with conn:
-                audit.record(conn, caller, action, detail=f"pattern={pattern}")
+                audit.record(conn, caller, action, detail=detail)
         finally:
             conn.close()
+        rejections[key] = (now, 0)
 
     @server.tool(annotations=READ_ONLY)
     def whoami() -> WhoAmI:
