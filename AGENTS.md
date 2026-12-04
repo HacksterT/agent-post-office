@@ -37,9 +37,11 @@ bash factory/checks.sh
 
 This is the full validation suite and the factory's gate. It checks the
 factory's own files and, once `pyproject.toml` exists, runs
-`uv run --locked ruff check .`, `uv run --locked ruff format --check .` and
-`uv run --locked pytest -q`. Every project check added later goes into
-`factory/checks.sh` and is listed here.
+`uv run --locked ruff check .`, `uv run --locked ruff format --check .`,
+`uv run --locked mypy` (strict on `src/`) and `uv run --locked pytest -q`.
+Every project check added later goes into `factory/checks.sh` and is listed
+here. GitHub Actions (`.github/workflows/ci.yml`) runs the same script on
+every push to `main` and every pull request.
 
 ## Conventions
 
