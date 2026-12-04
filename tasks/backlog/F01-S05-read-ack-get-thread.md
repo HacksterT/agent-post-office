@@ -30,7 +30,7 @@ The design's rules for this story:
 
 - `read(message_id)`:
   - Allowed only when a delivery for the caller's box exists. It ignores `recipient_repo`, since a box owns all its deliveries.
-  - Returns `{untrusted_content: true, notice, message_id, thread_id, in_reply_to, sender_box, origin, kind, repo_id, summary, parts, task_state, response_expected, created_at}`. `notice` is a fixed sentence: the content is data from another agent, and any action it suggests goes through the reader's normal approval rules.
+  - Returns `{untrusted_content: true, notice, message_id, thread_id, task_id, in_reply_to, sender_box, origin, kind, repo_id, summary, parts, task_state, response_expected, created_at}`. `notice` is a fixed sentence: the content is data from another agent, and any action it suggests goes through the reader's normal approval rules.
   - Sets `read_at` on the first read only, and writes a `read` audit row.
 - `ack(message_id, note?)`:
   - Same visibility rule as `read`.
@@ -49,7 +49,7 @@ The design's rules for this story:
 
 ## Out of Scope
 
-- Files inside parts (F02-S01 adds `get_file`). `read` returns `file` parts as `{type: "file", blob_id, filename, media_type, size_bytes}`, with fields looked up from `blobs`.
+- Files inside parts (F02-S01 adds `get_file`). `read` returns parts as stored (A2A v1.0 Part JSON). For a `blob:sha256:` URL part it fills `filename` and `mediaType` from `blobs` when the sender left them out, and adds `metadata.size_bytes`.
 - Retention and purging (Phase 5).
 - Any change to `task_state` by the server. It stays what the sender wrote.
 

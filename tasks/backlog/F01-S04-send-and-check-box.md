@@ -42,14 +42,18 @@ The server's part is an error the shim can recognise without parsing prose.
 - `send` tool. Inputs:
   - `to`: a box id, `box@repo`, or a list of those.
   - `summary`: required, one line, at most 200 characters.
-  - `parts`: a list of `{type: "text", text}`, `{type: "data", data}` (any JSON) or `{type: "file", blob_id}`.
-  - Optional: `kind` (`note` or `task`, default `note`), `repo`, `thread_id`, `in_reply_to`, `response_expected` (bool), `task_state` (only with `kind=task`; the design's lowercase A2A states).
+  - `parts`: a non-empty list of A2A v1.0 Parts (adopted from `docs/a2a-memo.md`). Each part has exactly one of `text` (string), `data` (any JSON) or `url`, plus optional `mediaType`, `filename` and `metadata` (an object).
+    - In Phase 1, `url` must be `blob:sha256:<64 hex>`, naming a blob in `blobs`. Any other URL scheme is rejected, which keeps `http:`, `file:` and the like out of mail.
+    - A part with none or more than one of the three keys, or with a `kind` or `type` key, is rejected.
+  - Optional: `kind` (`note` or `task`, default `note`), `repo`, `thread_id`, `in_reply_to`, `task_id`, `response_expected` (bool).
+  - Optional `task_state`: one of `submitted`, `working`, `input_required`, `auth_required`, `completed`, `failed`, `canceled`, `rejected` (lowercase A2A v1.0 `TaskState`).
 
   Validation, each failure a clear tool error:
   - An unknown or inactive box gives the same `unknown box` error.
   - An unknown repo gives an error listing the valid repo ids.
   - A `repo` argument that conflicts with a `@repo` in `to` is an error.
-  - A `file` part whose `blob_id` isn't in `blobs` is an error.
+  - A `blob:` URL whose hash isn't in `blobs` is an error.
+  - `task_state` without a task is an error. A task here is `kind=task`, or a `task_id` naming a task message the caller can see.
   - Over 64 KB is an error.
   - A secret pattern rejects the send, names the pattern type (never the match), and writes a `send_rejected` audit row.
   - Callers can't send `access_request` or `access_result` kinds.
@@ -67,7 +71,12 @@ The server's part is an error the shim can recognise without parsing prose.
   - `include_read`: default false.
   - `limit`: default 20, max 100.
 
-  It returns headers for the caller's un-acked deliveries, newest first: `message_id, thread_id, sender_box, origin, kind, repo_id, recipient_repo, summary, created_at, read_at, response_expected, task_state, has_files`. It never returns parts or bodies, and writes a `check` audit row.
+- Task ids (`messages.task_id`, from the A2A memo):
+  - A `kind=task` message gets `task_id = message_id`, and a `task_id` argument on it is rejected.
+  - Any other message may set `task_id` to a task message the caller sent or received (otherwise the shared not-found error).
+  - When it doesn't, but `in_reply_to` names a message with a `task_id`, it inherits that one.
+  - Notes unrelated to a task have NULL.
+  It returns headers for the caller's un-acked deliveries, newest first: `message_id, thread_id, task_id, sender_box, origin, kind, repo_id, recipient_repo, summary, created_at, read_at, response_expected, task_state, has_files`. It never returns parts or bodies, and writes a `check` audit row.
 - Annotations:
   - `send`: not read-only, not idempotent, not destructive.
   - `check_box`: read-only. It writes only an audit row.
@@ -92,6 +101,14 @@ The server's part is an error the shim can recognise without parsing prose.
 - [ ] Replying with `in_reply_to` keeps the thread id. Replying to a message the caller never saw gives the same error as a nonexistent id.
 - [ ] `check_box` returns no `parts` field under any input, honours `limit` (capped at 100), and leaves acked deliveries out.
 - [ ] A broadcast to three boxes creates one message row and three delivery rows.
+- [ ] Parts:
+  - `[{"text": "hi"}]`, `[{"data": {"a": 1}}]` and a `blob:sha256:` URL for a stored blob are accepted.
+  - `[{"type": "text", "text": "hi"}]`, `[{"text": "a", "data": {}}]`, `[{"url": "https://example.com"}]`, `[{"url": "file:///etc/hosts"}]` and an empty list are each rejected with an error naming the rule.
+- [ ] Task ids:
+  - A `task` gets `task_id` equal to its `message_id`.
+  - A reply with `in_reply_to` that task and `task_state="completed"` carries the same `task_id`.
+  - `task_state` on a plain note with no task is rejected.
+  - `auth_required` is accepted.
 - [ ] `bash factory/checks.sh` passes.
 
 ## Test Plan
