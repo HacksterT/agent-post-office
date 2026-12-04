@@ -7,21 +7,14 @@ directory the shim must never create.
 
 import json
 import os
-import socket
 import subprocess
-import sys
-from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
-from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 import anyio
 import pytest
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
+from mcp import ClientSession
 from mcp.shared.context import RequestContext
 from mcp.types import (
-    CallToolResult,
     ElicitRequestParams,
     ElicitResult,
     ServerNotification,
@@ -30,105 +23,19 @@ from mcp.types import (
 
 from postoffice import db, server
 from postoffice.shim import TOOL_NAMES
-from tests.helpers import add_repo, call, issue, mcp_session, serve, text_of
+from tests.helpers import (
+    FAKE_SECURITY,
+    POSTOFFICE,
+    call,
+    free_port,
+    issue,
+    mcp_session,
+    read_line,
+    serve,
+    text_of,
+)
 
-POSTOFFICE = str(Path(sys.executable).parent / "postoffice")
-NOT_FOUND_SECURITY = "#!/bin/sh\nexit 44\n"
-# Prints $FAKE_KEYCHAIN_TOKEN only for the account the test expects.
-FAKE_SECURITY = """#!/bin/sh
-[ "$1 $2 $3 $4 $6" = "find-generic-password -s postoffice -a -w" ] || exit 45
-[ "$5" = "$EXPECT_BOX" ] || exit 44
-printf '%s\\n' "$FAKE_KEYCHAIN_TOKEN"
-"""
 INLINE_LIMIT = 65536
-
-
-class Shim:
-    """How a test launches shims: their env, stderr and the tokens never to leak."""
-
-    def __init__(self, tmp_path: Path, log: TextIO) -> None:
-        self.tmp_path = tmp_path
-        self.log = log
-        self.secrets: list[str] = []
-        self.bin = tmp_path / "fake-bin"
-        self.bin.mkdir()
-        self.fake_security(NOT_FOUND_SECURITY)
-        self.home = tmp_path / "shim-home"
-        self.env = {
-            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
-            "POSTOFFICE_HOME": str(self.home),
-        }
-
-    def fake_security(self, script: str) -> None:
-        path = self.bin / "security"
-        path.write_text(script)
-        path.chmod(0o755)
-
-    def token(self, box_id: str = "claude_code") -> str:
-        value = issue(box_id)
-        self.secrets.append(value)
-        return value
-
-    def check(self, result: CallToolResult) -> CallToolResult:
-        dumped = result.model_dump_json()
-        for secret in self.secrets:
-            assert secret not in dumped
-        return result
-
-    @asynccontextmanager
-    async def session(
-        self, cwd: Path, *args: str, **client: Any
-    ) -> AsyncIterator[ClientSession]:
-        params = StdioServerParameters(
-            command=POSTOFFICE, args=["shim", *args], env=self.env, cwd=cwd
-        )
-        async with (
-            stdio_client(params, errlog=self.log) as (read, write),
-            ClientSession(read, write, **client) as session,
-        ):
-            await session.initialize()
-            yield session
-
-    async def call(
-        self, session: ClientSession, name: str, arguments: dict[str, Any] | None = None
-    ) -> CallToolResult:
-        return self.check(await session.call_tool(name, arguments or {}))
-
-
-@pytest.fixture
-def shim(tmp_path: Path) -> Iterator[Shim]:
-    with open(tmp_path / "shim-stderr.log", "w+") as log:
-        runner = Shim(tmp_path, log)
-        yield runner
-        log.flush()
-        log.seek(0)
-        stderr = log.read()
-    for secret in runner.secrets:
-        assert secret not in stderr
-    assert not runner.home.exists()
-
-
-def git_init(path: Path) -> Path:
-    path.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
-    return path
-
-
-@pytest.fixture
-def repo_a(tmp_path: Path) -> Path:
-    """A git checkout registered as repo-a, with repo-b registered beside it."""
-    checkout = git_init(tmp_path / "checkouts" / "repo-a")
-    (checkout / "docs").mkdir()
-    add_repo("repo-a", checkout)
-    add_repo("repo-b", git_init(tmp_path / "checkouts" / "repo-b"))
-    return checkout
-
-
-@pytest.fixture
-def plain_dir(tmp_path: Path) -> Path:
-    directory = tmp_path / "plain"
-    directory.mkdir()
-    return directory
 
 
 def message_count() -> int:
@@ -138,13 +45,6 @@ def message_count() -> int:
         return count
     finally:
         conn.close()
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-        return port
 
 
 async def deliver_file(url: str, content: str) -> str:
@@ -492,15 +392,6 @@ async def test_without_elicitation_repo_required_comes_back(url, repo_a, shim):
     }
     assert result == expected
     assert message_count() == 0
-
-
-async def read_line(stream: Any, buffer: bytearray) -> dict[str, Any]:
-    while b"\n" not in buffer:
-        buffer.extend(await stream.receive())
-    line, _, rest = bytes(buffer).partition(b"\n")
-    buffer[:] = rest
-    parsed: dict[str, Any] = json.loads(line)
-    return parsed
 
 
 @pytest.mark.anyio
