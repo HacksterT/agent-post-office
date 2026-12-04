@@ -8,10 +8,11 @@ caller from `context`, call `mail`, write one audit row and commit.
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypedDict, TypeVar
+from typing import Any, TypedDict, TypeVar
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import ToolAnnotations
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -44,6 +45,13 @@ READ_ONLY = ToolAnnotations(
     openWorldHint=False,
 )
 
+SEND_HINTS = ToolAnnotations(
+    readOnlyHint=False,
+    idempotentHint=False,
+    destructiveHint=False,
+    openWorldHint=False,
+)
+
 T = TypeVar("T")
 
 
@@ -58,6 +66,38 @@ class BoxList(TypedDict):
 
 class RepoList(TypedDict):
     repos: list[mail.RepoInfo]
+
+
+class CheckBoxResult(TypedDict):
+    messages: list[mail.Header]
+
+
+class PostOfficeMCP(FastMCP):
+    """FastMCP that returns `repo_required` as a structured tool error.
+
+    FastMCP turns a raised exception into error text only, and validates a
+    returned CallToolResult's structuredContent against the tool's success
+    schema. Catching RepoRequired here, after the tool has run, gives the
+    client the `{error, box, repos}` content (a contract with the stdio shim)
+    while `send` keeps its success outputSchema.
+    """
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError as error:
+            cause = error.__cause__
+            if not isinstance(cause, mail.RepoRequired):
+                raise
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(cause))],
+                structuredContent={
+                    "error": "repo_required",
+                    "box": cause.box,
+                    "repos": cause.repos,
+                },
+                isError=True,
+            )
 
 
 def header_values(scope: Scope, name: bytes) -> list[bytes]:
@@ -143,17 +183,35 @@ class AuthMiddleware:
 
 def create_app(home: Path) -> ASGIApp:
     """Return the post office ASGI app, backed by the store in `home`."""
-    server = FastMCP("postoffice", instructions=INSTRUCTIONS)
+    server = PostOfficeMCP("postoffice", instructions=INSTRUCTIONS)
 
-    def call(action: str, operation: Callable[[sqlite3.Connection], T]) -> T:
-        """Run one tool's operation and its audit row in one committed transaction."""
+    def call(
+        action: str,
+        operation: Callable[[sqlite3.Connection], T],
+        message_id: Callable[[T], str] | None = None,
+    ) -> T:
+        """Run one tool's operation and its audit row in one committed transaction.
+
+        `message_id`, when given, takes the audit row's message id from the result.
+        """
         caller = context.current_caller()
         conn = db.connect(home)
         try:
             with conn:
                 result = operation(conn)
-                audit.record(conn, caller, action)
+                audited = None if message_id is None else message_id(result)
+                audit.record(conn, caller, action, message_id=audited)
             return result
+        finally:
+            conn.close()
+
+    def record_rejection(pattern: str) -> None:
+        """Commit one `send_rejected` audit row naming the secret pattern."""
+        caller = context.current_caller()
+        conn = db.connect(home)
+        try:
+            with conn:
+                audit.record(conn, caller, "send_rejected", detail=f"pattern={pattern}")
         finally:
             conn.close()
 
@@ -174,5 +232,81 @@ def create_app(home: Path) -> ASGIApp:
     def list_repos() -> RepoList:
         """List the registered repos you can tag mail with: ids and descriptions."""
         return call("list_repos", lambda conn: RepoList(repos=mail.list_repos(conn)))
+
+    @server.tool(annotations=SEND_HINTS)
+    def send(
+        to: str | list[str],
+        summary: str,
+        parts: list[dict[str, Any]],
+        kind: str = "note",
+        repo: str | None = None,
+        thread_id: str | None = None,
+        in_reply_to: str | None = None,
+        task_id: str | None = None,
+        response_expected: bool | None = None,
+        task_state: str | None = None,
+    ) -> mail.SendResult:
+        """Send a message. You are the sender: the server stamps it from your token.
+
+        `to` is a box id, `box@repo`, or a list of those (see list_boxes and
+        list_repos). `summary` is one line of at most 200 characters.
+        `parts` are A2A v1.0 parts: each has exactly one of `text` (string),
+        `data` (any JSON) or `url`, plus optional `mediaType`, `filename` and
+        `metadata`. URLs are only `blob:sha256:<64 hex>` naming a stored file.
+        `kind` is `note` (default) or `task`. A task to claude_code needs a
+        repo, as `claude_code@<repo>` or `repo`; without one the call fails
+        with `repo_required` and the registered repo ids. Reply with
+        `in_reply_to` to stay in its thread. A task's `task_id` is its message
+        id; replies inherit it and may set `task_state`. Content matching a
+        secret pattern is rejected. At most 64 KB of summary plus parts.
+        """
+        caller = context.current_caller()
+        try:
+            return call(
+                "send",
+                lambda conn: mail.send(
+                    conn,
+                    caller,
+                    to=to,
+                    summary=summary,
+                    parts=parts,
+                    kind=kind,
+                    repo=repo,
+                    thread_id=thread_id,
+                    in_reply_to=in_reply_to,
+                    task_id=task_id,
+                    response_expected=response_expected,
+                    task_state=task_state,
+                ),
+                message_id=lambda sent: sent["message_id"],
+            )
+        except mail.SecretFound as found:
+            record_rejection(found.pattern)
+            raise
+
+    @server.tool(annotations=READ_ONLY)
+    def check_box(
+        repo: str | None = None, include_read: bool = False, limit: int = 20
+    ) -> CheckBoxResult:
+        """List headers of your un-acked mail, newest first. Never message bodies.
+
+        `repo` omitted: your current repo plus untagged mail (untagged only
+        outside a registered repo). `*`: every repo. A repo id: that repo plus
+        untagged. `include_read` adds mail you have read. `limit` is 1 to 100.
+        """
+        current_repo = context.current_repo()
+        return call(
+            "check",
+            lambda conn: CheckBoxResult(
+                messages=mail.check_box(
+                    conn,
+                    context.current_caller(),
+                    current_repo,
+                    repo=repo,
+                    include_read=include_read,
+                    limit=limit,
+                )
+            ),
+        )
 
     return AuthMiddleware(server.streamable_http_app(), home)
