@@ -4,15 +4,69 @@ Tools in `server` read the caller from `context` and call these. None of
 these functions commit or write the audit log; the tool does both.
 """
 
+import json
 import os
 import re
 import sqlite3
-from typing import TypedDict
+from typing import Any, TypedDict
 from urllib.parse import urlsplit
+
+from postoffice import db, ids, scan
 
 CARD_SUMMARY_LEN = 200
 # SCP-style git remote: [user@]host:path, as in git@github.com:owner/repo.
 SCP_PATTERN = re.compile(r"(?:[^@/:]+@)?([^@/:]+):(.+)")
+
+# Boxes whose one identity serves many repos: a delivery to them is tagged
+# with the send's repo, and a task to them needs one.
+REPO_ADDRESSED_BOXES = frozenset({"claude_code"})
+SUMMARY_MAX_LEN = 200
+MESSAGE_MAX_BYTES = 65536
+CHECK_DEFAULT_LIMIT = 20
+CHECK_MAX_LIMIT = 100
+SENDABLE_KINDS = ("note", "task")
+TASK_STATES = frozenset(
+    {
+        "submitted",
+        "working",
+        "input_required",
+        "auth_required",
+        "completed",
+        "failed",
+        "canceled",
+        "rejected",
+    }
+)
+PART_CONTENT_KEYS = ("text", "data", "url")
+PART_OPTIONAL_KEYS = frozenset({"mediaType", "filename", "metadata"})
+BLOB_URL_PATTERN = re.compile(r"blob:sha256:([0-9a-f]{64})")
+# One error for unknown and invisible ids, so ids can't be probed.
+NOT_FOUND = "message not found"
+UNKNOWN_BOX = "unknown box"
+
+
+class MailError(Exception):
+    """A rejected mail operation. Its message is safe to show the caller."""
+
+
+class RepoRequired(MailError):
+    """A task to a repo-addressed box came without a repo."""
+
+    def __init__(self, box: str, repos: list[str]) -> None:
+        self.box = box
+        self.repos = repos
+        super().__init__(
+            f"repo_required: a task to {box} needs a repo."
+            f" Registered repos: {', '.join(repos) or 'none'}"
+        )
+
+
+class SecretFound(MailError):
+    """The message matched a secret pattern. Holds the pattern name, never the match."""
+
+    def __init__(self, pattern: str) -> None:
+        self.pattern = pattern
+        super().__init__(f"secret detected ({pattern}): remove it and send again")
 
 
 class BoxInfo(TypedDict):
@@ -112,3 +166,303 @@ def resolve_repo(
             if stored is not None and remote_key(stored) == key
         ]
     )
+
+
+class SendResult(TypedDict):
+    message_id: str
+    thread_id: str
+    recipients: list[str]
+
+
+class Header(TypedDict):
+    message_id: str
+    thread_id: str
+    task_id: str | None
+    sender_box: str
+    origin: str
+    kind: str
+    repo_id: str | None
+    recipient_repo: str | None
+    summary: str
+    created_at: str
+    read_at: str | None
+    response_expected: bool | None
+    task_state: str | None
+    has_files: bool
+
+
+def _repo_ids(conn: sqlite3.Connection) -> list[str]:
+    return [
+        row[0] for row in conn.execute("SELECT repo_id FROM repos ORDER BY repo_id")
+    ]
+
+
+def _check_repo(conn: sqlite3.Connection, repo_id: str) -> None:
+    """Raise MailError unless `repo_id` is registered. Never echoes the input."""
+    found = (
+        ids.valid_name(repo_id)
+        and conn.execute("SELECT 1 FROM repos WHERE repo_id = ?", (repo_id,)).fetchone()
+    )
+    if not found:
+        repos = _repo_ids(conn)
+        raise MailError(f"unknown repo. Registered repos: {', '.join(repos) or 'none'}")
+
+
+def _check_part(conn: sqlite3.Connection, number: int, part: object) -> None:
+    """Raise MailError unless `part` is an A2A part this post office accepts."""
+    if not isinstance(part, dict):
+        raise MailError(f"part {number} must be an object")
+    if "kind" in part or "type" in part:
+        raise MailError(
+            f"part {number} has a kind or type key: A2A v1.0 parts have neither"
+        )
+    content = [key for key in PART_CONTENT_KEYS if key in part]
+    if len(content) != 1:
+        raise MailError(f"part {number} needs exactly one of text, data or url")
+    if set(part) - set(PART_CONTENT_KEYS) - PART_OPTIONAL_KEYS:
+        raise MailError(
+            f"part {number} has an unknown key: besides its content a part"
+            " may only have mediaType, filename and metadata"
+        )
+    for key in ("text", "url", "mediaType", "filename"):
+        if key in part and not isinstance(part[key], str):
+            raise MailError(f"part {number}: {key} must be a string")
+    if "metadata" in part and not isinstance(part["metadata"], dict):
+        raise MailError(f"part {number}: metadata must be an object")
+    if "url" in part:
+        match = BLOB_URL_PATTERN.fullmatch(part["url"])
+        if match is None:
+            raise MailError(
+                f"part {number}: only blob:sha256:<64 hex> URLs are allowed"
+            )
+        blob = conn.execute(
+            "SELECT 1 FROM blobs WHERE blob_id = ?", (match.group(1),)
+        ).fetchone()
+        if blob is None:
+            raise MailError(f"part {number}: unknown blob")
+
+
+def _visible(
+    conn: sqlite3.Connection, box_id: str, column: str, value: str
+) -> tuple[str, str | None, str] | None:
+    """Return (thread_id, task_id, kind) of a message `box_id` can see, or None.
+
+    The message is the newest whose `column` equals `value` among those
+    `box_id` sent or has a delivery of, in any repo and any read or ack state.
+    """
+    row: tuple[str, str | None, str] | None = conn.execute(
+        "SELECT thread_id, task_id, kind FROM messages m"
+        f" WHERE {column} = ? AND (m.sender_box = ? OR EXISTS ("
+        "SELECT 1 FROM deliveries d"
+        " WHERE d.message_id = m.message_id AND d.recipient_box = ?))"
+        " ORDER BY m.message_id DESC LIMIT 1",
+        (value, box_id, box_id),
+    ).fetchone()
+    return row
+
+
+def send(
+    conn: sqlite3.Connection,
+    sender_box: str,
+    *,
+    to: str | list[str],
+    summary: str,
+    parts: list[dict[str, Any]],
+    kind: str = "note",
+    repo: str | None = None,
+    thread_id: str | None = None,
+    in_reply_to: str | None = None,
+    task_id: str | None = None,
+    response_expected: bool | None = None,
+    task_state: str | None = None,
+) -> SendResult:
+    """Write one message from `sender_box` and one delivery per recipient.
+
+    `sender_box` is the caller from its credential; only the server fills it.
+    Raises MailError (or its RepoRequired and SecretFound) and writes nothing
+    when the send breaks a rule. Doesn't commit or audit.
+    """
+    if (
+        not isinstance(summary, str)
+        or not 1 <= len(summary) <= SUMMARY_MAX_LEN
+        or "\n" in summary
+        or "\r" in summary
+    ):
+        raise MailError(
+            f"summary must be one line of 1 to {SUMMARY_MAX_LEN} characters"
+        )
+    if not isinstance(parts, list) or not parts:
+        raise MailError("parts must be a non-empty list of A2A parts")
+    for number, part in enumerate(parts, start=1):
+        _check_part(conn, number, part)
+    parts_json = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+    if len(summary.encode()) + len(parts_json.encode()) > MESSAGE_MAX_BYTES:
+        raise MailError(
+            f"message too large: summary plus parts must be at most"
+            f" {MESSAGE_MAX_BYTES} bytes"
+        )
+    for text in (summary, parts_json):
+        pattern = scan.find_secret(text)
+        if pattern is not None:
+            raise SecretFound(pattern)
+
+    if kind in ("access_request", "access_result"):
+        raise MailError(f"kind {kind} can't be sent: use note or task")
+    if kind not in SENDABLE_KINDS:
+        raise MailError("kind must be note or task")
+    if task_state is not None and task_state not in TASK_STATES:
+        raise MailError(f"task_state must be one of {', '.join(sorted(TASK_STATES))}")
+
+    addresses = [to] if isinstance(to, str) else to
+    if not isinstance(addresses, list) or not addresses:
+        raise MailError("to needs at least one box")
+    boxes: list[str] = []
+    repos: set[str] = set() if repo is None else {repo}
+    for address in addresses:
+        if not isinstance(address, str):
+            raise MailError(UNKNOWN_BOX)
+        box, at, box_repo = address.partition("@")
+        found = (
+            ids.valid_name(box)
+            and conn.execute(
+                "SELECT 1 FROM boxes WHERE box_id = ? AND active = 1", (box,)
+            ).fetchone()
+        )
+        if not found:
+            raise MailError(UNKNOWN_BOX)
+        if box in boxes:
+            raise MailError("each box may appear only once in to")
+        boxes.append(box)
+        if at:
+            repos.add(box_repo)
+    if len(repos) > 1:
+        raise MailError("conflicting repos: one send carries one repo")
+    effective_repo = next(iter(repos), None)
+    if effective_repo is not None:
+        _check_repo(conn, effective_repo)
+    elif kind == "task":
+        for box in boxes:
+            if box in REPO_ADDRESSED_BOXES:
+                raise RepoRequired(box, _repo_ids(conn))
+
+    message_id = ids.new_ulid()
+    target = None
+    if in_reply_to is not None:
+        target = _visible(conn, sender_box, "m.message_id", in_reply_to)
+        if target is None:
+            raise MailError(NOT_FOUND)
+        if thread_id is not None and thread_id != target[0]:
+            raise MailError("thread_id differs from the thread of in_reply_to")
+        thread_id = target[0]
+    elif thread_id is not None:
+        if _visible(conn, sender_box, "m.thread_id", thread_id) is None:
+            raise MailError(NOT_FOUND)
+    else:
+        thread_id = ids.new_ulid()
+
+    if kind == "task":
+        if task_id is not None:
+            raise MailError("a task gets its own task_id: don't pass one")
+        task_id = message_id
+    elif task_id is not None:
+        task = _visible(conn, sender_box, "m.message_id", task_id)
+        if task is None or task[2] != "task":
+            raise MailError(NOT_FOUND)
+    elif target is not None:
+        task_id = target[1]
+    if task_state is not None and task_id is None:
+        raise MailError("task_state needs a task: a task_id or a reply to a task")
+
+    conn.execute(
+        "INSERT INTO messages (message_id, thread_id, in_reply_to, sender_box,"
+        " origin, kind, repo_id, summary, parts_json, task_id, task_state,"
+        " response_expected, created_at)"
+        " VALUES (?, ?, ?, ?, 'agent', ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            message_id,
+            thread_id,
+            in_reply_to,
+            sender_box,
+            kind,
+            effective_repo,
+            summary,
+            parts_json,
+            task_id,
+            task_state,
+            None if response_expected is None else int(response_expected),
+            db.utc_now(),
+        ),
+    )
+    recipients = []
+    for box in boxes:
+        tagged = effective_repo if box in REPO_ADDRESSED_BOXES else None
+        conn.execute(
+            "INSERT INTO deliveries (message_id, recipient_box, recipient_repo)"
+            " VALUES (?, ?, ?)",
+            (message_id, box, tagged),
+        )
+        recipients.append(box if tagged is None else f"{box}@{tagged}")
+    return SendResult(message_id=message_id, thread_id=thread_id, recipients=recipients)
+
+
+def check_box(
+    conn: sqlite3.Connection,
+    box_id: str,
+    current_repo: str | None,
+    *,
+    repo: str | None = None,
+    include_read: bool = False,
+    limit: int = CHECK_DEFAULT_LIMIT,
+) -> list[Header]:
+    """Return headers of `box_id`'s un-acked deliveries, newest first.
+
+    `repo` None means `current_repo` plus untagged deliveries (untagged only
+    when there's no current repo), `*` means every repo, and a repo id means
+    that repo plus untagged. Never returns parts and changes no delivery.
+    """
+    if limit < 1:
+        raise MailError("limit must be at least 1")
+    where = ["d.recipient_box = ?", "d.acked_at IS NULL"]
+    params: list[object] = [box_id]
+    if not include_read:
+        where.append("d.read_at IS NULL")
+    if repo is None:
+        repo = current_repo
+    elif repo != "*":
+        _check_repo(conn, repo)
+    if repo is None:
+        where.append("d.recipient_repo IS NULL")
+    elif repo != "*":
+        where.append("(d.recipient_repo = ? OR d.recipient_repo IS NULL)")
+        params.append(repo)
+    params.append(min(limit, CHECK_MAX_LIMIT))
+    rows = conn.execute(
+        "SELECT m.message_id, m.thread_id, m.task_id, m.sender_box, m.origin,"
+        " m.kind, m.repo_id, d.recipient_repo, m.summary, m.created_at,"
+        " d.read_at, m.response_expected, m.task_state,"
+        " EXISTS (SELECT 1 FROM json_each(m.parts_json)"
+        " WHERE json_type(value, '$.url') IS NOT NULL)"
+        " FROM deliveries d JOIN messages m ON m.message_id = d.message_id"
+        f" WHERE {' AND '.join(where)}"
+        " ORDER BY m.created_at DESC, m.message_id DESC LIMIT ?",
+        params,
+    ).fetchall()
+    return [
+        Header(
+            message_id=row[0],
+            thread_id=row[1],
+            task_id=row[2],
+            sender_box=row[3],
+            origin=row[4],
+            kind=row[5],
+            repo_id=row[6],
+            recipient_repo=row[7],
+            summary=row[8],
+            created_at=row[9],
+            read_at=row[10],
+            response_expected=None if row[11] is None else bool(row[11]),
+            task_state=row[12],
+            has_files=bool(row[13]),
+        )
+        for row in rows
+    ]
