@@ -96,10 +96,11 @@ the job's cost is found by that string.
 `factory/bin/job config` prints the merged config (defaults.json with this
 repo's config.json on top). Read settings there, never from config.json alone.
 
-Agents that open pages get ports from `ports` in the config. With `n` the job
-number (`004` → 4), the builder gets `base + step·n`, `reviewer-ux`
-`base + step·n + 1` and `reviewer-ui` `base + step·n + 2`. Each repo sets its
-own `base`, so factories in different repos don't collide.
+Agents that open pages get ports from `ports` in the config. With `s` the job
+number modulo 10 (`004` → 4, `017` → 7), the builder gets `base + step·s`,
+`reviewer-ux` `base + step·s + 1` and `reviewer-ui` `base + step·s + 2`. The
+ports stay inside the repo's block of `10·step` from `base`, and each repo sets
+its own `base`, so factories in different repos don't collide.
 
 Name the builder `builder-<id>`. Resume it with `SendMessage` to that name
 when this session spawned it; otherwise spawn a new `builder` with that name.
