@@ -352,8 +352,15 @@ class RevParseStub:
 
 @pytest.mark.parametrize(
     "stderr",
-    ["fatal: detected dubious ownership in repository at '{dir}'\n", ""],
-    ids=["dubious_ownership", "empty_stderr"],
+    [
+        "fatal: detected dubious ownership in repository at '{dir}'\n",
+        "",
+        (
+            "fatal: not a git repository (or any parent up to mount point {dir})\n"
+            "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n"
+        ),
+    ],
+    ids=["dubious_ownership", "empty_stderr", "mount_point"],
 )
 def test_env_file_refused_when_rev_parse_fails(tmp_path, capsys, monkeypatch, stderr):
     env = tmp_path / ".env"

@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,13 +18,13 @@ priority: should-have
 
 ## Acceptance Criteria
 
-- [ ] When rev-parse fails with a "not a git repository (or any parent up to mount point ...)" message, `issue-token --env-file` exits non-zero, writes no file and leaves no live credential. A test stubs that stderr and asserts this.
-- [ ] A path genuinely outside any work tree (plain "not a git repository (or any of the parent directories): .git") is still allowed, as the existing real-git tests show.
+- [x] When rev-parse fails with a "not a git repository (or any parent up to mount point ...)" message, `issue-token --env-file` exits non-zero, writes no file and leaves no live credential. A test stubs that stderr and asserts this.
+- [x] A path genuinely outside any work tree (plain "not a git repository (or any of the parent directories): .git") is still allowed, as the existing real-git tests show.
 
 ## Tasks
 
-- [ ] In `check_env_file`, allow only the "or any of the parent directories" form, or retry with `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` and decide from that result; refuse the mount-point form.
-- [ ] Add the stubbed test beside `test_env_file_refused_when_rev_parse_fails` in `tests/test_admin_cli.py`.
+- [x] In `check_env_file`, allow only the "or any of the parent directories" form, or retry with `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` and decide from that result; refuse the mount-point form.
+- [x] Add the stubbed test beside `test_env_file_refused_when_rev_parse_fails` in `tests/test_admin_cli.py`.
 
 ## Technical Notes
 
