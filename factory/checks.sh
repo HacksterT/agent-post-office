@@ -5,10 +5,9 @@
 # the working directory. Keep it fast, deterministic and non-interactive: no
 # watch modes, no prompts, nothing that rewrites files.
 #
-# The project has no application code yet (the design doc is pending). Until
-# the stack is chosen, this validates only the factory itself. When the first
-# real code lands, add its dependency install, lint, typecheck, tests and build
-# below the factory section, and update "Validation" in AGENTS.md to match.
+# The project is a Python package managed with uv (see docs/design.md). The
+# project checks run once pyproject.toml exists; until then only the factory
+# is validated. Keep "Validation" in AGENTS.md in step with this file.
 set -euo pipefail
 
 # --- Factory self-checks -----------------------------------------------------
@@ -19,9 +18,10 @@ done
 bash -n factory/checks.sh
 
 # --- Project checks ----------------------------------------------------------
-# None yet. Add them here once the stack exists, e.g.:
-#   uv sync --frozen
-#   uv run ruff check .
-#   uv run pytest -q
+if [ -f pyproject.toml ]; then
+  uv run --locked ruff check .
+  uv run --locked ruff format --check .
+  uv run --locked pytest -q
+fi
 
 echo "checks.sh: all checks passed"

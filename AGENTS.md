@@ -28,9 +28,11 @@ port they are assigned and stop only the process listening on that port.
 bash factory/checks.sh
 ```
 
-This is the full validation suite and the factory's gate. Today it checks only
-the factory's own files. Every project check added later (lint, typecheck,
-tests, build) goes into `factory/checks.sh` and is listed here.
+This is the full validation suite and the factory's gate. It checks the
+factory's own files and, once `pyproject.toml` exists, runs
+`uv run --locked ruff check .`, `uv run --locked ruff format --check .` and
+`uv run --locked pytest -q`. Every project check added later goes into
+`factory/checks.sh` and is listed here.
 
 ## Conventions
 
