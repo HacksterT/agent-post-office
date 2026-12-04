@@ -1,27 +1,45 @@
-"""Shared helpers: tokens, direct SQL, repos, direct mail, servers and MCP sessions.
+"""Shared helpers: tokens, direct SQL, repos, direct mail, servers, MCP sessions and shims.
 
-The fixtures (`url`, `conn`, `repos`, `clock`) live in conftest.py.
+The fixtures (`url`, `conn`, `repos`, `clock`, `shim`, `repo_a`,
+`plain_dir`) live in conftest.py.
 """
 
 import hashlib
+import json
+import math
+import os
+import socket
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
+import anyio
 import uvicorn
-from mcp import ClientSession
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
-from mcp.types import CallToolResult, InitializeResult
+from mcp.shared.message import SessionMessage
+from mcp.types import CallToolResult, InitializeResult, JSONRPCNotification
 from starlette.types import ASGIApp
 
 from postoffice import auth, cli, db, mail
 
 TEXT = [{"text": "hi"}]
+POSTOFFICE = str(Path(sys.executable).parent / "postoffice")
+NOT_FOUND_SECURITY = "#!/bin/sh\nexit 44\n"
+# Prints $FAKE_KEYCHAIN_TOKEN only for the account the test expects.
+FAKE_SECURITY = """#!/bin/sh
+[ "$1 $2 $3 $4 $6" = "find-generic-password -s postoffice -a -w" ] || exit 45
+[ "$5" = "$EXPECT_BOX" ] || exit 44
+printf '%s\\n' "$FAKE_KEYCHAIN_TOKEN"
+"""
 
 
 def issue(box_id: str) -> str:
@@ -164,3 +182,109 @@ def text_of(result: CallToolResult) -> str:
     [block] = result.content
     assert block.type == "text"
     return block.text
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port: int = sock.getsockname()[1]
+        return port
+
+
+def git_init(path: Path) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path
+
+
+class Shim:
+    """How a test launches shims: their env, stderr and the tokens never to leak."""
+
+    def __init__(self, tmp_path: Path, log: TextIO) -> None:
+        self.tmp_path = tmp_path
+        self.log = log
+        self.secrets: list[str] = []
+        self.bin = tmp_path / "fake-bin"
+        self.bin.mkdir()
+        self.fake_security(NOT_FOUND_SECURITY)
+        self.home = tmp_path / "shim-home"
+        self.env = {
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "POSTOFFICE_HOME": str(self.home),
+        }
+        self.initialized: InitializeResult | None = None
+
+    def fake_security(self, script: str) -> None:
+        path = self.bin / "security"
+        path.write_text(script)
+        path.chmod(0o755)
+
+    def token(self, box_id: str = "claude_code") -> str:
+        value = issue(box_id)
+        self.secrets.append(value)
+        return value
+
+    def check(self, result: CallToolResult) -> CallToolResult:
+        dumped = result.model_dump_json()
+        for secret in self.secrets:
+            assert secret not in dumped
+        return result
+
+    def stderr(self) -> str:
+        self.log.flush()
+        return Path(self.log.name).read_text()
+
+    @asynccontextmanager
+    async def session(
+        self,
+        cwd: Path,
+        *args: str,
+        notifications: list[JSONRPCNotification] | None = None,
+        **client: Any,
+    ) -> AsyncIterator[ClientSession]:
+        """Run the shim and an initialized client session on it.
+
+        `notifications`, when given, collects every JSON-RPC notification the
+        shim writes, as read off the raw stream: ClientSession drops methods
+        outside the SDK's ServerNotification union, such as channel events.
+        """
+        params = StdioServerParameters(
+            command=POSTOFFICE, args=["shim", *args], env=self.env, cwd=cwd
+        )
+        async with stdio_client(params, errlog=self.log) as (read, write):
+            tee_send, tee_read = anyio.create_memory_object_stream[
+                SessionMessage | Exception
+            ](math.inf)
+
+            async def tee() -> None:
+                async with tee_send:
+                    async for message in read:
+                        if (
+                            notifications is not None
+                            and isinstance(message, SessionMessage)
+                            and isinstance(message.message.root, JSONRPCNotification)
+                        ):
+                            notifications.append(message.message.root)
+                        await tee_send.send(message)
+
+            async with anyio.create_task_group() as group:
+                group.start_soon(tee)
+                async with ClientSession(tee_read, write, **client) as session:
+                    self.initialized = await session.initialize()
+                    yield session
+                group.cancel_scope.cancel()
+
+    async def call(
+        self, session: ClientSession, name: str, arguments: dict[str, Any] | None = None
+    ) -> CallToolResult:
+        return self.check(await session.call_tool(name, arguments or {}))
+
+
+async def read_line(stream: Any, buffer: bytearray) -> dict[str, Any]:
+    """Read one JSON-RPC message, a JSON line, from a process's stdout."""
+    while b"\n" not in buffer:
+        buffer.extend(await stream.receive())
+    line, _, rest = bytes(buffer).partition(b"\n")
+    buffer[:] = rest
+    parsed: dict[str, Any] = json.loads(line)
+    return parsed

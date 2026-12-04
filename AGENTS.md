@@ -91,6 +91,16 @@ of failures suppressed in between as `suppressed=<n>`. A `send`, `ack` or
 `ack_rejected` or `put_file_rejected` row per box, action and pattern per 5
 minutes, and the next row for that group carries `suppressed=<n>`.
 A request carrying an `mcp-session-id` opened by another box gets 403.
+`GET /events` is push: an authenticated Server-Sent Events stream of
+header-only events (`message_id`, `thread_id`, `sender_box`, `kind`,
+`repo_id`, `summary`, `response_expected`; never parts) for the caller's box
+and repo, by the same repo rule as `check_box`. On connect it replays the
+box's un-acked deliveries whose `notified_at` is NULL, oldest first, then
+streams each new delivery as `send` commits, with a comment heartbeat every
+30 seconds. The first event sent for a delivery sets its `notified_at` and
+writes a `notify` audit row. Before each event and heartbeat the stream
+rechecks its credential, and it ends once the token is revoked or its box
+deactivated.
 `GET /healthz` needs no token and
 returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 `127.0.0.1` (the default), `::1` or `localhost`, and the default port is 7311.
@@ -114,6 +124,19 @@ the repo and outside `.git`) and `overwrite` (default false); without
 `save_to`, files over 64 KB (65536 bytes) are refused inline. A task `send`
 the server answers with `repo_required` asks the human for the repo by
 elicitation when the client supports it, then retries once.
+
+The shim also pushes new mail into a running Claude Code session. It
+declares the `claude/channel` capability and, when it has a token, consumes
+the server's `/events` (`events` resolved against the `--server` URL, so
+`http://127.0.0.1:7311/mcp` gives `http://127.0.0.1:7311/events`).
+Each new `message_id` becomes one `notifications/claude/channel` with a
+one-line header and string `meta`, deduped for the life of the process. A
+failed or dropped stream reconnects with exponential backoff (1 s doubling to
+60 s, with jitter) and catches up through the server's replay. Claude Code
+loads the channel only when started with
+`claude --dangerously-load-development-channels server:postoffice`, where
+`postoffice` is the shim's MCP server name in Claude Code's config; the flag
+is ignored with `-p`.
 
 ## Validation
 

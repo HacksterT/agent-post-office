@@ -18,10 +18,15 @@ SCOPE_KEY = "postoffice.identity"
 
 @dataclass(frozen=True)
 class Identity:
-    """Who is calling, from the request's token, and the checkout it works in."""
+    """Who is calling, from the request's token, and the checkout it works in.
+
+    `token_hash` is the sha256 of the request's token, never the token, so a
+    long-lived request can check the credential is still live.
+    """
 
     box_id: str
     repo_id: str | None
+    token_hash: str
 
 
 def bind(scope: Scope, identity: Identity) -> Scope:

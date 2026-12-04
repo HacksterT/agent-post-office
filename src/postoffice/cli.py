@@ -19,6 +19,16 @@ from postoffice import audit, auth, config, db, ids, server, shim
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+SHIM_EPILOG = """\
+channel push:
+  The shim pushes new mail headers into a running Claude Code session as
+  channel events. Claude Code loads the channel only when started with
+
+    claude --dangerously-load-development-channels server:postoffice
+
+  where postoffice is the shim's MCP server name in Claude Code's config.
+  The flag is ignored with -p.
+"""
 
 
 class Refused(Exception):
@@ -307,7 +317,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cmd.add_argument("--port", type=int, default=7311, help="port to bind")
 
-    cmd = groups.add_parser("shim", help="run the stdio MCP shim for a local agent")
+    cmd = groups.add_parser(
+        "shim",
+        help="run the stdio MCP shim for a local agent",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=SHIM_EPILOG,
+    )
     cmd.add_argument(
         "--server",
         metavar="URL",

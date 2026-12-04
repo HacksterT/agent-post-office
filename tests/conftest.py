@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from postoffice import db, server
-from tests.helpers import add_repo, serve
+from tests.helpers import Shim, add_repo, git_init, serve
 
 REPO_HEADER = "X-PostOffice-Repo-Path"
 
@@ -64,3 +64,33 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         db, "utc_now", lambda: f"2026-12-04T00:00:00.{next(ticks):06d}Z"
     )
+
+
+@pytest.fixture
+def shim(tmp_path: Path) -> Iterator[Shim]:
+    with open(tmp_path / "shim-stderr.log", "w+") as log:
+        runner = Shim(tmp_path, log)
+        yield runner
+        log.flush()
+        log.seek(0)
+        stderr = log.read()
+    for secret in runner.secrets:
+        assert secret not in stderr
+    assert not runner.home.exists()
+
+
+@pytest.fixture
+def repo_a(tmp_path: Path) -> Path:
+    """A git checkout registered as repo-a, with repo-b registered beside it."""
+    checkout = git_init(tmp_path / "checkouts" / "repo-a")
+    (checkout / "docs").mkdir()
+    add_repo("repo-a", checkout)
+    add_repo("repo-b", git_init(tmp_path / "checkouts" / "repo-b"))
+    return checkout
+
+
+@pytest.fixture
+def plain_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "plain"
+    directory.mkdir()
+    return directory

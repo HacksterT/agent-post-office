@@ -83,6 +83,20 @@ def revoke(conn: sqlite3.Connection, token_hash_prefix: str) -> tuple[str, str]:
     return box_id, token_hash[:MIN_PREFIX_LEN]
 
 
+def credential_live(conn: sqlite3.Connection, token_hash: str) -> bool:
+    """Return whether the credential with this hash is unrevoked and its box active.
+
+    For a long-lived request authenticated once: `/events` asks again before
+    each event and heartbeat, so a revoke or deactivation cuts it off.
+    """
+    row = conn.execute(
+        "SELECT 1 FROM credentials c JOIN boxes b ON b.box_id = c.box_id"
+        " WHERE c.token_hash = ? AND c.revoked_at IS NULL AND b.active = 1",
+        (token_hash,),
+    ).fetchone()
+    return row is not None
+
+
 def resolve_caller(conn: sqlite3.Connection, raw_token: object) -> str | None:
     """Return the box id a presented token belongs to, or None.
 
