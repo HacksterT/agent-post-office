@@ -34,12 +34,15 @@ CREATE TABLE IF NOT EXISTS messages (
   kind          TEXT NOT NULL,             -- 'note' | 'task' | 'access_request' | 'access_result'
   repo_id       TEXT REFERENCES repos(repo_id),           -- required for kind='task' aimed at a repo agent
   summary       TEXT NOT NULL,             -- one line, cheap context (from agent-comms)
-  parts_json    TEXT NOT NULL,             -- typed parts: text | data | file (blob_id)
-  task_state    TEXT,                      -- NULL or submitted|working|input_required|completed|failed|canceled|rejected
+  parts_json    TEXT NOT NULL,             -- A2A v1.0 Parts: each exactly one of text | data | url; files are url 'blob:sha256:<hex>'
+  task_id       TEXT,                      -- NULL, or the task this message starts or reports on (= message_id on a task)
+  task_state    TEXT,                      -- NULL or submitted|working|input_required|auth_required|completed|failed|canceled|rejected
   response_expected INTEGER,               -- NULL = unknown, 0/1
   created_at    TEXT NOT NULL,
   expires_at    TEXT
 );
+
+CREATE INDEX IF NOT EXISTS messages_task_id ON messages(task_id);
 
 CREATE TABLE IF NOT EXISTS deliveries (
   message_id    TEXT NOT NULL REFERENCES messages(message_id),

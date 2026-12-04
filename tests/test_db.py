@@ -78,6 +78,23 @@ def test_repos_description_is_nullable_text(tmp_path):
     conn.close()
 
 
+def test_messages_task_id_is_nullable_text_and_indexed(tmp_path):
+    conn = db.connect(tmp_path)
+    names = [row[1] for row in conn.execute("PRAGMA table_info(messages)")]
+    assert names.index("task_id") == names.index("parts_json") + 1
+    columns = {row[1]: row for row in conn.execute("PRAGMA table_info(messages)")}
+    _, _, col_type, notnull, _, _ = columns["task_id"]
+    assert col_type == "TEXT"
+    assert notnull == 0
+    indexed = {
+        row[2]
+        for index in conn.execute("PRAGMA index_list(messages)")
+        for row in conn.execute(f"PRAGMA index_info({index[1]})")
+    }
+    assert "task_id" in indexed
+    conn.close()
+
+
 def test_audit_log_is_append_only(tmp_path):
     conn = db.connect(tmp_path)
     with conn:
