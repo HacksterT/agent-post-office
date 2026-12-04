@@ -211,6 +211,26 @@ class Header(TypedDict):
     has_files: bool
 
 
+class Event(TypedDict):
+    """A delivery's header as `/events` pushes it. Never parts."""
+
+    message_id: str
+    thread_id: str
+    sender_box: str
+    kind: str
+    repo_id: str | None
+    summary: str
+    response_expected: bool | None
+
+
+class DeliveryEvent(TypedDict):
+    """An Event with the delivery it is for: who gets it, and in which repo."""
+
+    recipient_box: str
+    recipient_repo: str | None
+    event: Event
+
+
 class Envelope(TypedDict):
     """A message as `read` and `get_thread` return it, marked as untrusted."""
 
@@ -556,6 +576,72 @@ def check_box(
         )
         for row in rows
     ]
+
+
+def _delivery_events(
+    conn: sqlite3.Connection, where: str, params: list[object]
+) -> list[DeliveryEvent]:
+    """Return the events of the deliveries matching `where`, oldest first."""
+    rows = conn.execute(
+        "SELECT d.recipient_box, d.recipient_repo, m.message_id, m.thread_id,"
+        " m.sender_box, m.kind, m.repo_id, m.summary, m.response_expected"
+        " FROM deliveries d JOIN messages m ON m.message_id = d.message_id"
+        f" WHERE {where}"
+        " ORDER BY m.created_at, m.message_id, d.recipient_box",
+        params,
+    ).fetchall()
+    return [
+        DeliveryEvent(
+            recipient_box=row[0],
+            recipient_repo=row[1],
+            event=Event(
+                message_id=row[2],
+                thread_id=row[3],
+                sender_box=row[4],
+                kind=row[5],
+                repo_id=row[6],
+                summary=row[7],
+                response_expected=None if row[8] is None else bool(row[8]),
+            ),
+        )
+        for row in rows
+    ]
+
+
+def message_events(conn: sqlite3.Connection, message_id: str) -> list[DeliveryEvent]:
+    """Return one event per delivery of a message, to publish after its send."""
+    return _delivery_events(conn, "d.message_id = ?", [message_id])
+
+
+def pending_events(
+    conn: sqlite3.Connection, box_id: str, current_repo: str | None
+) -> list[Event]:
+    """Return events for `box_id`'s un-acked, un-notified deliveries, oldest first.
+
+    The repo rule is check_box's default: `current_repo` plus untagged
+    deliveries, untagged only when there's no current repo.
+    """
+    where = "d.recipient_box = ? AND d.acked_at IS NULL AND d.notified_at IS NULL"
+    params: list[object] = [box_id]
+    if current_repo is None:
+        where += " AND d.recipient_repo IS NULL"
+    else:
+        where += " AND (d.recipient_repo = ? OR d.recipient_repo IS NULL)"
+        params.append(current_repo)
+    return [found["event"] for found in _delivery_events(conn, where, params)]
+
+
+def mark_notified(conn: sqlite3.Connection, box_id: str, message_id: str) -> bool:
+    """Set `notified_at` on `box_id`'s delivery of a message, only the first time.
+
+    Returns whether this call set it. Doesn't commit or audit.
+    """
+    cursor = conn.execute(
+        "UPDATE deliveries SET notified_at = ?"
+        " WHERE message_id = ? AND recipient_box = ? AND notified_at IS NULL",
+        (db.utc_now(), message_id, box_id),
+    )
+    return cursor.rowcount > 0
 
 
 def _blob_part(conn: sqlite3.Connection, part: Any) -> Any:

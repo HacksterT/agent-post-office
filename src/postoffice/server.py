@@ -1,11 +1,14 @@
-"""The MCP server: Streamable HTTP at /mcp, a health check, and the tools.
+"""The MCP server: Streamable HTTP at /mcp, push at /events, health, and the tools.
 
 Every request except GET /healthz passes the bearer-token check in
-AuthMiddleware before the MCP layer sees it, and a request on an MCP session
-another box opened is refused there too. Tools are thin: they read the caller
-from `context`, call `mail`, write one audit row and commit. A send, ack or
-put_file rejected for a secret pattern writes a `<tool>_rejected` row instead,
-coalesced per box, action and pattern (see record_rejection in create_app).
+AuthMiddleware before the MCP layer or GET /events sees it, and a request on
+an MCP session another box opened is refused there too. Tools are thin: they
+read the caller from `context`, call `mail`, write one audit row and commit.
+A send, ack or put_file rejected for a secret pattern writes a
+`<tool>_rejected` row instead, coalesced per box, action and pattern (see
+record_rejection in create_app). After a send commits, its deliveries'
+headers are published to the app's `events.Hub`, which pushes them to the
+matching `/events` streams.
 """
 
 import sqlite3
@@ -17,10 +20,11 @@ from typing import Any, TypedDict, TypeVar
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from starlette.responses import JSONResponse
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import audit, auth, blobs, context, db, mail
+from postoffice import audit, auth, blobs, context, db, events, mail
 
 HEALTH_PATH = "/healthz"
 MCP_PATH = "/mcp"
@@ -305,6 +309,15 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
     server = PostOfficeMCP(
         "postoffice", instructions=INSTRUCTIONS, streamable_http_path=MCP_PATH
     )
+    hub = events.Hub()
+
+    async def stream_events(request: Request) -> Response:
+        identity: context.Identity = request.scope[context.SCOPE_KEY]
+        return events.response(home, hub, identity)
+
+    # A custom route sits inside streamable_http_app(), so AuthMiddleware
+    # authenticates it like /mcp.
+    server.custom_route(events.EVENTS_PATH, methods=["GET"])(stream_events)
 
     def call(
         action: str,
@@ -410,28 +423,34 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         secret pattern is rejected. At most 64 KB of summary plus parts.
         """
         caller = context.current_caller()
-        try:
-            return call(
-                "send",
-                lambda conn: mail.send(
-                    conn,
-                    caller,
-                    to=to,
-                    summary=summary,
-                    parts=parts,
-                    kind=kind,
-                    repo=repo,
-                    thread_id=thread_id,
-                    in_reply_to=in_reply_to,
-                    task_id=task_id,
-                    response_expected=response_expected,
-                    task_state=task_state,
-                ),
-                message_id=lambda sent: sent["message_id"],
+        published: list[mail.DeliveryEvent] = []
+
+        def deliver(conn: sqlite3.Connection) -> mail.SendResult:
+            result = mail.send(
+                conn,
+                caller,
+                to=to,
+                summary=summary,
+                parts=parts,
+                kind=kind,
+                repo=repo,
+                thread_id=thread_id,
+                in_reply_to=in_reply_to,
+                task_id=task_id,
+                response_expected=response_expected,
+                task_state=task_state,
             )
+            published.extend(mail.message_events(conn, result["message_id"]))
+            return result
+
+        try:
+            result = call("send", deliver, message_id=lambda sent: sent["message_id"])
         except mail.SecretFound as found:
             record_rejection("send_rejected", found.pattern)
             raise
+        # Only after the commit: a stream never sees a send that rolled back.
+        hub.publish(published)
+        return result
 
     @server.tool(annotations=READ_ONLY)
     def check_box(
