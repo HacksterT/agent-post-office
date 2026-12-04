@@ -1,0 +1,24 @@
+# Software factory runtime state
+/factory/jobs/
+/.worktrees/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+*.pem
+*.key
+
+# OS and editor
+.DS_Store
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Node
+node_modules/
