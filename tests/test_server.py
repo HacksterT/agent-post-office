@@ -171,7 +171,9 @@ def test_inactive_box_token_is_401_with_one_auth_fail_row(url):
     assert_auth_fail(url, token)
 
 
-AUTH_FAIL_DETAIL = re.compile(r"hash=[0-9a-f]{8}( suppressed=[0-9]+)?")
+AUTH_FAIL_DETAIL = re.compile(
+    r"hash=[0-9a-f]{8}( suppressed=[0-9]+)?|cap=[0-9]+ suppressed=[0-9]+"
+)
 BAD_A, BAD_B, BAD_C = ("po_" + letter * 43 for letter in "abc")
 
 
@@ -277,6 +279,68 @@ async def test_valid_token_is_served_between_auth_fails(throttled):
         assert await throttled.status(token) == 204
     assert throttled.details() == [f"hash={prefix(BAD_A)}"]
     assert prefix(token) not in throttled.app.auth_fails
+
+
+FLOOD = 10 * server.AUTH_FAIL_MAX_ROWS
+
+
+async def flood(throttled: Throttled) -> list[str]:
+    """Send FLOOD distinct unknown tokens in one window; return their tokens."""
+    tokens = [f"po_flood{i:04d}" + "x" * 35 for i in range(FLOOD)]
+    for token in tokens:
+        await throttled.fail(token)
+    return tokens
+
+
+@pytest.mark.anyio
+async def test_flood_of_distinct_tokens_writes_at_most_the_cap(throttled):
+    tokens = await flood(throttled)
+    details = throttled.details()
+    assert len(details) <= server.AUTH_FAIL_MAX_ROWS
+    cap = server.AUTH_FAIL_MAX_ROWS
+    assert details == [f"hash={prefix(token)}" for token in tokens[:cap]]
+
+
+@pytest.mark.anyio
+async def test_flood_overflow_is_appended_after_the_window(throttled):
+    await flood(throttled)
+    before = throttled.details()
+    throttled.clock.now += server.AUTH_FAIL_WINDOW_SECONDS
+    await throttled.fail(BAD_A)
+    details = throttled.details()
+    assert details[: len(before)] == before
+    cap = server.AUTH_FAIL_MAX_ROWS
+    assert audit_rows()[len(before) :] == [
+        (None, "auth_fail", f"cap={cap} suppressed={FLOOD - cap}"),
+        (None, "auth_fail", f"hash={prefix(BAD_A)}"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_valid_token_is_served_after_the_cap(throttled):
+    await flood(throttled)
+    app = throttled.app
+    state = (app.auth_fail_window, app.auth_fail_rows, app.auth_fail_over_cap)
+    token = issue("claude_code")
+    assert await throttled.status(token) == 204
+    assert prefix(token) not in app.auth_fails
+    assert (app.auth_fail_window, app.auth_fail_rows, app.auth_fail_over_cap) == state
+    assert len(throttled.details()) == server.AUTH_FAIL_MAX_ROWS
+
+
+@pytest.mark.anyio
+async def test_prefix_blocked_by_the_cap_is_written_in_a_new_window(throttled):
+    await flood(throttled)
+    await throttled.fail(BAD_A)
+    assert prefix(BAD_A) not in throttled.app.auth_fails
+    assert f"hash={prefix(BAD_A)}" not in throttled.details()
+    throttled.clock.now += server.AUTH_FAIL_WINDOW_SECONDS
+    await throttled.fail(BAD_A)
+    cap = server.AUTH_FAIL_MAX_ROWS
+    assert throttled.details()[-2:] == [
+        f"cap={cap} suppressed={FLOOD - cap + 1}",
+        f"hash={prefix(BAD_A)}",
+    ]
 
 
 @pytest.mark.anyio

@@ -33,6 +33,7 @@ REPO_PATH_HEADER = b"x-postoffice-repo-path"
 REPO_REMOTE_HEADER = b"x-postoffice-repo-remote"
 AUTH_FAIL_WINDOW_SECONDS = 300
 AUTH_FAIL_MAX_PREFIXES = 1024
+AUTH_FAIL_MAX_ROWS = 20
 REJECTION_WINDOW_SECONDS = 300
 
 INSTRUCTIONS = """\
@@ -190,8 +191,14 @@ class AuthMiddleware:
     the window carries the count as `suppressed=<n>`. At most
     AUTH_FAIL_MAX_PREFIXES prefixes are tracked, the one with the oldest row
     evicted first; an evicted prefix counts as new and its pending count is
-    dropped. A valid token binds the caller and current repo to the request's
-    scope.
+    dropped. On top of that, at most AUTH_FAIL_MAX_ROWS rows are written per
+    global window of AUTH_FAIL_WINDOW_SECONDS, which opens at the first failure
+    after the previous one ends. A failure that would write a row once the cap
+    is reached writes nothing, leaves the prefix untracked or as it was, and is
+    counted; the first failure after the window appends one
+    `cap=<AUTH_FAIL_MAX_ROWS> suppressed=<n>` row, which counts toward the new
+    window. A restart drops any pending count. A valid token binds the caller
+    and current repo to the request's scope.
 
     Each MCP session is bound, in memory, to the box whose request opened it.
     An authenticated request carrying the `mcp-session-id` of a session bound
@@ -210,6 +217,12 @@ class AuthMiddleware:
         # Hash prefix -> (clock time of its last auth_fail row, failures
         # suppressed since), oldest row first.
         self.auth_fails: dict[str, tuple[float, int]] = {}
+        # Clock time the global auth_fail window opened (None before the
+        # first failure), rows written in it, and failures over
+        # AUTH_FAIL_MAX_ROWS that no row has reported yet.
+        self.auth_fail_window: float | None = None
+        self.auth_fail_rows = 0
+        self.auth_fail_over_cap = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -281,14 +294,36 @@ class AuthMiddleware:
             conn.close()
 
     def record_auth_fail(self, conn: sqlite3.Connection, prefix: str) -> None:
-        """Write an `auth_fail` row for `prefix`, or count it if one is recent."""
+        """Write an `auth_fail` row for `prefix`, or count it if one is recent.
+
+        A failure that would write a row once AUTH_FAIL_MAX_ROWS rows have been
+        written in the current global window is counted instead. The first
+        failure after that window appends a `cap=<AUTH_FAIL_MAX_ROWS>
+        suppressed=<n>` row, the new window's first row. The count lives in
+        memory, so a restart drops it.
+        """
         now = self.clock()
+        start = self.auth_fail_window
+        if start is None or now - start >= AUTH_FAIL_WINDOW_SECONDS:
+            self.auth_fail_window = now
+            self.auth_fail_rows = 0
+            if self.auth_fail_over_cap:
+                detail = (
+                    f"cap={AUTH_FAIL_MAX_ROWS} suppressed={self.auth_fail_over_cap}"
+                )
+                audit.record(conn, None, "auth_fail", detail=detail)
+                self.auth_fail_rows = 1
+                self.auth_fail_over_cap = 0
         tracked = self.auth_fails.get(prefix)
         if tracked is not None:
             last_written, suppressed = tracked
             if now - last_written < AUTH_FAIL_WINDOW_SECONDS:
                 self.auth_fails[prefix] = (last_written, suppressed + 1)
                 return
+        if self.auth_fail_rows >= AUTH_FAIL_MAX_ROWS:
+            self.auth_fail_over_cap += 1
+            return
+        if tracked is not None:
             del self.auth_fails[prefix]
             detail = f"hash={prefix}"
             if suppressed:
@@ -298,6 +333,7 @@ class AuthMiddleware:
             while len(self.auth_fails) >= AUTH_FAIL_MAX_PREFIXES:
                 del self.auth_fails[next(iter(self.auth_fails))]
         audit.record(conn, None, "auth_fail", detail=detail)
+        self.auth_fail_rows += 1
         self.auth_fails[prefix] = (now, 0)
 
 
