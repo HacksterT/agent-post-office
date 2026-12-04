@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: nice-to-have
 ---
@@ -18,16 +18,16 @@ Every request with an unknown, revoked or inactive-box token writes an `auth_fai
 
 ## Acceptance Criteria
 
-- [ ] Repeated failures with the same token hash prefix inside a time window produce one `auth_fail` row plus a count (or a bounded number of rows), not one per request.
-- [ ] Every failing request still gets 401, and the first failure for a new hash prefix is always recorded.
-- [ ] A test sends many bad-token requests and asserts the audit row count stays bounded.
-- [ ] Rows still hold only the 8-character hash prefix, never the token or full hash.
+- [x] Repeated failures with the same token hash prefix inside a time window produce one `auth_fail` row plus a count (or a bounded number of rows), not one per request.
+- [x] Every failing request still gets 401, and the first failure for a new hash prefix is always recorded.
+- [x] A test sends many bad-token requests and asserts the audit row count stays bounded.
+- [x] Rows still hold only the 8-character hash prefix, never the token or full hash.
 
 ## Tasks
 
-- [ ] Choose the coalescing scheme (in-memory window or a count in `detail`) without changing the schema.
-- [ ] Implement it in `AuthMiddleware.authenticate`.
-- [ ] Add the tests.
+- [x] Choose the coalescing scheme (in-memory window or a count in `detail`) without changing the schema.
+- [x] Implement it in `AuthMiddleware.authenticate`.
+- [x] Add the tests.
 
 ## Technical Notes
 

@@ -7,6 +7,7 @@ from `context`, call `mail`, write one audit row and commit.
 """
 
 import sqlite3
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict, TypeVar
@@ -24,6 +25,8 @@ MCP_PATH = "/mcp"
 SESSION_ID_HEADER = b"mcp-session-id"
 REPO_PATH_HEADER = b"x-postoffice-repo-path"
 REPO_REMOTE_HEADER = b"x-postoffice-repo-remote"
+AUTH_FAIL_WINDOW_SECONDS = 300
+AUTH_FAIL_MAX_PREFIXES = 1024
 
 INSTRUCTIONS = """\
 Agent Post Office is a store-and-forward mailbox shared by the owner's \
@@ -156,8 +159,15 @@ class AuthMiddleware:
     """Answer GET /healthz, and authenticate every other HTTP request first.
 
     A missing or malformed token gets 401. An unknown or revoked token, or one
-    whose box is inactive, gets 401 and one `auth_fail` audit row. A valid
-    token binds the caller and current repo to the request's scope.
+    whose box is inactive, gets 401 and may write an `auth_fail` audit row
+    keyed by the token's 8-character hash prefix. The first failure for a
+    prefix writes a row. Repeats within AUTH_FAIL_WINDOW_SECONDS of that row
+    write nothing and are counted in memory; the next row for the prefix after
+    the window carries the count as `suppressed=<n>`. At most
+    AUTH_FAIL_MAX_PREFIXES prefixes are tracked, the one with the oldest row
+    evicted first; an evicted prefix counts as new and its pending count is
+    dropped. A valid token binds the caller and current repo to the request's
+    scope.
 
     Each MCP session is bound, in memory, to the box whose request opened it.
     An authenticated request carrying the `mcp-session-id` of a session bound
@@ -166,10 +176,16 @@ class AuthMiddleware:
     /mcp succeeds or the SDK answers a request on the session with 404.
     """
 
-    def __init__(self, app: ASGIApp, home: Path) -> None:
+    def __init__(
+        self, app: ASGIApp, home: Path, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.app = app
         self.home = home
+        self.clock = clock
         self.session_owners: dict[bytes, str] = {}
+        # Hash prefix -> (clock time of its last auth_fail row, failures
+        # suppressed since), oldest row first.
+        self.auth_fails: dict[str, tuple[float, int]] = {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -229,7 +245,7 @@ class AuthMiddleware:
                 box_id = auth.resolve_caller(conn, token)
                 if box_id is None:
                     prefix = auth.hash_token(token)[: auth.MIN_PREFIX_LEN]
-                    audit.record(conn, None, "auth_fail", detail=f"hash={prefix}")
+                    self.record_auth_fail(conn, prefix)
                     return None
                 repo_id = mail.resolve_repo(
                     conn,
@@ -239,6 +255,26 @@ class AuthMiddleware:
             return context.Identity(box_id, repo_id)
         finally:
             conn.close()
+
+    def record_auth_fail(self, conn: sqlite3.Connection, prefix: str) -> None:
+        """Write an `auth_fail` row for `prefix`, or count it if one is recent."""
+        now = self.clock()
+        tracked = self.auth_fails.get(prefix)
+        if tracked is not None:
+            last_written, suppressed = tracked
+            if now - last_written < AUTH_FAIL_WINDOW_SECONDS:
+                self.auth_fails[prefix] = (last_written, suppressed + 1)
+                return
+            del self.auth_fails[prefix]
+            detail = f"hash={prefix}"
+            if suppressed:
+                detail += f" suppressed={suppressed}"
+        else:
+            detail = f"hash={prefix}"
+            while len(self.auth_fails) >= AUTH_FAIL_MAX_PREFIXES:
+                del self.auth_fails[next(iter(self.auth_fails))]
+        audit.record(conn, None, "auth_fail", detail=detail)
+        self.auth_fails[prefix] = (now, 0)
 
 
 def create_app(home: Path) -> ASGIApp:

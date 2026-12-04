@@ -1,4 +1,6 @@
 import json
+import re
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -156,6 +158,124 @@ def test_inactive_box_token_is_401_with_one_auth_fail_row(url):
     token = issue("claude_desktop")
     execute("UPDATE boxes SET active = 0 WHERE box_id = 'claude_desktop'")
     assert_auth_fail(url, token)
+
+
+AUTH_FAIL_DETAIL = re.compile(r"hash=[0-9a-f]{8}( suppressed=[0-9]+)?")
+BAD_A, BAD_B, BAD_C = ("po_" + letter * 43 for letter in "abc")
+
+
+def prefix(token: str) -> str:
+    return auth.hash_token(token)[: auth.MIN_PREFIX_LEN]
+
+
+class FakeClock:
+    """A monotonic clock that only moves when the test advances it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Throttled:
+    """AuthMiddleware on a fake clock, over a stub app that answers 204."""
+
+    def __init__(self, home: Path) -> None:
+        async def ok(scope, receive, send):
+            await send({"type": "http.response.start", "status": 204, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        self.clock = FakeClock()
+        self.app = server.AuthMiddleware(ok, home, clock=self.clock)
+        self.tokens: set[str] = set()
+
+    async def status(self, token: str) -> int:
+        transport = httpx.ASGITransport(app=self.app)
+        headers = {"Authorization": f"Bearer {token}"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            return (await c.post("/mcp", headers=headers)).status_code
+
+    async def fail(self, token: str, times: int = 1) -> None:
+        """Send `token` `times` times, each answered 401, with the tracker bounded."""
+        self.tokens.add(token)
+        for _ in range(times):
+            assert await self.status(token) == 401
+            assert len(self.app.auth_fails) <= server.AUTH_FAIL_MAX_PREFIXES
+
+    def details(self) -> list[str]:
+        """Return every auth_fail detail, checking none holds token material."""
+        rows = audit_rows()
+        assert all(row[:2] == (None, "auth_fail") for row in rows)
+        details = [row[2] for row in rows]
+        for detail in details:
+            assert AUTH_FAIL_DETAIL.fullmatch(detail)
+            for token in self.tokens:
+                assert token not in detail
+                assert auth.hash_token(token) not in detail
+        return details
+
+
+@pytest.fixture
+def throttled(postoffice_home):
+    return Throttled(postoffice_home)
+
+
+@pytest.mark.anyio
+async def test_repeated_auth_fails_in_the_window_write_one_row(throttled):
+    for _ in range(50):
+        await throttled.fail(BAD_A)
+        throttled.clock.now += 1
+    assert audit_rows() == [(None, "auth_fail", f"hash={prefix(BAD_A)}")]
+    throttled.details()
+
+
+@pytest.mark.anyio
+async def test_first_auth_fail_of_each_prefix_writes_a_row(throttled):
+    for token in (BAD_A, BAD_B, BAD_A, BAD_B, BAD_A):
+        await throttled.fail(token)
+    assert throttled.details() == [f"hash={prefix(BAD_A)}", f"hash={prefix(BAD_B)}"]
+
+
+@pytest.mark.anyio
+async def test_suppressed_count_is_written_after_the_window(throttled):
+    await throttled.fail(BAD_A, times=8)
+    throttled.clock.now += server.AUTH_FAIL_WINDOW_SECONDS
+    await throttled.fail(BAD_A)
+    p = prefix(BAD_A)
+    assert throttled.details() == [f"hash={p}", f"hash={p} suppressed=7"]
+    await throttled.fail(BAD_A)
+    assert len(audit_rows()) == 2
+
+
+@pytest.mark.anyio
+async def test_auth_fail_after_the_window_with_none_suppressed(throttled):
+    await throttled.fail(BAD_A)
+    throttled.clock.now += server.AUTH_FAIL_WINDOW_SECONDS + 1
+    await throttled.fail(BAD_A)
+    assert throttled.details() == [f"hash={prefix(BAD_A)}"] * 2
+
+
+@pytest.mark.anyio
+async def test_evicted_prefix_counts_as_new(throttled, monkeypatch):
+    monkeypatch.setattr(server, "AUTH_FAIL_MAX_PREFIXES", 2)
+    for token in (BAD_A, BAD_B, BAD_C):
+        await throttled.fail(token)
+    assert list(throttled.app.auth_fails) == [prefix(BAD_B), prefix(BAD_C)]
+    await throttled.fail(BAD_A)
+    assert list(throttled.app.auth_fails) == [prefix(BAD_C), prefix(BAD_A)]
+    expected = [f"hash={prefix(token)}" for token in (BAD_A, BAD_B, BAD_C, BAD_A)]
+    assert throttled.details() == expected
+
+
+@pytest.mark.anyio
+async def test_valid_token_is_served_between_auth_fails(throttled):
+    token = issue("claude_code")
+    for _ in range(3):
+        await throttled.fail(BAD_A)
+        assert await throttled.status(token) == 204
+    assert throttled.details() == [f"hash={prefix(BAD_A)}"]
+    assert prefix(token) not in throttled.app.auth_fails
 
 
 @pytest.mark.anyio
