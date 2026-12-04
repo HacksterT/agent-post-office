@@ -109,12 +109,15 @@ class FakeClock:
 
 
 @contextmanager
-def serve(app: ASGIApp) -> Iterator[str]:
-    """Run `app` with uvicorn on a free 127.0.0.1 port in a thread; yield its URL."""
+def serve(app: ASGIApp, port: int = 0) -> Iterator[str]:
+    """Run `app` with uvicorn on 127.0.0.1 in a thread; yield its URL.
+
+    `port` 0 picks a free port.
+    """
     config = uvicorn.Config(
         app,
         host="127.0.0.1",
-        port=0,
+        port=port,
         log_level="warning",
         timeout_graceful_shutdown=2,
     )
