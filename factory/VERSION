@@ -1,0 +1,19 @@
+software-factory 2.1.0 (01f1a86)
+Shared files below are replaced by bin/sync; don't edit them here.
+.claude/agents/approver.md
+.claude/agents/builder.md
+.claude/agents/intake.md
+.claude/agents/parker.md
+.claude/agents/reviewer-code.md
+.claude/agents/reviewer-security.md
+.claude/agents/reviewer-ui.md
+.claude/agents/reviewer-ux.md
+.claude/agents/spec-writer.md
+.claude/skills/factory/SKILL.md
+factory/bin/factory_config.py
+factory/bin/gate
+factory/bin/job
+factory/bin/route
+factory/bin/tasks
+factory/dashboard.html
+factory/defaults.json

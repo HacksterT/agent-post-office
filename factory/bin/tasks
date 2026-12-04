@@ -28,10 +28,13 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+from factory_config import load as load_config  # noqa: E402  (factory/bin/factory_config.py)
+
 REPO = Path(__file__).resolve().parents[2]
 FACTORY = REPO / "factory"
 JOBS = FACTORY / "jobs"
-CONFIG = json.loads((FACTORY / "config.json").read_text())
+CONFIG = load_config()
 LABELS = CONFIG["labels"]
 BASE = CONFIG["base_branch"]
 WORKTREE = REPO / ".worktrees" / "tasks"

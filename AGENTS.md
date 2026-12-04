@@ -6,7 +6,7 @@ software factory's agents. `CLAUDE.md` imports this file.
 ## Project
 
 Agent Post Office. Its purpose, scope and architecture are defined in
-`docs/DESIGN.md`. Read it before changing anything outside `factory/` or
+`docs/design.md`. Read it before changing anything outside `factory/` or
 `.claude/`. The repository is public: never commit secrets, personal data,
 private hostnames or internal URLs.
 
@@ -51,29 +51,16 @@ moves that story to `tasks/completed/` with `status: completed`.
 ## Software factory
 
 `/factory run` builds every open GitHub issue labeled `factory` through
-intake → spec → build → gate → review → approve, one PR per issue. State is in
-`factory/jobs/` (gitignored); `factory/bin/job` is its only writer. Checks:
-`factory/checks.sh`. Dashboard: `cd factory && python3 -m http.server`, then
+intake → spec → build → gate → review → approve → park, one PR per issue.
+`/factory plan <what>` turns a feature into prd-creator stories in `tasks/`,
+one issue each. State is in `factory/jobs/` (gitignored); `factory/bin/job` is
+its only writer. Checks: `factory/checks.sh`. Project rules for the agents:
+`factory/policy.md`. Dashboard: `cd factory && python3 -m http.server`, then
 open http://localhost:8000/dashboard.html.
 
-Each job works in its own git worktree, a full checkout of the repo at
-`.worktrees/<job-id>` (gitignored). A tool run from the repo root that doesn't
-read `.gitignore` sees those copies too; exclude `.worktrees/` in its config.
+The factory's shared files come from HacksterT/software-factory and are
+replaced on upgrade; `factory/VERSION` lists them. Don't edit them here.
 
-Local changes to the upstream factory:
-
-- `/factory plan <what>` runs the prd-creator skill with the user and files one
-  issue per story (`factory:planned`).
-- After every approver decision, the `parker` agent captures concrete
-  leftovers with the parking-lot skill, at most `parking.max_per_job` per job,
-  and each becomes an issue (`factory:parked`). Both labels also carry
-  `factory`, so the next `/factory run` builds them.
-- Story files reach `main` only through `factory/bin/tasks land`, which works
-  in its own worktree (`.worktrees/tasks`) and refuses changes outside
-  `tasks/`.
-- The approver is tuned for an experimental repo: it escalates only failed
-  criteria, possible secret or personal-data exposure, design or licensing
-  changes, and deploys.
-- Planning and parking need the `prd-creator` and `parking-lot` skills
-  installed in `~/.claude/skills/`. Without them, `/factory run` still builds
-  issues and the parker records `PARKED: 0`.
+Each job works in its own git worktree at `.worktrees/<job-id>`
+(gitignored). A tool run from the repo root that doesn't read `.gitignore`
+sees those copies too; exclude `.worktrees/` in its config.

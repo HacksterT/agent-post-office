@@ -16,6 +16,7 @@ Usage:
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
   job sync <job>                 refresh reviews, gate and cost from the job's files
   job summary [<job>...]         table of jobs: issue, stage, PR, cost, time
+  job config                     the merged config (defaults.json + config.json) as JSON
 
 <job> is a job id (004-dark-mode) or an issue number (12).
 """
@@ -29,11 +30,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+from factory_config import load as load_config  # noqa: E402  (factory/bin/factory_config.py)
+
 REPO = Path(__file__).resolve().parents[2]
 FACTORY = REPO / "factory"
 JOBS = FACTORY / "jobs"
 BIN = FACTORY / "bin"
-CONFIG = json.loads((FACTORY / "config.json").read_text())
+CONFIG = load_config()
 LABELS = CONFIG["labels"]
 BASE = CONFIG["base_branch"]
 MARKER = "<!-- factory -->"
@@ -269,6 +273,7 @@ def cost_usd(job):
     needle = f"Job folder: {job_dir(job['id'])}/"
     prices = CONFIG["prices_usd_per_mtok"]
     total = 0.0
+    unpriced = set()
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
         with path.open() as f:
             first = f.readline()
@@ -286,7 +291,8 @@ def cost_usd(job):
             if tokens == 0:
                 continue
             if model not in prices:
-                die(f"no price for model {model} in factory/config.json prices_usd_per_mtok")
+                unpriced.add(model)
+                continue
             p = prices[model]
             split = u.get("cache_creation") or {}
             write_1h = split.get("ephemeral_1h_input_tokens", 0)
@@ -296,6 +302,9 @@ def cost_usd(job):
                       + write_5m * p["cache_write_5m"]
                       + write_1h * p["cache_write_1h"]
                       + u.get("cache_read_input_tokens", 0) * p["cache_read"]) / 1e6
+    if unpriced:
+        print(f"job: no price for {', '.join(sorted(unpriced))} in prices_usd_per_mtok; "
+              f"{job['id']}'s cost leaves them out", file=sys.stderr)
     return round(total, 2)
 
 
@@ -708,6 +717,8 @@ def main(argv):
             print(f"{job['id']}: {job['stage']} round {job['round']} gate {job['gate'] or '-'} {reviews}".rstrip())
         elif cmd == "summary":
             cmd_summary(args)
+        elif cmd == "config" and not args:
+            print(json.dumps(CONFIG, indent=2))
         else:
             die(f"bad arguments: {' '.join(argv)}\n\n{__doc__.strip()}")
     except Refused as e:

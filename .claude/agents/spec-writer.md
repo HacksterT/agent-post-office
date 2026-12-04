@@ -85,6 +85,6 @@ The approver escalates to a human when one of these is a product decision.
   don't restate it as a criterion. Ask for new tests where the repo has a test
   runner and the behaviour can be tested.
 - Never require a change to a file matching `protected_paths` in
-  `factory/config.json`: the gate fails any branch that modifies one.
+  the factory config (`factory/bin/job config` prints it): the gate fails any branch that modifies one.
 
 When you're done, reply with one line: `SPEC: <short title>`.

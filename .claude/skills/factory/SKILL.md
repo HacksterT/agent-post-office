@@ -24,7 +24,7 @@ tell the user; never work around it.
 
 ```
 intake (fable)     → ACCEPT (scope possibly changed) | NEEDS-INFO | REJECT, posted as an issue comment
-route (script)     → reviewers + models from risk/surfaces via config.json
+route (script)     → reviewers + models from risk/surfaces via the config
 worktree           → factory/<job-id> from origin/<base>
 spec-writer (opus) → spec.md
 builder (opus)     → commits; the first push opens a draft PR "Closes #<n>"
@@ -36,7 +36,7 @@ parker (sonnet)    → leftovers become parking-lot stories; tasks land merges t
                      and files one issue each, labeled factory + factory:parked
 ```
 
-A job has at most `max_rounds` build rounds (`config.json`); a round is one
+A job has at most `max_rounds` build rounds (config); a round is one
 build → gate → review pass. `factory/bin/job advance` sends the job to
 `needs-human` instead of another round when the last one fails.
 
@@ -47,7 +47,10 @@ session). It stays the user's: you and the agents never change it except
 through the scripts. `factory/jobs/` is gitignored runtime state.
 
 ```
-<repo>/factory/config.json                     concurrency, rounds, labels, routing, prices
+<repo>/factory/defaults.json                   shared config: routing, labels, prices (replaced on upgrade)
+<repo>/factory/config.json                     this repo's config; overrides defaults.json
+<repo>/factory/policy.md                       this repo's project, approval, security, UI and user notes
+<repo>/factory/VERSION                         the software-factory version installed here
 <repo>/factory/checks.sh                       the repo's checks; the gate runs it
 <repo>/factory/bin/job                         the only writer of job.json
 <repo>/factory/bin/gate                        runs checks.sh in a worktree → round-N/checks.md
@@ -90,10 +93,13 @@ Job: <id>. Job folder: <repo>/factory/jobs/<id>/. Main checkout: <repo>. Worktre
 `<header>` below means that line. Keep `Job folder: <path>/` exactly as shown:
 the job's cost is found by that string.
 
-Agents that open pages get ports from `ports` in `config.json`. With `n` the
-job number (`004` → 4), the builder gets `base + step·n`, `reviewer-ux`
-`base + step·n + 1` and `reviewer-ui` `base + step·n + 2`. With this repo's
-`base` 6100 and `step` 10, job 004's builder gets 6140.
+`factory/bin/job config` prints the merged config (defaults.json with this
+repo's config.json on top). Read settings there, never from config.json alone.
+
+Agents that open pages get ports from `ports` in the config. With `n` the job
+number (`004` → 4), the builder gets `base + step·n`, `reviewer-ux`
+`base + step·n + 1` and `reviewer-ui` `base + step·n + 2`. Each repo sets its
+own `base`, so factories in different repos don't collide.
 
 Name the builder `builder-<id>`. Resume it with `SendMessage` to that name
 when this session spawned it; otherwise spawn a new `builder` with that name.
@@ -156,7 +162,8 @@ finished:
 - `ESCALATE`: `factory/bin/job advance <id> needs-human`. It marks the PR ready,
   posts the decision on it and labels the issue `factory:needs-human`.
 
-Then go to **park**, after `merged` or `needs-human` alike.
+Then go to **park**, after `merged` or `needs-human` alike, unless
+`parking.enabled` is false in the config.
 
 **park.** Parkers share the tasks worktree and its story ids, so run one at a
 time: when another job reaches this step while a parker runs, start its parker
@@ -172,7 +179,8 @@ after that one returns.
    as `new`. If `land` fails, stop parking and tell the user what it printed.
 
 A job is finished for this run when it reaches `rejected` or `needs-info`, or
-reaches `merged` or `needs-human` and its parker has landed.
+reaches `merged` or `needs-human` and its parker has landed (or parking is
+off).
 
 A person can merge a job's PR by hand at any stage. `factory/bin/job queue`
 then moves the job to `merged`; stop any agents still running for it.
@@ -186,8 +194,8 @@ then moves the job to `merged`; stop any agents still running for it.
    `new` and replied `needs-info` lines as there are free slots come out as
    `new` or `resume`; the rest are `hold`. `job create` and the
    `needs-info → intake` move refuse when no slot is free.
-2. Run `factory/bin/tasks pending`: each line is a job whose parker never
-   ran. Go to **park** for each, one at a time. Parking takes no slot.
+2. Unless parking is off, run `factory/bin/tasks pending`: each line is a
+   job whose parker never ran. Go to **park** for each, one at a time. Parking takes no slot.
 3. Start every `resume` and `new` line, nothing else. Don't judge issues
    yourself: every new issue goes to intake, which decides whether it gets
    built. For a new issue, `factory/bin/job create <n>` prints the job id;
@@ -218,7 +226,8 @@ summary line for that job.
 
 Plan a feature with the prd-creator skill and turn each of its stories into a
 factory issue. `<what>` is a feature description, or `design` for the next
-unplanned part of `docs/DESIGN.md`. This runs with the user, in this session.
+unplanned part of the design doc that `## Project` in `factory/policy.md`
+names. This runs with the user, in this session.
 
 1. Wait for any running parker to return and land: plans and parkers share the
    tasks worktree.
@@ -226,8 +235,8 @@ unplanned part of `docs/DESIGN.md`. This runs with the user, in this session.
 3. Load the `prd-creator` skill and run its whole process with the user:
    clarification, premortem, files. Overrides: its `tasks/` is `<wt>/tasks/`,
    so pass `--tasks-path <wt>/tasks` to every `next-id.sh` call and write every
-   file under `<wt>/tasks/backlog/`; read `<wt>/docs/DESIGN.md` and
-   `<wt>/AGENTS.md` for context. Size each story for one factory PR. The
+   file under `<wt>/tasks/backlog/`; read `factory/policy.md`, the design doc
+   it names and `<wt>/AGENTS.md` for context. Size each story for one factory PR. The
    factory supersedes each story's branch name and PR checklist.
 4. Show the user the stories (id, title, priority) and ask before filing.
    - Yes: `factory/bin/tasks land "Plan F##: <feature title>"`. It merges the

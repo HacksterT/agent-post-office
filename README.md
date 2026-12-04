@@ -1,7 +1,7 @@
 # Agent Post Office
 
 Early stage. The design document is being written and will live at
-[`docs/DESIGN.md`](docs/DESIGN.md); this README will describe the project once
+[`docs/design.md`](docs/design.md); this README will describe the project once
 it lands.
 
 ## How work gets built

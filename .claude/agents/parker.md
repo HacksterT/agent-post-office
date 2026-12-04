@@ -49,7 +49,8 @@ Park an item only when all of these hold:
   `git show` against `origin/<base>`.
 - **New**: no story in `<tasks worktree>/tasks/` or `tasks/backlog/` and no
   open issue covers it (`gh issue list --state open --search "<keywords>"`).
-- **In scope**: it serves the project as `docs/DESIGN.md` describes it.
+- **In scope**: it serves the project as `## Project` in
+  `<main checkout>/factory/policy.md` describes it.
 
 Never park matters of taste, style nits, process complaints or speculative
 features. When the issue body in `issue.md` says `Kind: parked item`, the job was

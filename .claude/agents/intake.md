@@ -27,9 +27,8 @@ that, scoped so it can land as one small pull request.
 
 ## Decide
 
-What the project is for: Agent Post Office's purpose and scope are defined in
-`docs/DESIGN.md`. Accept only work that serves that design. If `docs/DESIGN.md`
-doesn't exist yet, nothing can be judged to fit: answer NEEDS-INFO.
+What belongs in this project is in `## Project` in `factory/policy.md` at the
+repo root. Accept only work that serves it.
 
 When the issue body in `issue.md` begins with `Story file:`, the factory filed the issue from a
 story in `tasks/`. `Kind: planned story` came from a plan the maintainer
