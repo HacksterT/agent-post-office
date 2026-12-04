@@ -1,4 +1,4 @@
-"""The postoffice command line: `admin ...`, `serve`, `shim`, `hook` and `setup`.
+"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -7,6 +7,7 @@ changes nothing and writes no row.
 
 import argparse
 import os
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import uvicorn
 
-from postoffice import audit, auth, config, db, hook, ids, server, shim
+from postoffice import audit, auth, config, db, hook, ids, server, shim, window
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
@@ -276,17 +277,55 @@ def repos(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     return 0
 
 
+def loopback_only(host: str) -> bool:
+    """Return whether `host` is a loopback host; print the refusal when not."""
+    if host in LOOPBACK_HOSTS:
+        return True
+    print(
+        f"postoffice: refusing to serve on {host}:"
+        " exposure beyond localhost belongs to Phase 2",
+        file=sys.stderr,
+    )
+    return False
+
+
 def serve(args: argparse.Namespace) -> int:
     """Run the MCP server with uvicorn, on a loopback host only."""
     host: str = args.host
-    if host not in LOOPBACK_HOSTS:
+    if not loopback_only(host):
+        return 1
+    uvicorn.run(server.create_app(config.data_home()), host=host, port=args.port)
+    return 0
+
+
+def run_window(args: argparse.Namespace) -> int:
+    """Run the read-only window on a loopback host, against an existing store.
+
+    The launch key lives in memory only; the one `window_open` audit row
+    records the port, never the key.
+    """
+    host: str = args.host
+    port: int = args.port
+    if not loopback_only(host):
+        return 1
+    home = config.data_home()
+    if not (home / "postoffice.db").is_file():
         print(
-            f"postoffice: refusing to serve on {host}:"
-            " exposure beyond localhost belongs to Phase 2",
+            f"No post office store at {home}."
+            " Run postoffice serve or postoffice admin first.",
             file=sys.stderr,
         )
         return 1
-    uvicorn.run(server.create_app(config.data_home()), host=host, port=args.port)
+    key = secrets.token_urlsafe(32)
+    conn = db.connect(home)
+    try:
+        with conn:
+            audit.record(conn, None, "window_open", detail=f"port={port}")
+    finally:
+        conn.close()
+    link_host = f"[{host}]" if ":" in host else host
+    print(f"Post office window: http://{link_host}:{port}/?key={key}", flush=True)
+    uvicorn.run(window.build_window_app(home, key, port), host=host, port=port)
     return 0
 
 
@@ -307,7 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="postoffice", description="Agent Post Office."
     )
     groups = parser.add_subparsers(
-        dest="group", metavar="{admin,serve,shim,hook,setup}"
+        dest="group", metavar="{admin,serve,window,shim,hook,setup}"
     )
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes and repos"
@@ -360,6 +399,19 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("--port", type=int, default=7311, help="port to bind")
 
     cmd = groups.add_parser(
+        "window", help="run the read-only mail window for a browser on localhost"
+    )
+    cmd.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="loopback address to bind: 127.0.0.1, ::1 or localhost"
+        " (default 127.0.0.1)",
+    )
+    cmd.add_argument(
+        "--port", type=int, default=7312, help="port to bind (default 7312)"
+    )
+
+    cmd = groups.add_parser(
         "shim",
         help="run the stdio MCP shim for a local agent",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -397,6 +449,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.group == "serve":
         return serve(args)
+    if args.group == "window":
+        return run_window(args)
     if args.group == "shim":
         return run_shim(args)
     if args.group == "hook":

@@ -1,7 +1,7 @@
 ---
 type: story
 feature: F04
-status: draft
+status: completed
 created: 2026-12-04
 priority: high
 ---

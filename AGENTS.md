@@ -115,6 +115,26 @@ returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 Factory agents run it on the port they are assigned and stop only the process
 listening on that port.
 
+## Window
+
+`postoffice window [--host H] [--port P]` serves the owner's view of every
+box's mail to a browser. It is a separate process from `serve` and is never
+exposed over MCP. `--host` defaults to `127.0.0.1` and `--port` to `7312`.
+It binds to loopback only, with the same host rule as `serve`: `127.0.0.1`,
+`::1` or `localhost`. Any other host is refused with the same message
+`serve` prints.
+
+It refuses to start when the data home has no `postoffice.db`, printing
+`No post office store at <home>. Run postoffice serve or postoffice admin first.`
+and creating nothing. At start it prints one line, `Post office window:
+http://<host>:<port>/?key=<key>`, with an IPv6 host in brackets, and writes
+one `window_open` audit row (no box, detail `port=<port>`). The launch key
+stays in memory and is never written to the audit log. Opening that link
+admits the browser: the right key sets an `HttpOnly`, `SameSite=Strict`
+session cookie and redirects to `/`, and every later request presents the
+cookie. After that one audit row the window only reads the store, on a
+read-only SQLite connection, so viewing mail never changes a delivery.
+
 ## Shim
 
 `postoffice shim [--server URL]` is the stdio MCP server a local agent
