@@ -1,11 +1,13 @@
-"""Identifiers: ULIDs for rows, short ids a human can type."""
+"""Identifiers: ULIDs for rows, short ids a human can type, box and repo ids."""
 
+import re
 import secrets
 import threading
 import time
 
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 SHORT_ALPHABET = "abcdefghijkmnopqrstuvwxyz"
+NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 _lock = threading.Lock()
 _last = 0
@@ -36,3 +38,8 @@ def new_ulid() -> str:
 def short_id() -> str:
     """Return 5 random lowercase letters without 'l'."""
     return "".join(secrets.choice(SHORT_ALPHABET) for _ in range(5))
+
+
+def valid_name(value: str) -> bool:
+    """Return whether `value` is a valid box or repo id: ^[a-z0-9][a-z0-9_-]{0,63}$."""
+    return NAME_PATTERN.fullmatch(value) is not None

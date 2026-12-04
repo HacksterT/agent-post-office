@@ -1,0 +1,656 @@
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from postoffice import auth, cli, db
+
+TOKEN_PATTERN = re.compile(r"po_[A-Za-z0-9_-]{43}")
+REAL_RUN = subprocess.run
+
+
+@pytest.fixture(autouse=True)
+def isolated_git(tmp_path, monkeypatch):
+    """Keep git away from the user's global config, excludes and parent repos."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+
+
+def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
+    code = cli.main(list(argv))
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def query(sql: str, params: tuple[object, ...] = ()) -> list[Any]:
+    conn = db.connect()
+    try:
+        return conn.execute(sql, params).fetchall()
+    finally:
+        conn.close()
+
+
+def credentials() -> list[Any]:
+    return query("SELECT token_hash, box_id, label, revoked_at FROM credentials")
+
+
+def audit_rows() -> list[Any]:
+    return query("SELECT box_id, action, detail FROM audit_log ORDER BY id")
+
+
+def resolve(token: str) -> str | None:
+    conn = db.connect()
+    try:
+        return auth.resolve_caller(conn, token)
+    finally:
+        conn.close()
+
+
+class KeychainStub:
+    """Stands in for subprocess.run: records `security` calls, runs git for real."""
+
+    def __init__(self, returncode: int = 0, error: OSError | None = None) -> None:
+        self.returncode = returncode
+        self.error = error
+        self.calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def __call__(self, args: list[str], **kwargs: Any) -> Any:
+        if args[0] == "git":
+            return REAL_RUN(args, **kwargs)
+        self.calls.append((list(args), kwargs))
+        if self.error is not None:
+            raise self.error
+        return subprocess.CompletedProcess(args, self.returncode, "", "")
+
+
+def keychain_token(stub: KeychainStub) -> str:
+    match = re.search(r"-w (po_\S+)\n", stub.calls[0][1]["input"])
+    assert match
+    return match.group(1)
+
+
+def git(repo: Path, *args: str) -> None:
+    REAL_RUN(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / ".gitignore").write_text(".env\nsecrets.env\n")
+    return repo
+
+
+# --- issue-token ------------------------------------------------------------
+
+
+def test_issue_token_prints_token_once_and_stores_only_its_hash(tmp_path, capsys):
+    code, out, err = run(capsys, "admin", "issue-token", "claude_code")
+    assert code == 0
+    token = out.strip()
+    assert TOKEN_PATTERN.fullmatch(token)
+    assert "not shown again" in err
+    assert token not in err
+    assert credentials() == [
+        (auth.hash_token(token), "claude_code", None, None),
+    ]
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert token.encode() not in path.read_bytes(), path
+    for row in audit_rows():
+        for column in row:
+            assert token not in str(column)
+            assert auth.hash_token(token) not in str(column)
+    assert resolve(token) == "claude_code"
+
+
+def test_issue_token_with_label(capsys):
+    code, out, _ = run(capsys, "admin", "issue-token", "troy", "--label", "phone")
+    assert code == 0
+    assert credentials() == [(auth.hash_token(out.strip()), "troy", "phone", None)]
+
+
+@pytest.mark.parametrize(
+    ("box", "message"),
+    [
+        ("no_such_box", "postoffice: unknown box: no_such_box"),
+        ("Bad!", "postoffice: invalid box id: Bad!"),
+        ("x" * 65, "postoffice: invalid box id: " + "x" * 65),
+    ],
+)
+def test_issue_token_refuses_unknown_or_invalid_box(capsys, box, message):
+    code, out, err = run(capsys, "admin", "issue-token", box)
+    assert code == 1
+    assert out == ""
+    assert err.strip() == message
+    assert credentials() == []
+    assert audit_rows() == []
+
+
+# --- --env-file -------------------------------------------------------------
+
+
+def test_env_file_is_created_at_0600_without_printing_the_token(tmp_path, capsys):
+    env = tmp_path / ".env"
+    code, out, err = run(
+        capsys, "admin", "issue-token", "claude_code", "--env-file", str(env)
+    )
+    assert code == 0
+    assert out == f"token for claude_code written to {env.resolve()}\n"
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    content = env.read_text()
+    match = re.fullmatch(r"POSTOFFICE_TOKEN_CLAUDE_CODE=(po_\S+)\n", content)
+    assert match
+    token = match.group(1)
+    assert TOKEN_PATTERN.fullmatch(token)
+    assert token not in out
+    assert token not in err
+    assert resolve(token) == "claude_code"
+
+
+def test_env_file_replaces_only_its_line_and_tightens_mode(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("OTHER=1\nPOSTOFFICE_TOKEN_CLAUDE_CODE=\nPOSTOFFICE_TOKEN_TROY=\n")
+    env.chmod(0o644)
+
+    code, _, _ = run(
+        capsys, "admin", "issue-token", "claude_code", "--env-file", str(env)
+    )
+    assert code == 0
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    lines = env.read_text().splitlines()
+    assert lines[0] == "OTHER=1"
+    assert lines[1].startswith("POSTOFFICE_TOKEN_CLAUDE_CODE=po_")
+    assert lines[2] == "POSTOFFICE_TOKEN_TROY="
+    first = lines[1].split("=", 1)[1]
+
+    code, out, err = run(
+        capsys, "admin", "issue-token", "claude_code", "--env-file", str(env)
+    )
+    assert code == 0
+    lines = env.read_text().splitlines()
+    assert len(lines) == 3
+    assert lines[0] == "OTHER=1"
+    assert lines[2] == "POSTOFFICE_TOKEN_TROY="
+    second = lines[1].split("=", 1)[1]
+    assert second != first
+    assert second not in out + err
+    assert resolve(second) == "claude_code"
+    # The first token wasn't revoked: a box may hold several live credentials.
+    assert resolve(first) == "claude_code"
+
+
+def test_env_file_appends_after_a_last_line_without_newline(tmp_path, capsys):
+    env = tmp_path / ".env"
+    env.write_text("OTHER=1")
+    code, _, _ = run(
+        capsys, "admin", "issue-token", "troy-phone", "--env-file", str(env)
+    )
+    assert code == 1  # no such box yet
+    run(capsys, "admin", "add-box", "troy-phone", "--name", "Phone")
+    code, _, _ = run(
+        capsys, "admin", "issue-token", "troy-phone", "--env-file", str(env)
+    )
+    assert code == 0
+    lines = env.read_text().splitlines()
+    assert lines[0] == "OTHER=1"
+    assert lines[1].startswith("POSTOFFICE_TOKEN_TROY_PHONE=po_")
+
+
+def test_env_file_mode_is_tightened_before_the_token_is_written(
+    tmp_path, capsys, monkeypatch
+):
+    env = tmp_path / ".env"
+    env.write_text("OTHER=1\n")
+    env.chmod(0o644)
+    seen = []
+    real_fchmod = os.fchmod
+
+    def fchmod(fd, mode):
+        seen.append(env.read_text())
+        real_fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", fchmod)
+    code, _, _ = run(capsys, "admin", "issue-token", "troy", "--env-file", str(env))
+    assert code == 0
+    assert seen == ["OTHER=1\n"]
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+
+
+def test_env_file_in_missing_directory_is_refused(tmp_path, capsys):
+    env = tmp_path / "missing" / ".env"
+    code, _, err = run(capsys, "admin", "issue-token", "troy", "--env-file", str(env))
+    assert code == 1
+    assert "no such directory" in err
+    assert credentials() == []
+    assert audit_rows() == []
+
+
+def test_env_file_write_failure_revokes_the_credential(tmp_path, capsys):
+    env = tmp_path / "dir.env"
+    env.mkdir()
+    code, out, err = run(capsys, "admin", "issue-token", "troy", "--env-file", str(env))
+    assert code == 1
+    assert out == ""
+    assert "credential" in err and "revoked" in err
+    [(token_hash, box_id, _, revoked_at)] = credentials()
+    assert box_id == "troy"
+    assert revoked_at is not None
+    assert audit_rows() == [
+        (
+            None,
+            "admin_issue_token",
+            f"box=troy label= hash={token_hash[:8]} failed; revoked",
+        ),
+    ]
+
+
+# --- git work tree check ----------------------------------------------------
+
+
+def test_env_file_tracked_in_git_is_refused(repo, capsys):
+    tracked = repo / "config.env"
+    tracked.write_text("OTHER=1\n")
+    git(repo, "add", "config.env")
+    before = tracked.read_bytes()
+    code, _, err = run(
+        capsys, "admin", "issue-token", "troy", "--env-file", str(tracked)
+    )
+    assert code == 1
+    assert "not ignored by git" in err
+    assert tracked.read_bytes() == before
+    assert credentials() == []
+    assert audit_rows() == []
+
+
+def test_env_file_tracked_despite_gitignore_is_refused(repo, capsys):
+    forced = repo / "secrets.env"
+    forced.write_text("OTHER=1\n")
+    git(repo, "add", "-f", "secrets.env")
+    before = forced.read_bytes()
+    code, _, _ = run(capsys, "admin", "issue-token", "troy", "--env-file", str(forced))
+    assert code == 1
+    assert forced.read_bytes() == before
+    assert credentials() == []
+
+
+def test_env_file_untracked_but_not_ignored_is_refused(repo, capsys):
+    existing = repo / "notes.env"
+    existing.write_text("OTHER=1\n")
+    before = existing.read_bytes()
+    missing = repo / "new.env"
+    for path in (existing, missing):
+        code, _, err = run(
+            capsys, "admin", "issue-token", "troy", "--env-file", str(path)
+        )
+        assert code == 1
+        assert "not ignored by git" in err
+    assert existing.read_bytes() == before
+    assert not missing.exists()
+    assert credentials() == []
+
+
+def test_env_file_ignored_in_git_succeeds(repo, capsys):
+    env = repo / ".env"
+    code, out, _ = run(capsys, "admin", "issue-token", "troy", "--env-file", str(env))
+    assert code == 0
+    assert out == f"token for troy written to {env.resolve()}\n"
+    assert env.read_text().startswith("POSTOFFICE_TOKEN_TROY=po_")
+
+
+def test_env_file_relative_path_is_resolved(repo, capsys, monkeypatch):
+    monkeypatch.chdir(repo)
+    tracked = repo / "config.env"
+    tracked.write_text("")
+    git(repo, "add", "config.env")
+    code, _, _ = run(capsys, "admin", "issue-token", "troy", "--env-file", "config.env")
+    assert code == 1
+    assert tracked.read_text() == ""
+    code, out, _ = run(capsys, "admin", "issue-token", "troy", "--env-file", ".env")
+    assert code == 0
+    assert out == f"token for troy written to {(repo / '.env').resolve()}\n"
+
+
+def test_env_file_symlink_to_tracked_file_is_refused(repo, tmp_path, capsys):
+    tracked = repo / "config.env"
+    tracked.write_text("")
+    git(repo, "add", "config.env")
+    link = tmp_path / "link.env"
+    link.symlink_to(tracked)
+    code, _, _ = run(capsys, "admin", "issue-token", "troy", "--env-file", str(link))
+    assert code == 1
+    assert tracked.read_text() == ""
+    assert credentials() == []
+
+
+# --- --keychain -------------------------------------------------------------
+
+
+def test_keychain_gets_the_token_on_stdin_only(capsys, monkeypatch):
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    code, out, err = run(capsys, "admin", "issue-token", "claude_code", "--keychain")
+    assert code == 0
+    [(args, kwargs)] = stub.calls
+    assert args == ["security", "-i"]
+    match = re.fullmatch(
+        r"add-generic-password -U -s postoffice -a claude_code -w (po_\S+)\n",
+        kwargs["input"],
+    )
+    assert match
+    token = match.group(1)
+    assert kwargs["capture_output"] is True
+    assert token not in " ".join(args)
+    assert token not in out
+    assert token not in err
+    assert resolve(token) == "claude_code"
+
+
+@pytest.mark.parametrize(
+    "stub",
+    [KeychainStub(returncode=1), KeychainStub(error=FileNotFoundError("security"))],
+)
+def test_keychain_failure_revokes_and_leaves_env_file_untouched(
+    tmp_path, capsys, monkeypatch, stub
+):
+    env = tmp_path / ".env"
+    env.write_text("OTHER=1\nPOSTOFFICE_TOKEN_CLAUDE_CODE=\n")
+    env.chmod(0o644)
+    before = env.read_bytes()
+    monkeypatch.setattr(subprocess, "run", stub)
+    code, out, err = run(
+        capsys,
+        "admin",
+        "issue-token",
+        "claude_code",
+        "--keychain",
+        "--env-file",
+        str(env),
+    )
+    assert code == 1
+    assert "Keychain write failed" in err
+    assert env.read_bytes() == before
+    assert stat.S_IMODE(env.stat().st_mode) == 0o644
+    token = keychain_token(stub)
+    assert token not in out + err
+    [(token_hash, _, _, revoked_at)] = credentials()
+    assert token_hash == auth.hash_token(token)
+    assert revoked_at is not None
+    assert resolve(token) is None
+    [(box_id, action, detail)] = audit_rows()
+    assert (box_id, action) == (None, "admin_issue_token")
+    assert "revoked" in detail
+    assert token not in detail and token_hash not in detail
+
+
+def test_keychain_and_env_file_both_written(tmp_path, capsys, monkeypatch):
+    env = tmp_path / ".env"
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    code, out, err = run(
+        capsys,
+        "admin",
+        "issue-token",
+        "claude_code",
+        "--keychain",
+        "--env-file",
+        str(env),
+    )
+    assert code == 0
+    token = keychain_token(stub)
+    assert env.read_text() == f"POSTOFFICE_TOKEN_CLAUDE_CODE={token}\n"
+    assert token not in out + err
+    assert resolve(token) == "claude_code"
+
+
+# --- revoke -----------------------------------------------------------------
+
+
+def insert_credential(
+    token_hash: str, box_id: str = "troy", label: str | None = None
+) -> None:
+    conn = db.connect()
+    with conn:
+        conn.execute(
+            "INSERT INTO credentials (token_hash, box_id, label, created_at)"
+            " VALUES (?, ?, ?, ?)",
+            (token_hash, box_id, label, db.utc_now()),
+        )
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["abcdef1", "abcdefgz", "99999999", "abcdef12"],
+    ids=["too-short", "not-hex", "no-match", "ambiguous"],
+)
+def test_revoke_refusals_revoke_nothing(capsys, prefix):
+    insert_credential("abcdef12" + "0" * 56)
+    insert_credential("abcdef12" + "1" * 56)
+    before = credentials()
+    code, out, err = run(capsys, "admin", "revoke", prefix)
+    assert code == 1
+    assert out == ""
+    assert err.startswith("postoffice: ")
+    assert credentials() == before
+    assert audit_rows() == []
+
+
+def test_revoke_already_revoked_is_refused(capsys):
+    _, out, _ = run(capsys, "admin", "issue-token", "troy")
+    prefix = auth.hash_token(out.strip())[:8]
+    assert run(capsys, "admin", "revoke", prefix)[0] == 0
+    before = credentials()
+    code, _, err = run(capsys, "admin", "revoke", prefix)
+    assert code == 1
+    assert "already revoked" in err
+    assert credentials() == before
+
+
+def test_revoke_unique_prefix_revokes_exactly_one(capsys):
+    _, out, _ = run(capsys, "admin", "issue-token", "troy")
+    token = out.strip()
+    _, out, _ = run(capsys, "admin", "issue-token", "troy")
+    other = out.strip()
+    prefix = auth.hash_token(token)[:8]
+    code, out, _ = run(capsys, "admin", "revoke", prefix.upper())
+    assert code == 0
+    assert out == f"revoked credential {prefix} of box troy\n"
+    assert resolve(token) is None
+    assert resolve(other) == "troy"
+    assert len([row for row in credentials() if row[3] is not None]) == 1
+
+
+# --- tokens -----------------------------------------------------------------
+
+
+def test_tokens_lists_prefixes_never_hashes_or_tokens(capsys):
+    _, out, _ = run(capsys, "admin", "issue-token", "claude_code", "--label", "stdio")
+    live = out.strip()
+    _, out, _ = run(capsys, "admin", "issue-token", "troy", "--label", "phone")
+    revoked = out.strip()
+    run(capsys, "admin", "revoke", auth.hash_token(revoked)[:8])
+
+    code, out, _ = run(capsys, "admin", "tokens")
+    assert code == 0
+    lines = out.splitlines()
+    assert len(lines) == 2
+    date = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"
+    assert re.fullmatch(
+        rf"claude_code\tstdio\t{auth.hash_token(live)[:8]}\t{date}\tlive", lines[0]
+    )
+    assert re.fullmatch(
+        rf"troy\tphone\t{auth.hash_token(revoked)[:8]}\t{date}\trevoked {date}",
+        lines[1],
+    )
+    for token in (live, revoked):
+        assert token not in out
+        assert auth.hash_token(token) not in out
+        assert auth.hash_token(token)[:9] not in out
+
+
+# --- add-box ----------------------------------------------------------------
+
+
+def test_add_box_then_issue_token(capsys):
+    code, _, _ = run(capsys, "admin", "add-box", "hermes", "--name", "Hermes")
+    assert code == 0
+    assert query("SELECT * FROM boxes WHERE box_id = 'hermes'") == [
+        ("hermes", "Hermes", None, "none", None, 1)
+    ]
+    code, out, _ = run(capsys, "admin", "issue-token", "hermes")
+    assert code == 0
+    assert resolve(out.strip()) == "hermes"
+
+
+@pytest.mark.parametrize(
+    ("box", "message"),
+    [
+        ("claude_code", "box already exists: claude_code"),
+        ("Hermes", "invalid box id: Hermes"),
+    ],
+)
+def test_add_box_refusals(capsys, box, message):
+    before = query("SELECT * FROM boxes ORDER BY box_id")
+    code, _, err = run(capsys, "admin", "add-box", box, "--name", "X")
+    assert code == 1
+    assert err.strip() == f"postoffice: {message}"
+    assert query("SELECT * FROM boxes ORDER BY box_id") == before
+    assert audit_rows() == []
+
+
+# --- add-repo and repos -----------------------------------------------------
+
+
+def test_add_repo_and_list(capsys):
+    code, _, _ = run(
+        capsys,
+        "admin",
+        "add-repo",
+        "example",
+        "--path",
+        "/tmp/example-repo",
+        "--description",
+        "Demo",
+    )
+    assert code == 0
+    run(
+        capsys,
+        "admin",
+        "add-repo",
+        "other",
+        "--path",
+        "/tmp/other-repo/./",
+        "--remote",
+        "https://example.com/other.git",
+    )
+    code, out, _ = run(capsys, "admin", "repos")
+    assert code == 0
+    assert out.splitlines() == [
+        "example\t/tmp/example-repo\t\tDemo",
+        "other\t/tmp/other-repo\thttps://example.com/other.git\t",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (
+            ["fresh", "--path", "example-repo"],
+            "repo path must be absolute: example-repo",
+        ),
+        (["example", "--path", "/tmp/elsewhere"], "repo already exists: example"),
+        (["fresh", "--path", "/tmp/example-repo"], "already registered as example"),
+        (["fresh", "--path", "/tmp/example-repo/"], "already registered as example"),
+        (["Bad!", "--path", "/tmp/elsewhere"], "invalid repo id: Bad!"),
+    ],
+)
+def test_add_repo_refusals_leave_repos_unchanged(capsys, argv, message):
+    run(capsys, "admin", "add-repo", "example", "--path", "/tmp/example-repo")
+    before = query("SELECT * FROM repos")
+    audit_before = audit_rows()
+    code, _, err = run(capsys, "admin", "add-repo", *argv)
+    assert code == 1
+    assert message in err
+    assert query("SELECT * FROM repos") == before
+    assert audit_rows() == audit_before
+
+
+# --- audit rows -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("argv", "action"),
+    [
+        (["issue-token", "troy"], "admin_issue_token"),
+        (["tokens"], "admin_tokens"),
+        (["add-box", "hermes", "--name", "Hermes"], "admin_add_box"),
+        (["add-repo", "example", "--path", "/tmp/example-repo"], "admin_add_repo"),
+        (["repos"], "admin_repos"),
+    ],
+)
+def test_each_successful_command_writes_one_audit_row(capsys, argv, action):
+    before = audit_rows()
+    code, _, _ = run(capsys, "admin", *argv)
+    assert code == 0
+    after = audit_rows()
+    assert len(after) == len(before) + 1
+    box_id, recorded, _ = after[-1]
+    assert (box_id, recorded) == (None, action)
+
+
+def test_revoke_writes_one_audit_row(capsys):
+    _, out, _ = run(capsys, "admin", "issue-token", "troy")
+    token = out.strip()
+    before = audit_rows()
+    code, _, _ = run(capsys, "admin", "revoke", auth.hash_token(token)[:8])
+    assert code == 0
+    after = audit_rows()
+    assert len(after) == len(before) + 1
+    assert after[-1] == (
+        None,
+        "admin_revoke",
+        f"box=troy hash={auth.hash_token(token)[:8]}",
+    )
+
+
+def test_issue_token_audit_detail_holds_no_token_material(capsys):
+    _, out, _ = run(capsys, "admin", "issue-token", "troy", "--label", "phone")
+    token = out.strip()
+    assert audit_rows() == [
+        (
+            None,
+            "admin_issue_token",
+            f"box=troy label=phone hash={auth.hash_token(token)[:8]}",
+        )
+    ]
+
+
+# --- argparse ---------------------------------------------------------------
+
+
+def test_admin_help_lists_the_six_commands(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["admin", "--help"])
+    assert exit_info.value.code == 0
+    out = capsys.readouterr().out
+    for command in ("issue-token", "revoke", "tokens", "add-box", "add-repo", "repos"):
+        assert command in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["admin"], ["admin", "bogus"], ["admin", "add-box", "hermes"], ["bogus"]],
+)
+def test_usage_errors_exit_2(capsys, argv):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2
+    assert audit_rows() == []

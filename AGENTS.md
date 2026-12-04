@@ -37,6 +37,25 @@ always use a temporary home, never the real one: the autouse fixture in
 `db.connect` makes the data home 0700 and `postoffice.db` with its `-wal` and
 `-shm` files 0600 on every open, and tightens looser modes.
 
+## Admin
+
+The owner administers the post office with the local `postoffice admin` CLI
+against the data home:
+
+- `issue-token <box> [--label L] [--keychain] [--env-file PATH]`: issue a new token for a box.
+- `revoke <hash-prefix>`: revoke one credential by at least 8 hex characters of its hash.
+- `tokens`: list credentials (box, label, 8-character hash prefix, created and revoked dates).
+- `add-box <box_id> --name N`: add an active box.
+- `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path.
+- `repos`: list registered repos.
+
+A token is shown once on stdout, or, with `--keychain` and/or `--env-file`,
+goes only to the Keychain (service `postoffice`, account `<box>`) and/or the
+env file (which must be git-ignored; it ends at mode 0600). If a destination
+fails, the new credential is revoked. Only sha256 hashes of tokens are
+stored. Every successful admin command writes one audit row. Admin commands
+are never exposed over MCP.
+
 ## Dev server
 
 None yet. When one exists, document the command that starts it on a given
