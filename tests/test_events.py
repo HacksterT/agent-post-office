@@ -14,6 +14,7 @@ from tests.helpers import (
     audit_entries,
     call,
     deliveries,
+    execute,
     issue,
     mcp_session,
     send,
@@ -264,6 +265,57 @@ async def test_notified_at_set_once(url, repos, clock):
     ]
 
 
+def cut_off(token: str, how: str) -> None:
+    """Revoke `token`, or deactivate claude_code, the box it belongs to."""
+    if how == "deactivate":
+        execute("UPDATE boxes SET active = 0 WHERE box_id = 'claude_code'")
+        return
+    conn = db.connect()
+    try:
+        with conn:
+            auth.revoke(conn, auth.hash_token(token)[:8])
+    finally:
+        conn.close()
+
+
+async def rest_of(stream: Stream) -> bytes:
+    """Read the stream to its end, within 2 seconds; return what was left."""
+    rest = stream.buffer
+    with anyio.fail_after(2):
+        async for chunk in stream.chunks:
+            rest += chunk
+    return rest
+
+
+@pytest.mark.anyio
+async def test_revoked_stream_ends_before_the_next_event(url, repos):
+    """A deactivated box can't be sent to, so only revoke reaches this path."""
+    token = issue("claude_code")
+    async with subscribe(url, token, repos["repo-a"]) as stream:
+        cut_off(token, "revoke")
+        late = await send_as(url, "troy", {"to": "claude_code", "summary": "late"})
+        rest = await rest_of(stream)
+    assert b"data:" not in rest
+    conn = db.connect()
+    try:
+        [(_, _, _, _, notified_at)] = deliveries(conn, late)
+    finally:
+        conn.close()
+    assert notified_at is None
+    assert not [row for row in audit_entries() if row[1] == "notify"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["revoke", "deactivate"])
+async def test_cut_off_idle_stream_ends_at_the_heartbeat(url, monkeypatch, how):
+    monkeypatch.setattr(events, "HEARTBEAT_SECONDS", 0.1)
+    token = issue("claude_code")
+    async with subscribe(url, token) as stream:
+        cut_off(token, how)
+        rest = await rest_of(stream)
+    assert b"data:" not in rest
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "authorization", [None, "Basic abc", "Bearer", "Bearer made-up-token", "revoked"]
@@ -309,7 +361,7 @@ async def test_heartbeat(url, monkeypatch):
 @pytest.mark.anyio
 async def test_closed_stream_leaves_the_hub(postoffice_home):
     hub = events.Hub()
-    identity = context.Identity("claude_code", "repo-a")
+    identity = context.Identity("claude_code", "repo-a", "0" * 64)
     stream = events.stream(postoffice_home, hub, identity)
     assert await anext(stream) == b": subscribed\n\n"
     [subscriber] = hub.subscribers

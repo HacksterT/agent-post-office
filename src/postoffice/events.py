@@ -12,8 +12,11 @@ un-acked deliveries whose `notified_at` is NULL (oldest first), then writes
 live events. Each event is one `data:` line of compact JSON with the header
 keys of `mail.Event`, never parts. After an event is written, the delivery's
 `notified_at` is set once, with a `notify` audit row, in one transaction. An
-idle stream writes a comment every HEARTBEAT_SECONDS. On disconnect the
-subscriber leaves the hub and the stream's store connection is closed.
+idle stream writes a comment every HEARTBEAT_SECONDS. Before each event and
+each heartbeat the stream checks that the caller's credential is still
+unrevoked and its box active, and ends when it isn't, so push never outlives
+`postoffice admin revoke`. On disconnect the subscriber leaves the hub and
+the stream's store connection is closed.
 """
 
 import json
@@ -26,7 +29,7 @@ import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from starlette.responses import StreamingResponse
 
-from postoffice import audit, context, db, mail
+from postoffice import audit, auth, context, db, mail
 
 EVENTS_PATH = "/events"
 HEARTBEAT_SECONDS = 30.0
@@ -81,6 +84,15 @@ def encode(event: mail.Event) -> bytes:
     return f"data: {data}\n\n".encode()
 
 
+def live(home: Path, identity: context.Identity) -> bool:
+    """Return whether the stream's credential is still live and its box active."""
+    conn = db.connect(home)
+    try:
+        return auth.credential_live(conn, identity.token_hash)
+    finally:
+        conn.close()
+
+
 def notify(home: Path, box_id: str, message_id: str) -> None:
     """Set the delivery's `notified_at` once and audit it, in one transaction."""
     conn = db.connect(home)
@@ -106,21 +118,27 @@ async def stream(
             conn.close()
         sent: set[str] = set()
         for event in replay:
+            if not live(home, identity):
+                return
             sent.add(event["message_id"])
             yield encode(event)
             notify(home, identity.box_id, event["message_id"])
         while True:
-            live: mail.Event | None = None
+            received: mail.Event | None = None
             with anyio.move_on_after(HEARTBEAT_SECONDS):
-                live = await subscriber.receive.receive()
-            if live is None:
+                received = await subscriber.receive.receive()
+            if received is None:
+                if not live(home, identity):
+                    return
                 yield HEARTBEAT
                 continue
-            if live["message_id"] in sent:
+            if received["message_id"] in sent:
                 continue
-            sent.add(live["message_id"])
-            yield encode(live)
-            notify(home, identity.box_id, live["message_id"])
+            if not live(home, identity):
+                return
+            sent.add(received["message_id"])
+            yield encode(received)
+            notify(home, identity.box_id, received["message_id"])
     finally:
         hub.unsubscribe(subscriber)
 

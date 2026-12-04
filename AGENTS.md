@@ -98,7 +98,9 @@ and repo, by the same repo rule as `check_box`. On connect it replays the
 box's un-acked deliveries whose `notified_at` is NULL, oldest first, then
 streams each new delivery as `send` commits, with a comment heartbeat every
 30 seconds. The first event sent for a delivery sets its `notified_at` and
-writes a `notify` audit row.
+writes a `notify` audit row. Before each event and heartbeat the stream
+rechecks its credential, and it ends once the token is revoked or its box
+deactivated.
 `GET /healthz` needs no token and
 returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 `127.0.0.1` (the default), `::1` or `localhost`, and the default port is 7311.

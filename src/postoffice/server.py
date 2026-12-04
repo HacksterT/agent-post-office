@@ -276,7 +276,7 @@ class AuthMiddleware:
                     header_text(scope, REPO_PATH_HEADER),
                     header_text(scope, REPO_REMOTE_HEADER),
                 )
-            return context.Identity(box_id, repo_id)
+            return context.Identity(box_id, repo_id, auth.hash_token(token))
         finally:
             conn.close()
 
