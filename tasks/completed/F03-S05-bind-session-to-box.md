@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,16 +18,16 @@ The MCP server from F01-S03 does not bind a session to the box whose token sent 
 
 ## Acceptance Criteria
 
-- [ ] A request that carries an existing `mcp-session-id` with a valid token for a different box than the one that initialized the session gets HTTP 403, for POST, GET and DELETE.
-- [ ] A request with the session's own box token still works, including after that token is replaced by a second valid token for the same box.
-- [ ] The 403 response carries no tool or session content, and `tests/test_server.py` covers each method.
-- [ ] The existing per-request identity test still passes, rewritten so the cross-box call is refused instead of served.
+- [x] A request that carries an existing `mcp-session-id` with a valid token for a different box than the one that initialized the session gets HTTP 403, for POST, GET and DELETE.
+- [x] A request with the session's own box token still works, including after that token is replaced by a second valid token for the same box.
+- [x] The 403 response carries no tool or session content, and `tests/test_server.py` covers each method.
+- [x] The existing per-request identity test still passes, rewritten so the cross-box call is refused instead of served.
 
 ## Tasks
 
-- [ ] Record the initializing box per session id in `AuthMiddleware` (in memory, dropped when the session ends).
-- [ ] Refuse a mismatch with 403 before the request reaches the SDK transport.
-- [ ] Add the tests and update the one that expects cross-box service.
+- [x] Record the initializing box per session id in `AuthMiddleware` (in memory, dropped when the session ends).
+- [x] Refuse a mismatch with 403 before the request reaches the SDK transport.
+- [x] Add the tests and update the one that expects cross-box service.
 
 ## Technical Notes
 
