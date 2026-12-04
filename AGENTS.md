@@ -131,8 +131,10 @@ without `overwrite`, for agent and tool configuration files: `.mcp.json`,
 `.envrc`, `.husky/` and
 `.github/workflows/` at the top level, and `.claude/`, `CLAUDE.md` and
 `AGENTS.md` at any depth) and `overwrite` (default false); without `save_to`,
-files over 64 KB (65536 bytes) are refused inline. A task `send`
-the server answers with `repo_required` asks the human for the repo by
+files over 64 KB (65536 bytes) are refused inline. `overwrite` replaces an
+existing file's content and drops its execute, setuid, setgid and sticky bits
+(its mode is masked with 0o644), while new files get the usual mode. A task
+`send` the server answers with `repo_required` asks the human for the repo by
 elicitation when the client supports it, then retries once.
 
 The shim also pushes new mail into a running Claude Code session. It

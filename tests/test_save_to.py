@@ -1,7 +1,9 @@
 """The shim's save_to path rules and write, without a server."""
 
 import os
+import stat
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -34,6 +36,17 @@ def outside(tmp_path: Path) -> Path:
     directory.mkdir()
     (directory / "target.md").write_text("outside\n")
     return directory.resolve()
+
+
+@pytest.fixture
+def umask() -> Iterator[None]:
+    previous = os.umask(0o002)
+    yield
+    os.umask(previous)
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
 
 
 def snapshot(*roots: Path) -> dict[str, bytes | None]:
@@ -288,6 +301,32 @@ def test_existing_file_needs_overwrite(repo):
     assert existing.read_bytes() == b"old"
     save(repo, "docs/existing.md", b"new", overwrite=True)
     assert existing.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"), [(0o755, 0o644), (0o600, 0o600)], ids=["0o755", "0o600"]
+)
+def test_overwrite_masks_the_existing_mode_with_0o644(repo, umask, before, after):
+    existing = repo / "docs" / "existing.sh"
+    existing.write_bytes(b"#!/bin/sh\nold\n")
+    existing.chmod(before)
+    save(repo, "docs/existing.sh", b"new", overwrite=True)
+    assert mode(existing) == after
+    assert existing.read_bytes() == b"new"
+
+
+def test_overwrite_drops_setuid_setgid_and_sticky_bits(repo, umask):
+    existing = repo / "docs" / "existing.sh"
+    existing.write_bytes(b"old")
+    existing.chmod(0o7755)
+    save(repo, "docs/existing.sh", b"new", overwrite=True)
+    assert mode(existing) == 0o644
+
+
+def test_new_files_keep_the_usual_mode(repo, umask):
+    for name, overwrite in (("plain.md", False), ("overwrite.md", True)):
+        save(repo, f"docs/{name}", b"new", overwrite)
+        assert mode(repo / "docs" / name) == 0o664
 
 
 def test_overwrite_never_replaces_a_directory(repo):
