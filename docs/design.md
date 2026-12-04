@@ -118,8 +118,9 @@ CREATE TABLE messages (
   kind          TEXT NOT NULL,             -- 'note' | 'task' | 'access_request' | 'access_result'
   repo_id       TEXT REFERENCES repos(repo_id),           -- required for kind='task' aimed at a repo agent
   summary       TEXT NOT NULL,             -- one line, cheap context (from agent-comms)
-  parts_json    TEXT NOT NULL,             -- typed parts: text | data | file (blob_id)
-  task_state    TEXT,                      -- NULL or submitted|working|input_required|completed|failed|canceled|rejected
+  parts_json    TEXT NOT NULL,             -- A2A v1.0 Parts: each exactly one of text | data | url; files are url 'blob:sha256:<hex>'
+  task_id       TEXT,                      -- NULL, or the task this message starts or reports on (= message_id on a task)
+  task_state    TEXT,                      -- NULL or submitted|working|input_required|auth_required|completed|failed|canceled|rejected
   response_expected INTEGER,               -- NULL = unknown, 0/1
   created_at    TEXT NOT NULL,
   expires_at    TEXT
@@ -171,7 +172,9 @@ Notes for the builder:
 
 - `deliveries` makes multi-recipient sends and per-recipient state cheap; a broadcast is one message row and N delivery rows.
 - Repo resolution for a Claude Code session: the stdio shim runs in the session's working directory, so it resolves the repo from `git rev-parse --show-toplevel` and matches it against `repos.path` or `repos.remote`. The shim passes the repo with every call; the server trusts it only for filtering, never for identity.
-- `task_state` uses lowercase versions of A2A v1.0 `TaskState` values. It is informational; the server never transitions it on its own.
+- `task_state` uses lowercase versions of A2A v1.0 `TaskState` values, including `auth_required` for a task waiting on Troy's approval. It is informational; the server never transitions it on its own.
+- `task_id` separates a task from the messages about it, as A2A does: a `kind='task'` message has `task_id = message_id`, and a reply that reports on it (sets `task_state`) carries the same `task_id`. One thread can hold several tasks.
+- Each part in `parts_json` is A2A v1.0 Part JSON: exactly one of `text`, `data` or `url`, plus optional `mediaType`, `filename` and `metadata`. A file is `{"url": "blob:sha256:<hex>", "filename": ..., "mediaType": ...}`; only `blob:` URLs are accepted in v1.
 - File bytes live in the blob store (`~/PostOffice/blobs/<sha256>`), not in message rows. Message size cap 64 KB; file cap 5 MB to start, text formats first.
 - Unknown booleans are NULL, not false.
 
@@ -183,12 +186,12 @@ None of the tools takes a sender or caller argument: the server resolves the cal
 | --- | --- | --- | --- |
 | `list_boxes` | none | box ids, display names, card summaries | So a sender knows who exists |
 | `list_repos` | none | repo ids and short descriptions | So a sender tags a real repo |
-| `send` | `to` (box, or `box@repo`, or a list), `summary`, `parts`, `kind`?, `repo`?, `thread_id`?, `in_reply_to`?, `response_expected`?, `task_state`? | `message_id`, `thread_id` | Rejects unknown boxes and repos; a `task` to `claude_code` without a repo is rejected |
+| `send` | `to` (box, or `box@repo`, or a list), `summary`, `parts`, `kind`?, `repo`?, `thread_id`?, `in_reply_to`?, `task_id`?, `response_expected`?, `task_state`? | `message_id`, `thread_id` | Rejects unknown boxes and repos; a `task` to `claude_code` without a repo is rejected |
 | `check_box` | `repo`? (default: the caller's current repo plus untagged; `*` for all), `include_read`?, `limit`? | headers only | Cheap by design; never returns bodies |
 | `read` | `message_id` | full envelope, wrapped as untrusted data | Marks `read_at`; only for the caller's own deliveries |
 | `ack` | `message_id`, `note`? | ok | Marks handled |
 | `get_thread` | `thread_id`, `last_n`? (default 2) | last N messages the caller can see | Bounded history |
-| `put_file` | `filename`, `media_type`, `content` (text or base64) | `blob_id` | Secret-pattern scan on upload; attach the id as a `file` part in `send` |
+| `put_file` | `filename`, `media_type`, `content` (text or base64) | `blob_id` | Secret-pattern scan on upload; attach it as a part `{"url": "blob:sha256:<blob_id>"}` in `send` |
 | `get_file` | `blob_id`, `save_to`? (local agents only) | content, or the path it was written to | Only for a recipient of a message carrying that blob. `save_to` must sit inside the caller's current repo |
 | `request_access` | `executor` (default `grokbot`), `question`, `paths`?, `operations`? | `request_id`, tier, status | Server assigns the tier from policy, never the caller |
 
@@ -336,6 +339,8 @@ Not found in the spec text read: any store-and-forward or offline-recipient deli
 - **Skip** if mapping costs more than it saves or the spec is moving fast enough to churn the envelope.
 
 Output: a two-page memo with the answers, the decision, and any envelope changes, filed before Phase 2 starts.
+
+**Outcome (Dec 4, 2026): Borrow.** See [`docs/a2a-memo.md`](a2a-memo.md). Adopted into the data model above: `auth_required` in `task_state`, the `task_id` column, and A2A v1.0 Part JSON for `parts_json`. Deferred to the phases that use them: an Agent Card subset for `card_json`, and an `a2a` notify kind for Hermes (Phase 3).
 
 ## Phased build plan
 
