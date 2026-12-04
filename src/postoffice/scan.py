@@ -7,8 +7,9 @@ pattern it hit, so callers can report and audit a rejection safely.
 import re
 
 # A token starts at the beginning of a word, or right after a JSON escape
-# such as \n, since `send` scans the serialised parts.
-_START = r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt]))"
+# that ends in a word character (\b, \f, \n, \r, \t or \uXXXX), since `send`
+# scans the serialised parts. Python's re needs fixed-width lookbehinds.
+_START = r"(?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt])|(?<=\\u[0-9a-fA-F]{4}))"
 # A fixed-length token is not followed by more token characters.
 _END = r"(?![A-Za-z0-9_-])"
 
@@ -17,7 +18,7 @@ _END = r"(?![A-Za-z0-9_-])"
 PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
     (name, re.compile(pattern))
     for name, pattern in (
-        ("private_key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"),
+        ("private_key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"),
         ("aws_access_key_id", _START + r"(?:AKIA|ASIA)[A-Z0-9]{16}" + _END),
         (
             "github_token",
