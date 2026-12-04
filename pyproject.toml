@@ -18,6 +18,7 @@ postoffice = "postoffice.cli:main"
 
 [dependency-groups]
 dev = [
+    "mypy",
     "pytest",
     "ruff",
 ]
@@ -25,6 +26,16 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.10,<0.11"]
 build-backend = "uv_build"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
