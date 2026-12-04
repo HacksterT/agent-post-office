@@ -129,11 +129,16 @@ def test_same_repo_in_to_and_repo_is_fine(conn):
 def test_secret_in_summary_or_parts_is_rejected(conn):
     token = "gh" + "p_" + "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAbcde"
     header = "-----" + "BEGIN RSA PRIVATE KEY" + "-----"
+    pgp = "-----" + "BEGIN PGP PRIVATE KEY" + " BLOCK" + "-----"
     cases: list[tuple[dict[str, Any], str]] = [
         ({"summary": f"token {token}"}, "github_token"),
         ({"parts": [{"text": f"key:\n{header}\nabc"}]}, "private_key"),
         ({"parts": [{"data": {"nested": [token]}}]}, "github_token"),
         ({"parts": [{"text": "x", "metadata": {"k": token}}]}, "github_token"),
+        ({"parts": [{"text": f"see\b{token}"}]}, "github_token"),
+        ({"parts": [{"text": f"see\f{token}"}]}, "github_token"),
+        ({"parts": [{"text": f"see\x00{token}"}]}, "github_token"),
+        ({"parts": [{"text": f"key:\n{pgp}\nabc"}]}, "private_key"),
     ]
     for kwargs, pattern in cases:
         before = counts(conn)
@@ -143,7 +148,7 @@ def test_secret_in_summary_or_parts_is_rejected(conn):
         assert error.value.pattern == pattern
         text = str(error.value)
         assert text == f"secret detected ({pattern}): remove it and send again"
-        assert token not in text and header not in text
+        assert token not in text and header not in text and pgp not in text
 
 
 def test_size_cap(conn):
