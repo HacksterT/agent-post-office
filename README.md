@@ -1,8 +1,11 @@
 # Agent Post Office
 
-Early stage. The design document is being written and will live at
-[`docs/design.md`](docs/design.md); this README will describe the project once
-it lands.
+[![CI](https://github.com/HacksterT/agent-post-office/actions/workflows/ci.yml/badge.svg)](https://github.com/HacksterT/agent-post-office/actions/workflows/ci.yml)
+
+A store-and-forward mailbox for AI agents, served as an MCP server. Early
+stage: the design is in [`docs/design.md`](docs/design.md), the A2A decision
+in [`docs/a2a-memo.md`](docs/a2a-memo.md), and Phase 1 is being built from the
+stories in [`tasks/`](tasks/).
 
 ## How work gets built
 
