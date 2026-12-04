@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,11 +18,11 @@ In `src/postoffice/auth.py`, `revoke` echoes the user's input in its "too short"
 
 ## Acceptance Criteria
 
-- [ ] `postoffice admin revoke po_<raw token>` and `revoke abc` exit non-zero with a message that does not contain the argument, and a test asserts the argument is absent from stdout and stderr.
+- [x] `postoffice admin revoke po_<raw token>` and `revoke abc` exit non-zero with a message that does not contain the argument, and a test asserts the argument is absent from stdout and stderr.
 
 ## Tasks
 
-- [ ] Remove the input from the two error messages in `revoke`, keeping the stated minimum of 8 hex characters, and add tests.
+- [x] Remove the input from the two error messages in `revoke`, keeping the stated minimum of 8 hex characters, and add tests.
 
 ## Technical Notes
 
