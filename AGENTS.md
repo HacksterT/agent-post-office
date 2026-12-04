@@ -120,7 +120,10 @@ shim sends its `git rev-parse --show-toplevel` and `origin` URL as repo
 headers, and none outside a git repo. With no token or the server down it
 keeps running and each tool returns an error; the next call reconnects.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
-the repo and outside `.git`) and `overwrite` (default false); without
+the repo and outside `.git`, and refused, with or without `overwrite`, for
+agent and tool configuration files: `.mcp.json`, `.envrc`, `.husky/`,
+`.github/workflows/`, and `.claude/`, `CLAUDE.md` / `AGENTS.md` at any depth)
+and `overwrite` (default false); without
 `save_to`, files over 64 KB (65536 bytes) are refused inline. A task `send`
 the server answers with `repo_required` asks the human for the repo by
 elicitation when the client supports it, then retries once.

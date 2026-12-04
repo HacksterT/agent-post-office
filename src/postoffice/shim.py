@@ -86,8 +86,19 @@ SAVE_TO_DOC = (
     " to the repo top level, and returns `{saved_to, size_bytes}` instead of the"
     " content. The parent directory must exist, the path must stay inside the"
     " repo and outside `.git`, and an existing file is replaced only with"
-    f" `overwrite: true`. Without `save_to`, files over {INLINE_MAX_BYTES} bytes"
-    " are not returned inline: fetch them with `save_to`."
+    " `overwrite: true`. Agent and tool configuration files are refused, with"
+    " or without `overwrite`: `.mcp.json`, `.envrc`, `.husky/`,"
+    " `.github/workflows/`, and `.claude/`, `CLAUDE.md` / `AGENTS.md` at any"
+    f" depth. Without `save_to`, files over {INLINE_MAX_BYTES} bytes are not"
+    " returned inline: fetch them with `save_to`."
+)
+PROTECTED_DIRS = ((".husky",), (".github", "workflows"))
+PROTECTED_FILES = (".mcp.json", ".envrc")
+PROTECTED_DIR_NAMES = (".claude",)
+PROTECTED_NAMES = ("claude.md", "agents.md")
+PROTECTED_LIST = (
+    ".mcp.json, .envrc, .husky/, .github/workflows/,"
+    " and .claude/, CLAUDE.md, AGENTS.md at any depth"
 )
 ELICIT_MESSAGE = "Which repo is this task for?"
 CANCELLED = "send cancelled: no repo chosen"
@@ -141,13 +152,28 @@ def detect_repo() -> tuple[str | None, dict[str, str]]:
     return top, headers
 
 
+def is_protected(relative: str) -> bool:
+    """Whether a repo-relative path is an agent or tool configuration file."""
+    parts = tuple(part.lower() for part in PurePath(relative).parts)
+    if any(parts[: len(prefix)] == prefix for prefix in PROTECTED_DIRS):
+        return True
+    if len(parts) == 1 and parts[0] in PROTECTED_FILES:
+        return True
+    if any(part in PROTECTED_DIR_NAMES for part in parts):
+        return True
+    return parts[-1] in PROTECTED_NAMES
+
+
 def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
     """Return the real path `save_to` writes to, or raise SaveError.
 
     `save_to` is relative to the repo top level `top`. Its real path, with
-    every symlink resolved, must lie inside the real top level and outside
-    `.git`, its parent directory must exist, it must not be a directory, and
-    it must not exist unless `overwrite` is true.
+    every symlink resolved, must lie inside the real top level, outside
+    `.git` and outside the protected agent and tool configuration files
+    (`.mcp.json`, `.envrc`, `.husky/`, `.github/workflows/`, and `.claude/`,
+    `CLAUDE.md` / `AGENTS.md` at any depth), its parent directory must
+    exist, it must not be a directory, and it must not exist unless
+    `overwrite` is true.
     """
     if top is None:
         raise SaveError("save_to needs a git repo: the shim is not running in one")
@@ -161,6 +187,11 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
         raise SaveError(f"save_to {save_to} is outside the repo")
     if PurePath(os.path.relpath(target, root)).parts[0].lower() == ".git":
         raise SaveError(f"save_to {save_to} is inside .git")
+    if is_protected(os.path.relpath(target, root)):
+        raise SaveError(
+            f"save_to {save_to} is refused: agent and tool configuration files"
+            f" are protected ({PROTECTED_LIST})"
+        )
     if not os.path.isdir(os.path.dirname(target)):
         raise SaveError(f"save_to {save_to}: parent directory doesn't exist")
     if os.path.isdir(target):
