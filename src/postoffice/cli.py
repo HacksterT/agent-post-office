@@ -1,4 +1,4 @@
-"""The postoffice command line: the local admin CLI, `postoffice admin ...`.
+"""The postoffice command line: `postoffice admin ...` and `postoffice serve`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -13,9 +13,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from postoffice import audit, auth, db, ids
+import uvicorn
+
+from postoffice import audit, auth, config, db, ids, server
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 
 
 class Refused(Exception):
@@ -214,11 +217,25 @@ def repos(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     return 0
 
 
+def serve(args: argparse.Namespace) -> int:
+    """Run the MCP server with uvicorn, on a loopback host only."""
+    host: str = args.host
+    if host not in LOOPBACK_HOSTS:
+        print(
+            f"postoffice: refusing to serve on {host}:"
+            " exposure beyond localhost belongs to Phase 2",
+            file=sys.stderr,
+        )
+        return 1
+    uvicorn.run(server.create_app(config.data_home()), host=host, port=args.port)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="postoffice", description="Agent Post Office."
     )
-    groups = parser.add_subparsers(dest="group", metavar="{admin}")
+    groups = parser.add_subparsers(dest="group", metavar="{admin,serve}")
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes and repos"
     )
@@ -260,6 +277,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     cmd = commands.add_parser("repos", help="list registered repos")
     cmd.set_defaults(handler=repos)
+
+    cmd = groups.add_parser("serve", help="run the MCP server on localhost")
+    cmd.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="loopback address to bind: 127.0.0.1, ::1 or localhost",
+    )
+    cmd.add_argument("--port", type=int, default=7311, help="port to bind")
     return parser
 
 
@@ -269,6 +294,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.group is None:
         parser.print_help()
         return 0
+    if args.group == "serve":
+        return serve(args)
     conn = db.connect()
     try:
         with conn:

@@ -58,9 +58,29 @@ are never exposed over MCP.
 
 ## Dev server
 
-None yet. When one exists, document the command that starts it on a given
-port here, for example `<command> --port <port>`. Factory agents run it on the
-port they are assigned and stop only the process listening on that port.
+`postoffice serve` runs the MCP server (Streamable HTTP at `/mcp`) with
+uvicorn, against the data home. Start it on a given port with a throwaway
+home:
+
+```bash
+POSTOFFICE_HOME=$(mktemp -d) uv run postoffice serve --port <port>
+```
+
+Issue a test token against that same home, then send it on every `/mcp`
+request as `Authorization: Bearer <token>`:
+
+```bash
+POSTOFFICE_HOME=<that dir> uv run postoffice admin issue-token claude_code
+curl -s http://127.0.0.1:<port>/mcp -H "Authorization: Bearer <token>" \
+  -H "Accept: application/json, text/event-stream" -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+```
+
+A request without a valid token gets 401. `GET /healthz` needs no token and
+returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
+`127.0.0.1` (the default), `::1` or `localhost`, and the default port is 7311.
+Factory agents run it on the port they are assigned and stop only the process
+listening on that port.
 
 ## Validation
 

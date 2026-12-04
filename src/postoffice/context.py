@@ -1,0 +1,50 @@
+"""The caller and current repo of the tool call being handled.
+
+The auth middleware in `server` resolves both once per HTTP request and binds
+them to that request's ASGI scope. Tools read them back only through
+current_caller() and current_repo(), which take them from the HTTP request
+that carries the current tool call. A contextvar set in the middleware would
+not do: in the SDK's stateful mode a tool runs in the session's task, which
+keeps the contextvars of the session's first request.
+"""
+
+from dataclasses import dataclass
+
+from mcp.server.lowlevel.server import request_ctx
+from starlette.types import Scope
+
+SCOPE_KEY = "postoffice.identity"
+
+
+@dataclass(frozen=True)
+class Identity:
+    """Who is calling, from the request's token, and the checkout it works in."""
+
+    box_id: str
+    repo_id: str | None
+
+
+def bind(scope: Scope, identity: Identity) -> Scope:
+    """Return a copy of an HTTP request's scope carrying `identity`."""
+    return {**scope, SCOPE_KEY: identity}
+
+
+def _identity() -> Identity:
+    """Return the identity bound to the HTTP request of the current tool call."""
+    ctx = request_ctx.get(None)
+    request = ctx.request if ctx is not None else None
+    scope = getattr(request, "scope", None)
+    identity = scope.get(SCOPE_KEY) if isinstance(scope, dict) else None
+    if isinstance(identity, Identity):
+        return identity
+    raise RuntimeError("no authenticated request in this context")
+
+
+def current_caller() -> str:
+    """Return the caller's box id, from the token on the current request."""
+    return _identity().box_id
+
+
+def current_repo() -> str | None:
+    """Return the caller's current repo id, or None when none matched."""
+    return _identity().repo_id
