@@ -188,6 +188,43 @@ async def test_bad_uploads_are_rejected_with_no_write(
 
 
 @pytest.mark.anyio
+async def test_get_file_from_a_broken_store_is_unavailable(url, postoffice_home):
+    async with mcp_session(url, issue("troy")) as (session, _):
+        blob_id = (await call(session, "put_file", upload(NOTES, "text")))["blob_id"]
+        await call(
+            session,
+            "send",
+            {
+                "to": "claude_desktop",
+                "summary": "notes attached",
+                "parts": [{"url": f"blob:sha256:{blob_id}"}],
+            },
+        )
+    path = postoffice_home / "blobs" / blob_id
+    os.unlink(path)
+    path.mkdir()
+    async with mcp_session(url, issue("claude_desktop")) as (session, _):
+        result = await session.call_tool("get_file", {"blob_id": blob_id})
+    assert result.isError
+    text = text_of(result)
+    assert blobs.STORE_UNAVAILABLE in text
+    assert str(postoffice_home) not in text and "Errno" not in text
+
+
+@pytest.mark.anyio
+async def test_put_file_into_a_broken_store_is_unavailable(url, postoffice_home):
+    (postoffice_home / "blobs").write_bytes(b"not a directory")
+    async with mcp_session(url, issue("troy")) as (session, _):
+        before = audit_entries()
+        result = await session.call_tool("put_file", upload(NOTES, "text"))
+    assert result.isError
+    text = text_of(result)
+    assert blobs.STORE_UNAVAILABLE in text
+    assert str(postoffice_home) not in text and "Errno" not in text
+    assert audit_entries() == before
+
+
+@pytest.mark.anyio
 async def test_oversized_upload_is_refused_with_no_write(url, postoffice_home):
     """Over MCP an upload past the cap never reaches put_file.
 
