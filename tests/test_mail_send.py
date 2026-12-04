@@ -225,6 +225,33 @@ def test_parts_rejected_with_the_rule(conn):
         assert rule in rejected(conn, parts=parts), parts
 
 
+def test_blob_parts_need_a_blob_the_sender_can_see(conn):
+    blob_id = add_blob(conn)
+    unknown_hash = hashlib.sha256(b"never stored").hexdigest()
+    hidden = rejected(conn, "claude_code", parts=[{"url": f"blob:sha256:{blob_id}"}])
+    assert hidden == "part 1: unknown blob"
+    assert hidden == rejected(
+        conn, "claude_code", parts=[{"url": f"blob:sha256:{unknown_hash}"}]
+    )
+
+
+def test_the_uploader_can_attach_its_blob(conn):
+    blob_id = add_blob(conn)
+    parts = [{"url": f"blob:sha256:{blob_id}"}]
+    sent = send(conn, "troy", to="claude_code", parts=parts)
+    assert [row[0] for row in deliveries(conn, sent["message_id"])] == ["claude_code"]
+
+
+def test_a_received_blob_can_be_forwarded(conn):
+    blob_id = add_blob(conn)
+    parts = [{"url": f"blob:sha256:{blob_id}"}]
+    send(conn, "troy", to="claude_code", parts=parts)
+    forwarded = send(conn, "claude_code", to="claude_desktop", parts=parts)
+    assert [row[0] for row in deliveries(conn, forwarded["message_id"])] == [
+        "claude_desktop"
+    ]
+
+
 def test_kinds(conn):
     for kind in ("access_request", "access_result"):
         text = rejected(conn, kind=kind)

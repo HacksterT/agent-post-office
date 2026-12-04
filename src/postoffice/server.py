@@ -468,13 +468,14 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         list_repos). `summary` is one line of at most 200 characters.
         `parts` are A2A v1.0 parts: each has exactly one of `text` (string),
         `data` (any JSON) or `url`, plus optional `mediaType`, `filename` and
-        `metadata`. URLs are only `blob:sha256:<64 hex>` naming a stored file.
-        `kind` is `note` (default) or `task`. A task to claude_code needs a
-        repo, as `claude_code@<repo>` or `repo`; without one the call fails
-        with `repo_required` and the registered repo ids. Reply with
-        `in_reply_to` to stay in its thread. A task's `task_id` is its message
-        id; replies inherit it and may set `task_state`. Content matching a
-        secret pattern is rejected. At most 64 KB of summary plus parts.
+        `metadata`. URLs are only `blob:sha256:<64 hex>` naming a file you
+        uploaded or received. `kind` is `note` (default) or `task`. A task to
+        claude_code needs a repo, as `claude_code@<repo>` or `repo`; without
+        one the call fails with `repo_required` and the registered repo ids.
+        Reply with `in_reply_to` to stay in its thread. A task's `task_id` is
+        its message id; replies inherit it and may set `task_state`. Content
+        matching a secret pattern is rejected. At most 64 KB of summary plus
+        parts.
         """
         caller = context.current_caller()
         published: list[mail.DeliveryEvent] = []
