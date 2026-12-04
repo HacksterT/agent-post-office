@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: rejected
 created: 2026-12-04
 priority: should-have
 ---
