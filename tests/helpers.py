@@ -1,8 +1,10 @@
-"""Shared end-to-end helpers: tokens, direct SQL, repos and MCP sessions.
+"""Shared helpers: tokens, direct SQL, repos, direct mail and MCP sessions.
 
-The `url` fixture that serves the app lives in conftest.py.
+The fixtures (`url`, `conn`, `repos`, `clock`) live in conftest.py.
 """
 
+import hashlib
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,9 +13,11 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
-from mcp.types import InitializeResult
+from mcp.types import CallToolResult, InitializeResult
 
-from postoffice import auth, cli, db
+from postoffice import auth, cli, db, mail
+
+TEXT = [{"text": "hi"}]
 
 
 def issue(box_id: str) -> str:
@@ -44,11 +48,50 @@ def audit_rows() -> list[Any]:
         conn.close()
 
 
+def audit_entries() -> list[Any]:
+    """Return every audit row as (box_id, action, message_id, detail)."""
+    conn = db.connect()
+    try:
+        return conn.execute(
+            "SELECT box_id, action, message_id, detail FROM audit_log ORDER BY id"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
 def add_repo(repo_id: str, path: Path, remote: str | None = None) -> None:
     argv = ["admin", "add-repo", repo_id, "--path", str(path)]
     if remote is not None:
         argv += ["--remote", remote]
     assert cli.main([*argv, "--description", f"{repo_id} repo"]) == 0
+
+
+def send(conn: sqlite3.Connection, sender: str, **kwargs: Any) -> mail.SendResult:
+    kwargs.setdefault("to", "claude_desktop")
+    kwargs.setdefault("summary", "hello")
+    kwargs.setdefault("parts", TEXT)
+    with conn:
+        return mail.send(conn, sender, **kwargs)
+
+
+def deliveries(conn: sqlite3.Connection, message_id: str) -> list[Any]:
+    return conn.execute(
+        "SELECT recipient_box, recipient_repo, read_at, acked_at, notified_at"
+        " FROM deliveries WHERE message_id = ? ORDER BY recipient_box",
+        (message_id,),
+    ).fetchall()
+
+
+def add_blob(conn: sqlite3.Connection) -> str:
+    blob_id = hashlib.sha256(b"file body").hexdigest()
+    with conn:
+        conn.execute(
+            "INSERT INTO blobs (blob_id, filename, media_type, size_bytes,"
+            " uploaded_by, created_at) VALUES (?, 'x.md', 'text/markdown', 9,"
+            " 'troy', ?)",
+            (blob_id, db.utc_now()),
+        )
+    return blob_id
 
 
 @asynccontextmanager
@@ -73,3 +116,9 @@ async def call(
     assert not result.isError, result.content
     assert result.structuredContent is not None
     return result.structuredContent
+
+
+def text_of(result: CallToolResult) -> str:
+    [block] = result.content
+    assert block.type == "text"
+    return block.text
