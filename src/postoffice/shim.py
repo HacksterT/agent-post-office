@@ -25,6 +25,7 @@ import contextlib
 import json
 import os
 import random
+import stat
 import subprocess
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -225,12 +226,24 @@ def write_file(target: Path, data: bytes, overwrite: bool) -> None:
     """Write `data` to `target`, never through a symlink.
 
     Without `overwrite` the file is created exclusively, so one that appeared
-    since `resolve_save_to` is refused.
+    since `resolve_save_to` is refused. With `overwrite` an existing file's
+    mode is masked with 0o644 before it is truncated, so received content is
+    never left executable; a new file gets the usual mode either way.
     """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
-    flags |= os.O_TRUNC if overwrite else os.O_EXCL
+    flags = os.O_WRONLY | os.O_NOFOLLOW
     try:
-        fd = os.open(target, flags, 0o666)
+        try:
+            fd = os.open(target, flags | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            if not overwrite:
+                raise
+            fd = os.open(target, flags)
+            try:
+                os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) & 0o644)
+                os.ftruncate(fd, 0)
+            except OSError:
+                os.close(fd)
+                raise
     except FileExistsError as exc:
         raise SaveError("save_to exists; pass overwrite: true to replace it") from exc
     except OSError as exc:
