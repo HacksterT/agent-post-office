@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: nice-to-have
 ---
@@ -18,16 +18,16 @@ Every secret-pattern hit commits a `send_rejected` audit row in its own transact
 
 ## Acceptance Criteria
 
-- [ ] Many rejected sends with the same pattern from one box inside a time window produce a bounded number of `send_rejected` rows (for example one row plus a count in `detail`).
-- [ ] The first rejection for a box and pattern is always recorded, and every rejected send still returns the same error.
-- [ ] A test sends many secret-bearing messages and asserts the row count stays bounded.
-- [ ] Rows never hold the matched text or the message content.
+- [x] Many rejected sends with the same pattern from one box inside a time window produce a bounded number of `send_rejected` rows (for example one row plus a count in `detail`).
+- [x] The first rejection for a box and pattern is always recorded, and every rejected send still returns the same error.
+- [x] A test sends many secret-bearing messages and asserts the row count stays bounded.
+- [x] Rows never hold the matched text or the message content.
 
 ## Tasks
 
-- [ ] Choose the coalescing scheme without a schema change.
-- [ ] Implement it in `record_rejection` in `src/postoffice/server.py`.
-- [ ] Add the tests.
+- [x] Choose the coalescing scheme without a schema change.
+- [x] Implement it in `record_rejection` in `src/postoffice/server.py`.
+- [x] Add the tests.
 
 ## Technical Notes
 
