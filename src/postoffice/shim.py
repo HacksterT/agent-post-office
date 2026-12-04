@@ -26,6 +26,7 @@ import json
 import os
 import random
 import subprocess
+import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
@@ -153,8 +154,16 @@ def detect_repo() -> tuple[str | None, dict[str, str]]:
 
 
 def is_protected(relative: str) -> bool:
-    """Whether a repo-relative path is an agent or tool configuration file."""
-    parts = tuple(part.lower() for part in PurePath(relative).parts)
+    """Whether a repo-relative path is an agent or tool configuration file.
+
+    Parts are compared NFD-normalized and case-folded, as a case-insensitive
+    APFS volume compares names, so `ſ` (long s) or the `ﬂ` ligature can't
+    spell a protected name past the check.
+    """
+    parts = tuple(
+        unicodedata.normalize("NFD", part).casefold()
+        for part in PurePath(relative).parts
+    )
     if any(parts[: len(prefix)] == prefix for prefix in PROTECTED_DIRS):
         return True
     if len(parts) == 1 and parts[0] in PROTECTED_FILES:

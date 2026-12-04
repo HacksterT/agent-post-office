@@ -152,6 +152,24 @@ def test_protected_paths_match_any_case(repo):
     assert snapshot(repo.parent) == before
 
 
+@pytest.mark.parametrize(
+    "save_to",
+    [
+        ".hu\u017fky/pre-commit",
+        ".hus\u212ay/pre-commit",
+        ".github/workflow\u017f/ci.yml",
+        ".github/work\ufb02ows/ci.yml",
+        ".mcp.j\u017fon",
+        "AGENT\u017f.md",
+    ],
+)
+def test_protected_paths_match_unicode_case_folding(repo, save_to):
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match="protected"):
+        save(repo, save_to, b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+
+
 def test_nested_instruction_files_are_refused(repo):
     (repo / "sub" / "dir").mkdir(parents=True)
     (repo / "src" / "foo" / ".claude").mkdir(parents=True)
