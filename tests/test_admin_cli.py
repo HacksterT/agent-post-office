@@ -443,6 +443,32 @@ def test_revoke_refusals_revoke_nothing(capsys, prefix):
     assert audit_rows() == []
 
 
+@pytest.mark.parametrize(
+    ("argument", "message"),
+    [
+        (
+            "po_Q7kZ2mXv9TfR4bLw8NcY1hJd6GpS3aUe5VoK0iEq_Hn",
+            "postoffice: hash prefix must be hex",
+        ),
+        ("abc", "postoffice: hash prefix must be at least 8 characters"),
+    ],
+    ids=["pasted-token", "too-short"],
+)
+def test_revoke_refusal_does_not_echo_the_argument(capsys, argument, message):
+    assert argument == "abc" or TOKEN_PATTERN.fullmatch(argument)
+    insert_credential("abcdef12" + "0" * 56)
+    before = credentials()
+    code, out, err = run(capsys, "admin", "revoke", argument)
+    assert code == 1
+    assert out == ""
+    assert err.startswith(message)
+    for form in (argument, argument.lower()):
+        assert form not in out
+        assert form not in err
+    assert credentials() == before
+    assert audit_rows() == []
+
+
 def test_revoke_already_revoked_is_refused(capsys):
     _, out, _ = run(capsys, "admin", "issue-token", "troy")
     prefix = auth.hash_token(out.strip())[:8]

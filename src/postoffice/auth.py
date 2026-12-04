@@ -61,11 +61,9 @@ def revoke(conn: sqlite3.Connection, token_hash_prefix: str) -> tuple[str, str]:
     """
     prefix = token_hash_prefix.lower()
     if len(prefix) < MIN_PREFIX_LEN:
-        raise AuthError(
-            f"hash prefix must be at least {MIN_PREFIX_LEN} characters: {prefix}"
-        )
+        raise AuthError(f"hash prefix must be at least {MIN_PREFIX_LEN} characters")
     if HEX_PATTERN.fullmatch(prefix) is None:
-        raise AuthError(f"hash prefix must be hex: {prefix}")
+        raise AuthError("hash prefix must be hex")
     rows = conn.execute(
         "SELECT token_hash, box_id, revoked_at FROM credentials"
         " WHERE substr(token_hash, 1, ?) = ?",

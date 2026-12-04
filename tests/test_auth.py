@@ -202,6 +202,18 @@ def test_revoke_refusals_change_nothing(conn, prefix, message):
     assert revoked_column(conn) == before
 
 
+@pytest.mark.parametrize(
+    "argument",
+    ["abc", "po_Q7kZ2mXv9TfR4bLw8NcY1hJd6GpS3aUe5VoK0iEq_Hn"],
+    ids=["too-short", "not-hex"],
+)
+def test_revoke_refusal_message_omits_the_argument(conn, argument):
+    with pytest.raises(auth.AuthError) as excinfo:
+        auth.revoke(conn, argument)
+    assert argument not in str(excinfo.value)
+    assert argument.lower() not in str(excinfo.value)
+
+
 def test_revoke_unique_prefix_revokes_exactly_one(conn):
     insert_credential(conn, "abcdef12" + "0" * 56)
     insert_credential(conn, "abcdef13" + "0" * 56)
