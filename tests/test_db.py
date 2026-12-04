@@ -1,0 +1,117 @@
+import re
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from postoffice import config, db
+
+TABLES = {
+    "boxes",
+    "repos",
+    "credentials",
+    "messages",
+    "deliveries",
+    "blobs",
+    "access_requests",
+    "audit_log",
+}
+
+
+def test_connect_creates_store(tmp_path):
+    home = tmp_path / "store"
+    conn = db.connect(home)
+    assert (home / "postoffice.db").is_file()
+    names = {
+        row[0]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert TABLES <= names
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    assert not (home / "blobs").exists()
+    conn.close()
+
+
+def test_reconnect_is_idempotent(tmp_path):
+    db.connect(tmp_path).close()
+    conn = db.connect(tmp_path)
+    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    conn.close()
+
+
+def test_seed_is_not_reapplied(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("DELETE FROM boxes WHERE box_id = 'troy'")
+    conn.close()
+    conn = db.connect(tmp_path)
+    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 2
+    conn.close()
+
+
+def test_seed_boxes(tmp_path):
+    conn = db.connect(tmp_path)
+    rows = conn.execute(
+        "SELECT box_id, display_name, active, notify_kind FROM boxes ORDER BY box_id"
+    ).fetchall()
+    assert rows == [
+        ("claude_code", "Claude Code", 1, "none"),
+        ("claude_desktop", "Claude Desktop", 1, "none"),
+        ("troy", "Troy", 1, "none"),
+    ]
+    conn.close()
+
+
+def test_repos_description_is_nullable_text(tmp_path):
+    conn = db.connect(tmp_path)
+    columns = {row[1]: row for row in conn.execute("PRAGMA table_info(repos)")}
+    _, _, col_type, notnull, _, _ = columns["description"]
+    assert col_type == "TEXT"
+    assert notnull == 0
+    with conn:
+        conn.execute("INSERT INTO repos (repo_id, path) VALUES ('demo', '/srv/demo')")
+    row = conn.execute("SELECT description FROM repos WHERE repo_id = 'demo'")
+    assert row.fetchone()[0] is None
+    conn.close()
+
+
+def test_audit_log_is_append_only(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO audit_log (at, box_id, action, detail) VALUES (?, ?, ?, ?)",
+            (db.utc_now(), "troy", "send", "original"),
+        )
+    before = conn.execute("SELECT * FROM audit_log").fetchall()
+    assert len(before) == 1
+
+    with pytest.raises(sqlite3.DatabaseError), conn:
+        conn.execute("UPDATE audit_log SET detail = 'changed'")
+    with pytest.raises(sqlite3.DatabaseError), conn:
+        conn.execute("DELETE FROM audit_log")
+
+    assert conn.execute("SELECT * FROM audit_log").fetchall() == before
+    conn.close()
+
+
+def test_connect_without_argument_uses_postoffice_home(tmp_path):
+    assert config.data_home() == tmp_path
+    db.connect().close()
+    assert (tmp_path / "postoffice.db").is_file()
+
+
+def test_data_home_defaults_to_home_postoffice(monkeypatch):
+    monkeypatch.delenv("POSTOFFICE_HOME")
+    assert config.data_home() == Path.home() / "PostOffice"
+
+
+def test_data_home_ignores_empty_variable(monkeypatch):
+    monkeypatch.setenv("POSTOFFICE_HOME", "")
+    assert config.data_home() == Path.home() / "PostOffice"
+
+
+def test_utc_now_format():
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", db.utc_now())
