@@ -21,6 +21,7 @@ bash -n factory/checks.sh
 if [ -f pyproject.toml ]; then
   uv run --locked ruff check .
   uv run --locked ruff format --check .
+  uv run --locked mypy
   uv run --locked pytest -q
 fi
 
