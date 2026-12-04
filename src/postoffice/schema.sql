@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
 -- The audit log is append-only: inserts are allowed, updates and deletes abort.
 -- REPLACE deletes the old row without firing delete triggers, so an insert
 -- that reuses an existing id aborts too.
+-- An insert that omits id sees NEW.id = -1 in a BEFORE trigger, so a stored
+-- row with id -1 would make audit_log_no_replace abort every later auto-id
+-- insert. audit_log_positive_id rejects ids of 0 or less to prevent that; it
+-- must be AFTER INSERT, the first point where NEW.id is the assigned id.
 CREATE TRIGGER IF NOT EXISTS audit_log_no_update
 BEFORE UPDATE ON audit_log
 BEGIN
@@ -105,4 +109,11 @@ BEFORE INSERT ON audit_log
 WHEN EXISTS (SELECT 1 FROM audit_log WHERE id = NEW.id)
 BEGIN
   SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS audit_log_positive_id
+AFTER INSERT ON audit_log
+WHEN NEW.id <= 0
+BEGIN
+  SELECT RAISE(ABORT, 'audit_log id must be positive');
 END;
