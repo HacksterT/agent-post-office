@@ -217,6 +217,9 @@ def test_get_file_description_lists_the_protected_paths():
         "AGENTS.md",
     ):
         assert path in get_file.description
+    assert "`.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth" in " ".join(
+        get_file.description.split()
+    )
 
 
 def test_existing_file_needs_overwrite(repo):
