@@ -280,8 +280,14 @@ def _check_repo(conn: sqlite3.Connection, repo_id: str) -> None:
         raise MailError(f"unknown repo. Registered repos: {', '.join(repos) or 'none'}")
 
 
-def _check_part(conn: sqlite3.Connection, number: int, part: object) -> None:
-    """Raise MailError unless `part` is an A2A part this post office accepts."""
+def _check_part(
+    conn: sqlite3.Connection, sender_box: str, number: int, part: object
+) -> None:
+    """Raise MailError unless `part` is an A2A part this post office accepts.
+
+    A blob part must name a blob `sender_box` can see (`blob_visible_to`);
+    any other blob gets the same error as one that was never stored.
+    """
     if not isinstance(part, dict):
         raise MailError(f"part {number} must be an object")
     if "kind" in part or "type" in part:
@@ -307,10 +313,7 @@ def _check_part(conn: sqlite3.Connection, number: int, part: object) -> None:
             raise MailError(
                 f"part {number}: only blob:sha256:<64 hex> URLs are allowed"
             )
-        blob = conn.execute(
-            "SELECT 1 FROM blobs WHERE blob_id = ?", (match.group(1),)
-        ).fetchone()
-        if blob is None:
+        if blob_visible_to(conn, sender_box, match.group(1)) is None:
             raise MailError(f"part {number}: unknown blob")
 
 
@@ -404,7 +407,7 @@ def send(
     if not isinstance(parts, list) or not parts:
         raise MailError("parts must be a non-empty list of A2A parts")
     for number, part in enumerate(parts, start=1):
-        _check_part(conn, number, part)
+        _check_part(conn, sender_box, number, part)
     parts_json = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
     if len(summary.encode()) + len(parts_json.encode()) > MESSAGE_MAX_BYTES:
         raise MailError(

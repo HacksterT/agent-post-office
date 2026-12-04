@@ -130,6 +130,16 @@ def test_blob_parts_are_filled_in_from_blobs(conn):
     assert after == stored
 
 
+def test_a_known_hash_alone_reveals_no_blob_metadata(conn):
+    blob_id = add_blob(conn)
+    parts = [{"url": f"blob:sha256:{blob_id}"}]
+    with pytest.raises(mail.MailError, match="part 1: unknown blob"):
+        send(conn, "claude_code", to="claude_code", parts=parts)
+    assert mail.check_box(conn, "claude_code", None, repo="*", include_read=True) == []
+    count = "SELECT count(*) FROM deliveries WHERE recipient_box = 'claude_code'"
+    assert conn.execute(count).fetchone()[0] == 0
+
+
 def test_read_at_is_set_once(conn, clock):
     message_id = send(conn, "troy")["message_id"]
     assert deliveries(conn, message_id)[0][2] is None

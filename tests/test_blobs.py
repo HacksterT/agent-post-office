@@ -281,6 +281,7 @@ def test_visible_to_the_recipient_as_the_newest_sender(conn, postoffice_home):
     assert mail.blob_visible_to(conn, "claude_desktop", blob_id) is None
     send(conn, "troy", to="claude_desktop", parts=attach(blob_id))
     assert mail.blob_visible_to(conn, "claude_desktop", blob_id) == "troy"
+    send(conn, "troy", to="claude_code", parts=attach(blob_id))
     send(conn, "claude_code", to="claude_desktop", parts=attach(blob_id))
     assert mail.blob_visible_to(conn, "claude_desktop", blob_id) == "claude_code"
 
@@ -288,6 +289,7 @@ def test_visible_to_the_recipient_as_the_newest_sender(conn, postoffice_home):
 def test_visible_to_the_uploader(conn, postoffice_home):
     blob_id = put(conn, postoffice_home, box="troy")
     assert mail.blob_visible_to(conn, "troy", blob_id) == "troy"
+    send(conn, "troy", to="claude_code", parts=attach(blob_id))
     send(conn, "claude_code", to="troy", parts=attach(blob_id))
     assert mail.blob_visible_to(conn, "troy", blob_id) == "claude_code"
 
@@ -300,14 +302,21 @@ def test_not_visible_to_others(conn, postoffice_home):
     send(conn, "troy", to="claude_code", parts=[{"text": f"blob:sha256:{blob_id}"}])
     assert mail.blob_visible_to(conn, "claude_code", blob_id) is None
     # Sending a blob is not seeing it: claude_desktop neither uploaded nor
-    # received this one.
+    # received this one. send refuses that now, so the sender is rewritten.
     sent_only = put(conn, postoffice_home, box="troy", data=b"sent only")
-    send(conn, "claude_desktop", to="claude_code", parts=attach(sent_only))
+    sent = send(conn, "troy", to="claude_code", parts=attach(sent_only))
+    with conn:
+        conn.execute(
+            "UPDATE messages SET sender_box = 'claude_desktop' WHERE message_id = ?",
+            (sent["message_id"],),
+        )
     assert mail.blob_visible_to(conn, "claude_desktop", sent_only) is None
 
 
 def test_message_to_oneself_counts_as_a_delivery(conn, postoffice_home):
     blob_id = put(conn, postoffice_home, box="troy")
+    send(conn, "troy", to="claude_code", parts=attach(blob_id))
+    assert mail.blob_visible_to(conn, "claude_code", blob_id) == "troy"
     send(conn, "claude_code", to="claude_code", parts=attach(blob_id))
     assert mail.blob_visible_to(conn, "claude_code", blob_id) == "claude_code"
 
