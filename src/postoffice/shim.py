@@ -128,11 +128,11 @@ class SaveError(Exception):
     """A `save_to` refused. The message is returned to the agent as is."""
 
 
-def git(*args: str) -> str | None:
-    """Run git in the working directory; return its stdout stripped, or None."""
+def git(*args: str, cwd: str | None = None) -> str | None:
+    """Run git in `cwd` (default: the working directory); return stdout or None."""
     try:
         result = subprocess.run(
-            ["git", *args], capture_output=True, text=True, check=False
+            ["git", *args], capture_output=True, text=True, check=False, cwd=cwd
         )
     except OSError:
         return None
@@ -141,13 +141,16 @@ def git(*args: str) -> str | None:
     return result.stdout.strip() or None
 
 
-def detect_repo() -> tuple[str | None, dict[str, str]]:
-    """Return the working directory's git top level and the repo headers for it."""
-    top = git("rev-parse", "--show-toplevel")
+def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
+    """Return the git top level and the repo headers for it.
+
+    Git runs in `cwd`, by default the working directory.
+    """
+    top = git("rev-parse", "--show-toplevel", cwd=cwd)
     if top is None:
         return None, {}
     headers = {REPO_PATH_HEADER: top}
-    remote = git("remote", "get-url", "origin")
+    remote = git("remote", "get-url", "origin", cwd=cwd)
     if remote is not None:
         headers[REPO_REMOTE_HEADER] = remote
     return top, headers

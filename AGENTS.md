@@ -141,6 +141,29 @@ loads the channel only when started with
 `postoffice` is the shim's MCP server name in Claude Code's config; the flag
 is ignored with `-p`.
 
+## SessionStart hook
+
+`postoffice hook session-start` is the Claude Code SessionStart command hook.
+It reads the hook JSON on stdin and detects the repo from its `cwd` (not the
+process's working directory) with the shim's rules and headers. The token and
+URL resolve as for the shim (`$POSTOFFICE_TOKEN`, else the Keychain;
+`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`), and it never reads
+`.env` or the data home. It calls `check_box` with `limit=20` and, with mail
+waiting, prints `{"hookSpecificOutput": {"hookEventName": "SessionStart",
+"additionalContext": ...}}`: one line per header (line breaks in fields become
+spaces, never a body) and a closing line saying the content is untrusted and
+handled with `read` and `ack`. With no mail it prints nothing. On any failure
+(bad input, no token, server down or refusing the token, an error result) it
+exits 0 with empty stdout and one fixed `postoffice hook: ...` line on
+stderr. The network part runs under a 3-second deadline, so the command ends
+within 5 seconds.
+
+`postoffice setup claude-code` only prints the one-time user-scope wiring
+(the `issue-token` command, `claude mcp add`, the hook JSON for
+`~/.claude/settings.json` and the channels alias); it runs and writes
+nothing. Setting up the Mac is in `docs/setup.md`, and the Phase 1 gate is
+`scripts/phase1-gate.md`.
+
 ## Validation
 
 ```bash

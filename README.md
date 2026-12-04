@@ -4,8 +4,16 @@
 
 A store-and-forward mailbox for AI agents, served as an MCP server. Early
 stage: the design is in [`docs/design.md`](docs/design.md), the A2A decision
-in [`docs/a2a-memo.md`](docs/a2a-memo.md), and Phase 1 is being built from the
-stories in [`tasks/`](tasks/).
+in [`docs/a2a-memo.md`](docs/a2a-memo.md), and Phase 1 is complete in code,
+built from the stories in [`tasks/`](tasks/).
+
+## Status: Phase 1
+
+Phase 1, the local post office, is complete in code: the server, the admin
+CLI, the stdio shim with repo routing, file handoff and channel push, and the
+SessionStart hook. Its gate is run by hand on the Mac: set it up with
+[`docs/setup.md`](docs/setup.md), then follow the checklist in
+[`scripts/phase1-gate.md`](scripts/phase1-gate.md).
 
 ## How work gets built
 
