@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -32,6 +32,8 @@ priority: should-have
 ## Technical Notes
 
 The reviewer's alternative is to always refuse overwrite of dotfiles. Choose the deny list unless it proves too narrow.
+
+Owner decisions on #60 (Dec 4, 2026): `CLAUDE.md` and `AGENTS.md` are refused at any depth, and so is a `.claude/` directory at any depth (for example `src/foo/.claude/settings.json`). `.mcp.json`, `.envrc`, `.husky/` and `.github/workflows/` stay top level only.
 
 ## Blockers
 

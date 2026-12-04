@@ -6,7 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from postoffice.shim import SaveError, resolve_save_to, write_file
+from postoffice.shim import SaveError, fallback_tools, resolve_save_to, write_file
+
+PROTECTED = (
+    ".claude/settings.json",
+    ".mcp.json",
+    ".envrc",
+    ".husky/pre-commit",
+    ".github/workflows/ci.yml",
+    "CLAUDE.md",
+    "AGENTS.md",
+)
 
 
 @pytest.fixture
@@ -109,6 +119,107 @@ def test_symlink_into_git_is_refused(repo):
     with pytest.raises(SaveError, match=".git"):
         save(repo, "hooks/pre-commit", b"payload")
     assert not (repo / ".git" / "hooks" / "pre-commit").exists()
+
+
+@pytest.mark.parametrize("save_to", PROTECTED)
+def test_protected_paths_are_refused(repo, save_to):
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match="protected"):
+        save(repo, save_to, b"payload")
+    assert snapshot(repo.parent) == before
+
+
+def test_protected_files_are_refused_with_overwrite(repo):
+    (repo / ".claude").mkdir()
+    settings = repo / ".claude" / "settings.json"
+    settings.write_bytes(b"settings")
+    (repo / "CLAUDE.md").write_bytes(b"instructions")
+    before = snapshot(repo.parent)
+    for save_to in (".claude/settings.json", "CLAUDE.md"):
+        with pytest.raises(SaveError, match="protected"):
+            save(repo, save_to, b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+    assert settings.read_bytes() == b"settings"
+
+
+def test_protected_paths_match_any_case(repo):
+    (repo / ".github").mkdir()
+    (repo / ".github" / "workflows").mkdir()
+    before = snapshot(repo.parent)
+    for save_to in (".Claude/settings.json", ".GitHub/Workflows/ci.yml", "claude.md"):
+        with pytest.raises(SaveError, match="protected"):
+            save(repo, save_to, b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+
+
+@pytest.mark.parametrize(
+    "save_to",
+    [
+        ".hu\u017fky/pre-commit",
+        ".hus\u212ay/pre-commit",
+        ".github/workflow\u017f/ci.yml",
+        ".github/work\ufb02ows/ci.yml",
+        ".mcp.j\u017fon",
+        "AGENT\u017f.md",
+    ],
+)
+def test_protected_paths_match_unicode_case_folding(repo, save_to):
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match="protected"):
+        save(repo, save_to, b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+
+
+def test_nested_instruction_files_are_refused(repo):
+    (repo / "sub" / "dir").mkdir(parents=True)
+    (repo / "src" / "foo" / ".claude").mkdir(parents=True)
+    before = snapshot(repo.parent)
+    for save_to in (
+        "docs/CLAUDE.md",
+        "sub/dir/AGENTS.md",
+        "src/foo/.claude/settings.json",
+        "sub/.Claude/agents/x.md",
+    ):
+        with pytest.raises(SaveError, match="protected"):
+            save(repo, save_to, b"payload")
+    assert snapshot(repo.parent) == before
+
+
+def test_symlink_into_a_protected_directory_is_refused(repo):
+    (repo / ".claude").mkdir()
+    (repo / "cfg").symlink_to(repo / ".claude")
+    with pytest.raises(SaveError, match="protected"):
+        save(repo, "cfg/settings.json", b"payload", overwrite=True)
+    assert list((repo / ".claude").iterdir()) == []
+
+
+def test_ordinary_paths_next_to_protected_ones_save(repo):
+    (repo / ".github").mkdir()
+    for save_to in (
+        "docs/received.md",
+        ".github/CODEOWNERS",
+        "docs/claude.md.bak",
+        "docs/my-agents.md",
+    ):
+        assert save(repo, save_to, b"saved").read_bytes() == b"saved"
+
+
+def test_get_file_description_lists_the_protected_paths():
+    (get_file,) = [tool for tool in fallback_tools() if tool.name == "get_file"]
+    assert get_file.description is not None
+    for path in (
+        ".claude/",
+        ".mcp.json",
+        ".envrc",
+        ".husky/",
+        ".github/workflows/",
+        "CLAUDE.md",
+        "AGENTS.md",
+    ):
+        assert path in get_file.description
+    assert "`.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth" in " ".join(
+        get_file.description.split()
+    )
 
 
 def test_existing_file_needs_overwrite(repo):
