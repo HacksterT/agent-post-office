@@ -12,9 +12,21 @@ private hostnames or internal URLs.
 
 ## Setup
 
-A fresh checkout needs no setup yet: there is no application code and no
-dependencies. Update this section when the stack is chosen (dependency
-install, env files to copy from their `.example` templates).
+The project is the `postoffice` Python package (`src/postoffice/`), managed
+with uv (Python >=3.12). Install it and its dev tools into `.venv` with:
+
+```bash
+uv sync
+```
+
+No env files are needed yet.
+
+## Data home
+
+The store lives in the data home: `$POSTOFFICE_HOME` if set, otherwise
+`~/PostOffice`. It holds `postoffice.db` (later also `blobs/`). Tests must
+always use a temporary home, never the real one: the autouse fixture in
+`tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`.
 
 ## Dev server
 
@@ -28,11 +40,11 @@ port they are assigned and stop only the process listening on that port.
 bash factory/checks.sh
 ```
 
-This is the full validation suite and the factory's gate. It checks the
-factory's own files and, once `pyproject.toml` exists, runs
-`uv run --locked ruff check .`, `uv run --locked ruff format --check .` and
-`uv run --locked pytest -q`. Every project check added later goes into
-`factory/checks.sh` and is listed here.
+This is the full validation suite and the factory's gate. It runs the
+factory's self-checks, then `uv run --locked ruff check .`,
+`uv run --locked ruff format --check .` and `uv run --locked pytest -q`.
+Every project check added later goes into `factory/checks.sh` and is listed
+here.
 
 ## Conventions
 
