@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,15 +18,15 @@ priority: should-have
 
 ## Acceptance Criteria
 
-- [ ] After `db.connect(<new dir>)`, the data home has mode 0700 and `postoffice.db` has mode 0600.
-- [ ] After a write, the `-wal` and `-shm` files have mode 0600.
-- [ ] Connecting to an existing store with looser modes tightens them, and a test covers both cases.
+- [x] After `db.connect(<new dir>)`, the data home has mode 0700 and `postoffice.db` has mode 0600.
+- [x] After a write, the `-wal` and `-shm` files have mode 0600.
+- [x] Connecting to an existing store with looser modes tightens them, and a test covers both cases.
 
 ## Tasks
 
-- [ ] Create the home with `mode=0o700` and chmod it when it already exists.
-- [ ] Create or chmod the database, WAL and SHM files to 0600 (for example by creating the file with `os.open(..., 0o600)` first).
-- [ ] Add tests in `tests/test_db.py` that use a temporary home and never touch `~/PostOffice`.
+- [x] Create the home with `mode=0o700` and chmod it when it already exists.
+- [x] Create or chmod the database, WAL and SHM files to 0600 (for example by creating the file with `os.open(..., 0o600)` first).
+- [x] Add tests in `tests/test_db.py` that use a temporary home and never touch `~/PostOffice`.
 
 ## Technical Notes
 

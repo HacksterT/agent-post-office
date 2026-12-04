@@ -1,5 +1,6 @@
 """The SQLite store: opening it, its schema and seed, and timestamps."""
 
+import contextlib
 import os
 import sqlite3
 from datetime import UTC, datetime
@@ -24,16 +25,33 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _chmod_journal(path: Path) -> None:
+    """Make the database's -wal and -shm files 0600 if they exist."""
+    for suffix in ("-wal", "-shm"):
+        with contextlib.suppress(FileNotFoundError):
+            os.chmod(f"{path}{suffix}", 0o600)
+
+
 def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     """Open the store in `home` (default: the data home), creating it if missing.
+
+    On every open the home is made 0700 and postoffice.db with its -wal and
+    -shm files 0600, tightening looser modes; a failed chmod raises. The
+    database file is created 0600 before SQLite opens it.
 
     The schema is applied on every open; it is idempotent. A new store
     (user_version 0) also gets the seed boxes, in the same transaction that
     sets user_version.
     """
     home = Path(home) if home is not None else config.data_home()
-    home.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(home / "postoffice.db")
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(home, 0o700)
+    path = home / "postoffice.db"
+    with contextlib.suppress(FileExistsError):
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    os.chmod(path, 0o600)
+    _chmod_journal(path)
+    conn = sqlite3.connect(path)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
@@ -44,6 +62,7 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
             f"BEGIN IMMEDIATE;\n{schema}\n{seed}\n"
             f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
         )
+        _chmod_journal(path)
     except BaseException:
         if conn.in_transaction:
             conn.rollback()

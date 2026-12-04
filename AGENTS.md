@@ -34,6 +34,8 @@ The store lives in the data home: `$POSTOFFICE_HOME` if set, otherwise
 `~/PostOffice`. It holds `postoffice.db` (later also `blobs/`). Tests must
 always use a temporary home, never the real one: the autouse fixture in
 `tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`.
+`db.connect` makes the data home 0700 and `postoffice.db` with its `-wal` and
+`-shm` files 0600 on every open, and tightens looser modes.
 
 ## Dev server
 
