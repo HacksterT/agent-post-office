@@ -86,8 +86,8 @@ SAVE_TO_DOC = (
     "`save_to` writes the file into your current git repo at that path, relative"
     " to the repo top level, and returns `{saved_to, size_bytes}` instead of the"
     " content. The parent directory must exist, the path must stay inside the"
-    " repo and outside `.git`, and an existing file is replaced only with"
-    " `overwrite: true`. Agent and tool configuration files are refused, with"
+    " repo and outside any `.git` directory, at any depth, and an existing file"
+    " is replaced only with `overwrite: true`. Agent and tool configuration files are refused, with"
     " or without `overwrite`: `.mcp.json`, `.envrc`, `.husky/` and"
     " `.github/workflows/` at the top level, and `.claude/`, `CLAUDE.md` and"
     f" `AGENTS.md` at any depth. Without `save_to`, files over {INLINE_MAX_BYTES}"
@@ -156,17 +156,23 @@ def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
     return top, headers
 
 
+def folded_parts(path: str) -> tuple[str, ...]:
+    """Return the parts of `path`, NFD-normalized and case-folded.
+
+    This is how a case-insensitive APFS volume compares names, so `ſ` (long s)
+    or the `ﬂ` ligature can't spell a refused name past a check.
+    """
+    return tuple(
+        unicodedata.normalize("NFD", part).casefold() for part in PurePath(path).parts
+    )
+
+
 def is_protected(relative: str) -> bool:
     """Whether a repo-relative path is an agent or tool configuration file.
 
-    Parts are compared NFD-normalized and case-folded, as a case-insensitive
-    APFS volume compares names, so `ſ` (long s) or the `ﬂ` ligature can't
-    spell a protected name past the check.
+    Parts are compared as `folded_parts` returns them.
     """
-    parts = tuple(
-        unicodedata.normalize("NFD", part).casefold()
-        for part in PurePath(relative).parts
-    )
+    parts = folded_parts(relative)
     if any(parts[: len(prefix)] == prefix for prefix in PROTECTED_DIRS):
         return True
     if len(parts) == 1 and parts[0] in PROTECTED_FILES:
@@ -180,8 +186,9 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
     """Return the real path `save_to` writes to, or raise SaveError.
 
     `save_to` is relative to the repo top level `top`. Its real path, with
-    every symlink resolved, must lie inside the real top level, outside
-    `.git` and outside the protected agent and tool configuration files
+    every symlink resolved, must lie inside the real top level; neither it
+    nor `save_to` as given may have a `.git` component at any depth; it must
+    lie outside the protected agent and tool configuration files
     (`.mcp.json`, `.envrc`, `.husky/` and `.github/workflows/` at the top
     level; `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth), its parent
     directory must exist, it must not be a directory, and it must not exist
@@ -197,9 +204,10 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
     target = os.path.realpath(os.path.join(root, save_to))
     if target == root or os.path.commonpath([root, target]) != root:
         raise SaveError(f"save_to {save_to} is outside the repo")
-    if PurePath(os.path.relpath(target, root)).parts[0].lower() == ".git":
+    relative = os.path.relpath(target, root)
+    if ".git" in folded_parts(save_to) or ".git" in folded_parts(relative):
         raise SaveError(f"save_to {save_to} is inside .git")
-    if is_protected(os.path.relpath(target, root)):
+    if is_protected(relative):
         raise SaveError(
             f"save_to {save_to} is refused: agent and tool configuration files"
             f" are protected ({PROTECTED_LIST})"

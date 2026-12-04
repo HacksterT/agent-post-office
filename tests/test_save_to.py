@@ -121,6 +121,59 @@ def test_symlink_into_git_is_refused(repo):
     assert not (repo / ".git" / "hooks" / "pre-commit").exists()
 
 
+@pytest.mark.parametrize(
+    "save_to",
+    [
+        "vendor/lib/.git/hooks/post-checkout",
+        "a/.GIT/config",
+        "a/.Git/config",
+    ],
+)
+def test_nested_git_is_refused(repo, save_to):
+    (repo / save_to).parent.mkdir(parents=True)
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match=".git"):
+        save(repo, save_to, b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+
+
+def test_nested_gitfile_is_refused(repo):
+    (repo / "vendor" / "lib").mkdir(parents=True)
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match=".git"):
+        save(repo, "vendor/lib/.git", b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+    gitfile = repo / "vendor" / "lib" / ".git"
+    gitfile.write_bytes(b"gitdir: ../../.git/modules/lib\n")
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match=".git"):
+        save(repo, "vendor/lib/.git", b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+    assert gitfile.read_bytes() == b"gitdir: ../../.git/modules/lib\n"
+
+
+def test_symlink_into_nested_git_is_refused(repo):
+    hooks = repo / "vendor" / "lib" / ".git" / "hooks"
+    hooks.mkdir(parents=True)
+    (repo / "hooks2").symlink_to(hooks)
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match=".git"):
+        save(repo, "hooks2/post-checkout", b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+    assert not (hooks / "post-checkout").exists()
+
+
+def test_git_symlinked_to_another_name_is_refused(repo):
+    lib = repo / "vendor" / "lib"
+    (lib / "gitdir").mkdir(parents=True)
+    (lib / ".git").symlink_to("gitdir")
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match=".git"):
+        save(repo, "vendor/lib/.git/config", b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+    assert not (lib / "gitdir" / "config").exists()
+
+
 @pytest.mark.parametrize("save_to", PROTECTED)
 def test_protected_paths_are_refused(repo, save_to):
     before = snapshot(repo.parent)
@@ -200,6 +253,11 @@ def test_ordinary_paths_next_to_protected_ones_save(repo):
         ".github/CODEOWNERS",
         "docs/claude.md.bak",
         "docs/my-agents.md",
+        ".gitignore",
+        ".gitmodules",
+        "docs/git",
+        "docs/x.git",
+        "docs/.git.md",
     ):
         assert save(repo, save_to, b"saved").read_bytes() == b"saved"
 
