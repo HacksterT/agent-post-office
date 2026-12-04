@@ -350,6 +350,50 @@ Python with the official MCP SDK (FastMCP), matching the oig-mcp stack. Each pha
 
 Nothing is migrated from agent-comms; agents start with empty boxes.
 
+## MCP platform notes (research, Dec 4, 2026)
+
+These findings come from primary sources. They change how Phase 1 is built and what Phase 2 should do. Marked verified (read in primary docs, or tested) or inferred.
+
+**SDK pin (Phase 1, verified).** The Python `mcp` SDK is pinned to `>=1.30,<2`.
+
+- `mcp` 2.x (2.3.0 is current) implements MCP revision 2026-07-28, which is stateless. A server can't send unsolicited notifications, so nothing can carry `notifications/claude/channel`.
+- Claude Code probes stdio servers with `server/discover`. One that answers on 2026-07-28 isn't registered as a channel. `mcp` 1.30 rejects the probe and completes a classic `initialize` on 2025-11-25, which keeps channels working. That was tested locally against both versions.
+- 2.x also removes `mcp.server.fastmcp`.
+- 1.x receives security fixes only. Move to 2.x when Claude Code documents channels on 2026-07-28.
+
+([2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog), [stdio transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio), [Claude Code MCP](https://code.claude.com/docs/en/mcp), [python-sdk releases](https://github.com/modelcontextprotocol/python-sdk/releases))
+
+**Adopted in Phase 1.**
+
+- **Tool annotations** (`readOnlyHint`, `idempotentHint`). Claude Code runs read-only calls in parallel and retries idempotent ones.
+- **Typed output schemas.**
+- **Server `instructions`.** Claude Code caps them at 4,096 characters.
+- **Elicitation for a missing task repo, in the shim only.** The server returns a structured `repo_required` error, and the shim asks the human and retries. The server never elicits. Reasons:
+  - 2026-07-28 replaces server-to-client requests;
+  - claude.ai connector support for elicitation is unconfirmed;
+  - an `Elicitation` hook can answer automatically, so an answer is never proof of a human and never approves anything.
+- **A 64 KB cap on inline file content.** Claude Code caps tool results at about 25k tokens, so larger files go to disk with `save_to`.
+
+**Phase 2 notes.**
+
+1. **Static bearer header for the claude.ai connector (verified).** Custom connectors accept a fixed bearer token sent as a request header, on every plan. One connector per cloud box can carry that box's existing post office token, with no authorization server to build. ([Remote MCP connectors](https://claude.com/docs/connectors/custom/remote-mcp), [Connector authentication](https://claude.com/docs/connectors/building/authentication))
+   - Tradeoff: Anthropic holds a long-lived token. Mitigate with revocation through the admin CLI, and (inferred, untested) Cloudflare Access service-token headers as a second factor at the tunnel.
+   - Compare this with the oig-mcp pattern before choosing.
+2. **If OAuth is used, never key identity on `client_id` (verified).** Under Client ID Metadata Documents, every claude.ai connector presents Claude's one client id, and Dynamic Client Registration (now deprecated) registers again per connection. Identity has to come from the token's subject or from a per-connector credential.
+3. **Result size on claude.ai (verified).** Tool results are capped at about 150k characters. `get_file` for cloud callers needs the same inline cap and a chunked or link-based path for larger files.
+   - Claude's file-transfer extension covers directory-listed connectors only, not custom ones. ([Connector files](https://claude.com/docs/connectors/building/files))
+4. **Not supported by claude.ai (verified):** sampling, resource subscriptions. Don't design Phase 2 around them. ([Building connectors](https://claude.com/docs/connectors/building/index))
+
+**Avoid.**
+
+- **Roots** for repo resolution: deprecated in 2026-07-28.
+- **Sampling**: deprecated, and unsupported on claude.ai.
+- **MCP Apps**: an HTML surface on an injection-prone inbox.
+- **Tasks**: post office calls are fast, and the Python 2.x SDK doesn't implement them.
+- **URL-mode elicitation and `requiresUserInteraction` as an approval path for `request_access`.** Both run inside the requesting agent's client, which breaks "approval is never an MCP tool".
+
+**Watch.** The MCP Events extension (SEP-3415, Final, beta) is server-to-client event delivery, which is exactly the post office's push problem. No Claude client supports it yet. When one does, it could replace channels for Claude Code and give cloud agents push. ([Events overview](https://modelcontextprotocol.io/extensions/events/overview), [client matrix](https://modelcontextprotocol.io/extensions/client-matrix))
+
 ## Open questions
 
 - [ ] Approval tiers: confirm the allowlisted roots, the deny list, and whether Tier 2 should exist at all or SSH stays out of scope.
