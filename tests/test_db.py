@@ -120,12 +120,15 @@ def test_audit_log_is_append_only(tmp_path):
     conn.close()
 
 
-def insert_audit(conn, verb="INSERT", audit_id=None):
+def insert_audit(
+    conn: sqlite3.Connection, verb: str = "INSERT", audit_id: int | None = None
+) -> int:
     with conn:
         cursor = conn.execute(
             f"{verb} INTO audit_log (id, at, action) VALUES (?, ?, ?)",
             (audit_id, db.utc_now(), "send"),
         )
+    assert cursor.lastrowid is not None
     return cursor.lastrowid
 
 
