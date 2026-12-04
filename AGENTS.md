@@ -10,6 +10,12 @@ Agent Post Office. Its purpose, scope and architecture are defined in
 `.claude/`. The repository is public: never commit secrets, personal data,
 private hostnames or internal URLs.
 
+`.env` at the repository root holds the owner's real post office tokens
+(gitignored, mode 600; `.env.example` lists the keys). Agents never read,
+print, copy or edit it, and `.claude/settings.json` denies file access to it.
+Code and tests never load it: tests use temporary data homes and made-up
+tokens.
+
 ## Setup
 
 A fresh checkout needs no setup yet: there is no application code and no
