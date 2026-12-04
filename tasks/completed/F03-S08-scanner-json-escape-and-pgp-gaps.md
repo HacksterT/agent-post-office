@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,15 +18,15 @@ priority: should-have
 
 ## Acceptance Criteria
 
-- [ ] A known-shape token placed right after `\b`, `\f` and `\u0000` inside a text part is rejected with its pattern name.
-- [ ] A PGP private key block header is rejected as `private_key`.
-- [ ] Existing no-false-positive cases (git SHAs, sha256 hex, ULIDs, prose) still pass.
+- [x] A known-shape token placed right after `\b`, `\f` and `\u0000` inside a text part is rejected with its pattern name.
+- [x] A PGP private key block header is rejected as `private_key`.
+- [x] Existing no-false-positive cases (git SHAs, sha256 hex, ULIDs, prose) still pass.
 
 ## Tasks
 
-- [ ] Scan each string leaf of `parts` as well, or widen the lookbehind to `\\(?:[bfnrt]|u[0-9a-fA-F]{4})`.
-- [ ] Allow an optional ` BLOCK` in the `private_key` pattern.
-- [ ] Add tests in `tests/test_scan.py` and `tests/test_mail_send.py`.
+- [x] Scan each string leaf of `parts` as well, or widen the lookbehind to `\\(?:[bfnrt]|u[0-9a-fA-F]{4})`.
+- [x] Allow an optional ` BLOCK` in the `private_key` pattern.
+- [x] Add tests in `tests/test_scan.py` and `tests/test_mail_send.py`.
 
 ## Technical Notes
 
