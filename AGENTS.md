@@ -97,6 +97,24 @@ returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 Factory agents run it on the port they are assigned and stop only the process
 listening on that port.
 
+## Shim
+
+`postoffice shim [--server URL]` is the stdio MCP server a local agent
+launches. It forwards every tool call to the post office over Streamable HTTP
+with the box token and returns the server's result unchanged. The URL is
+`--server`, else `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`. The
+token is `$POSTOFFICE_TOKEN`, else the Keychain item (service `postoffice`,
+account `$POSTOFFICE_BOX`, default `claude_code`); the shim never reads `.env`
+or the data home. The repo comes from the working directory: at start-up the
+shim sends its `git rev-parse --show-toplevel` and `origin` URL as repo
+headers, and none outside a git repo. With no token or the server down it
+keeps running and each tool returns an error; the next call reconnects.
+`get_file` gains `save_to` (a path relative to the repo top level, confined to
+the repo and outside `.git`) and `overwrite` (default false); without
+`save_to`, files over 64 KB (65536 bytes) are refused inline. A task `send`
+the server answers with `repo_required` asks the human for the repo by
+elicitation when the client supports it, then retries once.
+
 ## Validation
 
 ```bash

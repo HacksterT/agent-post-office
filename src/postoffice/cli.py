@@ -1,4 +1,4 @@
-"""The postoffice command line: `postoffice admin ...` and `postoffice serve`.
+"""The postoffice command line: `postoffice admin ...`, `serve` and `shim`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import uvicorn
 
-from postoffice import audit, auth, config, db, ids, server
+from postoffice import audit, auth, config, db, ids, server, shim
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
@@ -246,11 +246,17 @@ def serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_shim(args: argparse.Namespace) -> int:
+    """Run the stdio shim against `--server`, `$POSTOFFICE_URL` or the default."""
+    url: str = args.server or os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
+    return shim.run(url)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="postoffice", description="Agent Post Office."
     )
-    groups = parser.add_subparsers(dest="group", metavar="{admin,serve}")
+    groups = parser.add_subparsers(dest="group", metavar="{admin,serve,shim}")
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes and repos"
     )
@@ -300,6 +306,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="loopback address to bind: 127.0.0.1, ::1 or localhost",
     )
     cmd.add_argument("--port", type=int, default=7311, help="port to bind")
+
+    cmd = groups.add_parser("shim", help="run the stdio MCP shim for a local agent")
+    cmd.add_argument(
+        "--server",
+        metavar="URL",
+        help=f"MCP endpoint of the post office (default $POSTOFFICE_URL"
+        f" or {shim.DEFAULT_URL})",
+    )
     return parser
 
 
@@ -311,6 +325,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.group == "serve":
         return serve(args)
+    if args.group == "shim":
+        return run_shim(args)
     conn = db.connect()
     try:
         with conn:
