@@ -1,5 +1,8 @@
+import os
 import re
 import sqlite3
+import stat
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -169,6 +172,117 @@ def test_connect_restores_positive_id_trigger(tmp_path):
         insert_audit(conn, audit_id=-1)
     assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
     conn.close()
+
+
+@pytest.fixture
+def umask() -> Iterator[None]:
+    """Restore the process umask after a test changes it."""
+    old = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(old)
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def journal(home: Path) -> list[Path]:
+    return [home / "postoffice.db-wal", home / "postoffice.db-shm"]
+
+
+def test_new_store_is_owner_only_with_loose_umask(tmp_path, umask):
+    os.umask(0o000)
+    home = tmp_path / "a" / "store"
+    db.connect(home).close()
+    assert mode(home) == 0o700
+    assert mode(home / "postoffice.db") == 0o600
+    assert mode(tmp_path / "a") == 0o777
+
+
+def test_new_store_is_owner_only_with_strict_umask(tmp_path, umask):
+    os.umask(0o277)
+    home = tmp_path / "store"
+    conn = db.connect(home)
+    assert mode(home) == 0o700
+    assert mode(home / "postoffice.db") == 0o600
+    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 3
+    conn.close()
+
+
+def test_wal_and_shm_are_owner_only_after_write(tmp_path, umask):
+    os.umask(0o000)
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("INSERT INTO repos (repo_id, path) VALUES ('demo', '/srv/demo')")
+    for path in journal(tmp_path):
+        assert path.is_file()
+        assert mode(path) == 0o600
+    conn.close()
+
+
+def test_connect_tightens_existing_loose_store(tmp_path):
+    first = db.connect(tmp_path)
+    files = [tmp_path / "postoffice.db", *journal(tmp_path)]
+    tmp_path.chmod(0o755)
+    for path in files:
+        path.chmod(0o644)
+    conn = db.connect(tmp_path)
+    assert mode(tmp_path) == 0o700
+    for path in files:
+        assert mode(path) == 0o600
+    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 3
+    conn.close()
+    first.close()
+
+
+def test_database_is_owner_only_before_sqlite_opens_it(tmp_path, monkeypatch, umask):
+    os.umask(0o000)
+    real_connect = sqlite3.connect
+    seen: list[int] = []
+
+    def recording_connect(database: Path) -> sqlite3.Connection:
+        assert database.is_file()
+        seen.append(mode(database))
+        return real_connect(database)
+
+    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+    db.connect(tmp_path / "store").close()
+    assert seen == [0o600]
+
+
+def test_failed_home_chmod_raises(tmp_path, monkeypatch):
+    def deny(path: str | os.PathLike[str], mode: int) -> None:
+        raise PermissionError(f"chmod {path}")
+
+    monkeypatch.setattr(os, "chmod", deny)
+    with pytest.raises(PermissionError):
+        db.connect(tmp_path / "store")
+    assert not (tmp_path / "store" / "postoffice.db").exists()
+
+
+def test_failed_journal_chmod_raises_and_closes(tmp_path, monkeypatch):
+    real_chmod = os.chmod
+    real_connect = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def deny_wal(path: str | os.PathLike[str], mode: int) -> None:
+        if str(path).endswith("-wal") and os.path.exists(path):
+            raise PermissionError(f"chmod {path}")
+        real_chmod(path, mode)
+
+    def recording_connect(database: Path) -> sqlite3.Connection:
+        opened.append(real_connect(database))
+        return opened[-1]
+
+    monkeypatch.setattr(os, "chmod", deny_wal)
+    monkeypatch.setattr(sqlite3, "connect", recording_connect)
+    with pytest.raises(PermissionError):
+        db.connect(tmp_path)
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[0].execute("SELECT 1")
 
 
 def test_connect_without_argument_uses_postoffice_home(tmp_path):
