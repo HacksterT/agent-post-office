@@ -1,8 +1,9 @@
 """The MCP server: Streamable HTTP at /mcp, a health check, and the tools.
 
 Every request except GET /healthz passes the bearer-token check in
-AuthMiddleware before the MCP layer sees it. Tools are thin: they read the
-caller from `context`, call `mail`, write one audit row and commit.
+AuthMiddleware before the MCP layer sees it, and a request on an MCP session
+another box opened is refused there too. Tools are thin: they read the caller
+from `context`, call `mail`, write one audit row and commit.
 """
 
 import sqlite3
@@ -14,11 +15,13 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from postoffice import audit, auth, context, db, mail
 
 HEALTH_PATH = "/healthz"
+MCP_PATH = "/mcp"
+SESSION_ID_HEADER = b"mcp-session-id"
 REPO_PATH_HEADER = b"x-postoffice-repo-path"
 REPO_REMOTE_HEADER = b"x-postoffice-repo-remote"
 
@@ -138,11 +141,18 @@ class AuthMiddleware:
     A missing or malformed token gets 401. An unknown or revoked token, or one
     whose box is inactive, gets 401 and one `auth_fail` audit row. A valid
     token binds the caller and current repo to the request's scope.
+
+    Each MCP session is bound, in memory, to the box whose request opened it.
+    An authenticated request carrying the `mcp-session-id` of a session bound
+    to another box gets 403 and never reaches the SDK; any valid token of the
+    owning box is served. The binding is dropped when the owner's DELETE on
+    /mcp succeeds or the SDK answers a request on the session with 404.
     """
 
     def __init__(self, app: ASGIApp, home: Path) -> None:
         self.app = app
         self.home = home
+        self.session_owners: dict[bytes, str] = {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -160,7 +170,40 @@ class AuthMiddleware:
             response = JSONResponse({"error": "unauthorized"}, status_code=401)
             await response(scope, receive, send)
             return
-        await self.app(context.bind(scope, identity), receive, send)
+        session_ids = header_values(scope, SESSION_ID_HEADER)
+        if any(
+            self.session_owners.get(session_id, identity.box_id) != identity.box_id
+            for session_id in session_ids
+        ):
+            response = JSONResponse({"error": "forbidden"}, status_code=403)
+            await response(scope, receive, send)
+            return
+        tracked = self.track_sessions(scope, session_ids, identity.box_id, send)
+        await self.app(context.bind(scope, identity), receive, tracked)
+
+    def track_sessions(
+        self, scope: Scope, session_ids: list[bytes], box_id: str, send: Send
+    ) -> Send:
+        """Wrap `send` to bind a session this request opens and drop one it ends.
+
+        The new session is bound before its id is sent to the client. The SDK
+        routes on the first `mcp-session-id` value, so that is the one dropped.
+        """
+
+        async def tracked(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                status: int = message["status"]
+                if not session_ids and status < 400:
+                    for key, value in message.get("headers", []):
+                        if key == SESSION_ID_HEADER:
+                            self.session_owners[value] = box_id
+                elif session_ids and scope["path"] == MCP_PATH:
+                    ended = scope["method"] == "DELETE" and 200 <= status < 300
+                    if ended or status == 404:
+                        self.session_owners.pop(session_ids[0], None)
+            await send(message)
+
+        return tracked
 
     def authenticate(self, scope: Scope, token: str) -> context.Identity | None:
         conn = db.connect(self.home)
@@ -183,7 +226,9 @@ class AuthMiddleware:
 
 def create_app(home: Path) -> ASGIApp:
     """Return the post office ASGI app, backed by the store in `home`."""
-    server = PostOfficeMCP("postoffice", instructions=INSTRUCTIONS)
+    server = PostOfficeMCP(
+        "postoffice", instructions=INSTRUCTIONS, streamable_http_path=MCP_PATH
+    )
 
     def call(
         action: str,

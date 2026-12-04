@@ -81,7 +81,8 @@ curl -s http://127.0.0.1:<port>/mcp -H "Authorization: Bearer <token>" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
 ```
 
-A request without a valid token gets 401. `GET /healthz` needs no token and
+A request without a valid token gets 401. A request carrying an
+`mcp-session-id` opened by another box gets 403. `GET /healthz` needs no token and
 returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 `127.0.0.1` (the default), `::1` or `localhost`, and the default port is 7311.
 Factory agents run it on the port they are assigned and stop only the process
