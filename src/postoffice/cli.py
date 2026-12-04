@@ -1,12 +1,281 @@
-"""The postoffice command line. Subcommands arrive with the admin CLI (F01-S02)."""
+"""The postoffice command line: the local admin CLI, `postoffice admin ...`.
 
-USAGE = """\
-usage: postoffice
-
-Agent Post Office. No commands yet.
+Admin commands exist only here, never as MCP tools. Each successful command
+writes one audit row in the same transaction as its change; a refused command
+changes nothing and writes no row.
 """
 
+import argparse
+import os
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Sequence
+from pathlib import Path
 
-def main() -> int:
-    print(USAGE, end="")
+from postoffice import audit, auth, db, ids
+
+PREFIX_LEN = auth.MIN_PREFIX_LEN
+
+
+class Refused(Exception):
+    """A refused command. The message is printed as `postoffice: <message>`."""
+
+
+def env_key(box_id: str) -> str:
+    """Return the env file key for a box: POSTOFFICE_TOKEN_<BOX>."""
+    return "POSTOFFICE_TOKEN_" + box_id.upper().replace("-", "_")
+
+
+def check_env_file(path: Path) -> None:
+    """Refuse an env file inside a git work tree that git doesn't ignore.
+
+    A tracked file is never ignored, so a token can't land in one.
+    """
+    parent = path.parent
+    if not parent.is_dir():
+        raise Refused(f"no such directory: {parent}")
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(parent), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return
+        ignored = subprocess.run(
+            ["git", "-C", str(parent), "check-ignore", "-q", str(path)],
+            capture_output=True,
+            check=False,
+        )
+    except OSError as exc:
+        raise Refused(f"cannot run git to check {path}: {exc.strerror}") from exc
+    if ignored.returncode != 0:
+        raise Refused(f"{path} is in a git work tree and not ignored by git")
+
+
+def write_keychain(box_id: str, token: str) -> bool:
+    """Store the token as the Keychain item (service postoffice, account box).
+
+    The command goes to `security -i` on stdin, so the token never appears in
+    an argument list. Its output is captured and never echoed.
+    """
+    command = f"add-generic-password -U -s postoffice -a {box_id} -w {token}\n"
+    try:
+        result = subprocess.run(
+            ["security", "-i"],
+            input=command,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def write_env_file(path: Path, key: str, token: str) -> None:
+    """Set `key=token` in the env file, keeping every other line in order.
+
+    The file is created at mode 0600, or tightened to 0600 before the token
+    is written to it.
+    """
+    entry = f"{key}={token}\n"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8", newline="") as file:
+        os.fchmod(fd, 0o600)
+        lines = file.read().splitlines(keepends=True)
+        out: list[str] = []
+        replaced = False
+        for line in lines:
+            if not line.startswith(f"{key}="):
+                out.append(line)
+            elif not replaced:
+                # Later lines for the same key are dropped, not duplicated.
+                out.append(entry)
+                replaced = True
+        if not replaced:
+            if out and not out[-1].endswith("\n"):
+                out[-1] += "\n"
+            out.append(entry)
+        file.seek(0)
+        file.write("".join(out))
+        file.truncate()
+
+
+def issue_token(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id: str = args.box
+    auth.check_box(conn, box_id)
+    env_path = Path(args.env_file).resolve() if args.env_file else None
+    if env_path is not None:
+        check_env_file(env_path)
+
+    token = auth.issue_token(conn, box_id, args.label)
+    token_hash = auth.hash_token(token)
+    prefix = token_hash[:PREFIX_LEN]
+    detail = f"box={box_id} label={args.label or ''} hash={prefix}"
+
+    failure = None
+    if args.keychain and not write_keychain(box_id, token):
+        failure = "Keychain write failed"
+    if failure is None and env_path is not None:
+        try:
+            write_env_file(env_path, env_key(box_id), token)
+        except OSError as exc:
+            failure = f"cannot write {env_path}: {exc.strerror}"
+        except UnicodeDecodeError:
+            failure = f"cannot write {env_path}: not UTF-8 text"
+    if failure is not None:
+        auth.revoke(conn, token_hash)
+        audit.record(
+            conn, None, "admin_issue_token", detail=f"{detail} failed; revoked"
+        )
+        print(f"postoffice: {failure}; credential {prefix} revoked", file=sys.stderr)
+        return 1
+
+    audit.record(conn, None, "admin_issue_token", detail=detail)
+    if args.keychain:
+        print(f"token for {box_id} stored in the Keychain (service postoffice)")
+    if env_path is not None:
+        print(f"token for {box_id} written to {env_path}")
+    if not args.keychain and env_path is None:
+        print(token)
+        print(
+            "postoffice: this token is not shown again; store it now", file=sys.stderr
+        )
     return 0
+
+
+def revoke(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id, prefix = auth.revoke(conn, args.hash_prefix)
+    audit.record(conn, None, "admin_revoke", detail=f"box={box_id} hash={prefix}")
+    print(f"revoked credential {prefix} of box {box_id}")
+    return 0
+
+
+def tokens(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    rows = conn.execute(
+        "SELECT box_id, label, substr(token_hash, 1, ?), created_at, revoked_at"
+        " FROM credentials ORDER BY created_at, box_id",
+        (PREFIX_LEN,),
+    ).fetchall()
+    audit.record(conn, None, "admin_tokens", detail=f"count={len(rows)}")
+    for box_id, label, prefix, created_at, revoked_at in rows:
+        status = f"revoked {revoked_at}" if revoked_at else "live"
+        print(f"{box_id}\t{label or ''}\t{prefix}\t{created_at}\t{status}")
+    return 0
+
+
+def add_box(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id: str = args.box_id
+    if not ids.valid_name(box_id):
+        raise Refused(f"invalid box id: {box_id}")
+    if conn.execute("SELECT 1 FROM boxes WHERE box_id = ?", (box_id,)).fetchone():
+        raise Refused(f"box already exists: {box_id}")
+    conn.execute(
+        "INSERT INTO boxes (box_id, display_name, notify_kind, active)"
+        " VALUES (?, ?, 'none', 1)",
+        (box_id, args.name),
+    )
+    audit.record(conn, None, "admin_add_box", detail=f"box={box_id}")
+    print(f"added box {box_id}")
+    return 0
+
+
+def add_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    repo_id: str = args.repo_id
+    if not ids.valid_name(repo_id):
+        raise Refused(f"invalid repo id: {repo_id}")
+    if not os.path.isabs(args.path):
+        raise Refused(f"repo path must be absolute: {args.path}")
+    path = os.path.normpath(args.path)
+    if conn.execute("SELECT 1 FROM repos WHERE repo_id = ?", (repo_id,)).fetchone():
+        raise Refused(f"repo already exists: {repo_id}")
+    row = conn.execute("SELECT repo_id FROM repos WHERE path = ?", (path,)).fetchone()
+    if row is not None:
+        raise Refused(f"path {path} is already registered as {row[0]}")
+    conn.execute(
+        "INSERT INTO repos (repo_id, path, remote, description) VALUES (?, ?, ?, ?)",
+        (repo_id, path, args.remote, args.description),
+    )
+    audit.record(conn, None, "admin_add_repo", detail=f"repo={repo_id}")
+    print(f"added repo {repo_id} at {path}")
+    return 0
+
+
+def repos(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    rows = conn.execute(
+        "SELECT repo_id, path, remote, description FROM repos ORDER BY repo_id"
+    ).fetchall()
+    audit.record(conn, None, "admin_repos", detail=f"count={len(rows)}")
+    for repo_id, path, remote, description in rows:
+        print(f"{repo_id}\t{path}\t{remote or ''}\t{description or ''}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="postoffice", description="Agent Post Office."
+    )
+    groups = parser.add_subparsers(dest="group", metavar="{admin}")
+    admin = groups.add_parser(
+        "admin", help="local administration: tokens, boxes and repos"
+    )
+    commands = admin.add_subparsers(dest="command", required=True)
+
+    cmd = commands.add_parser("issue-token", help="issue a new token for a box")
+    cmd.add_argument("box")
+    cmd.add_argument("--label", help="what the token is for")
+    cmd.add_argument(
+        "--keychain",
+        action="store_true",
+        help="store the token in the macOS Keychain (service postoffice)",
+    )
+    cmd.add_argument(
+        "--env-file",
+        metavar="PATH",
+        help="write POSTOFFICE_TOKEN_<BOX>=<token> to this git-ignored file",
+    )
+    cmd.set_defaults(handler=issue_token)
+
+    cmd = commands.add_parser("revoke", help="revoke a token by its hash prefix")
+    cmd.add_argument("hash_prefix", metavar="hash-prefix")
+    cmd.set_defaults(handler=revoke)
+
+    cmd = commands.add_parser("tokens", help="list credentials, never tokens")
+    cmd.set_defaults(handler=tokens)
+
+    cmd = commands.add_parser("add-box", help="add an active box")
+    cmd.add_argument("box_id")
+    cmd.add_argument("--name", required=True, help="display name")
+    cmd.set_defaults(handler=add_box)
+
+    cmd = commands.add_parser("add-repo", help="register a repo")
+    cmd.add_argument("repo_id")
+    cmd.add_argument("--path", required=True, help="absolute path")
+    cmd.add_argument("--remote", help="git remote URL")
+    cmd.add_argument("--description", help="short description")
+    cmd.set_defaults(handler=add_repo)
+
+    cmd = commands.add_parser("repos", help="list registered repos")
+    cmd.set_defaults(handler=repos)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.group is None:
+        parser.print_help()
+        return 0
+    conn = db.connect()
+    try:
+        with conn:
+            code: int = args.handler(conn, args)
+        return code
+    except (Refused, auth.AuthError) as exc:
+        print(f"postoffice: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
