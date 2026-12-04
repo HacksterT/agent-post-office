@@ -53,7 +53,10 @@ A token is shown once on stdout, or, with `--keychain` and/or `--env-file`,
 goes only to the Keychain (service `postoffice`, account `<box>`) and/or the
 env file (which must be git-ignored; it ends at mode 0600). The env-file
 write is refused when git cannot tell whether the file is ignored, that is
-when `git rev-parse` fails for a reason other than "not a git repository".
+when `git rev-parse` fails for any reason other than "not a git repository
+(or any of the parent directories)", including when git stops at a
+filesystem boundary. An owner who keeps the env file on a separate volume
+can set `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` so git checks across it.
 If a destination fails, the new credential is revoked. Only sha256 hashes of tokens are
 stored. Every successful admin command writes one audit row. Admin commands
 are never exposed over MCP.

@@ -33,11 +33,13 @@ def env_key(box_id: str) -> str:
 def check_env_file(path: Path) -> None:
     """Refuse an env file inside a git work tree that git doesn't ignore.
 
-    A tracked file is never ignored, so a token can't land in one. A
-    `git rev-parse` failure other than "not a git repository" (for example a
-    `safe.directory` ownership refusal) is refused too, since git can't then
-    say whether the file is ignored. Git runs with `LC_ALL=C` so its message
-    is untranslated.
+    A tracked file is never ignored, so a token can't land in one. Only the
+    plain "not a git repository (or any of the parent directories)" rev-parse
+    failure is allowed. Any other failure is refused, since git can't then say
+    whether the file is ignored: for example a `safe.directory` ownership
+    refusal, or the "(or any parent up to mount point ...)" form, where git
+    stopped at a filesystem boundary and a repository may exist above it. Git
+    runs with `LC_ALL=C` so its message is untranslated.
     """
     parent = path.parent
     if not parent.is_dir():
@@ -51,7 +53,9 @@ def check_env_file(path: Path) -> None:
             env={**os.environ, "LC_ALL": "C"},
         )
         if inside.returncode != 0:
-            if inside.stderr.startswith("fatal: not a git repository"):
+            if inside.stderr.startswith(
+                "fatal: not a git repository (or any of the parent directories)"
+            ):
                 return
             raise Refused(
                 f"cannot tell whether git ignores {path}: git rev-parse failed"
