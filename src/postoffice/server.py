@@ -197,8 +197,9 @@ class AuthMiddleware:
     is reached writes nothing, leaves the prefix untracked or as it was, and is
     counted; the first failure after the window appends one
     `cap=<AUTH_FAIL_MAX_ROWS> suppressed=<n>` row, which counts toward the new
-    window. A restart drops any pending count. A valid token binds the caller
-    and current repo to the request's scope.
+    window. A failed audit write or commit leaves all auth_fail counts as they
+    were before that request. A restart drops any pending count. A valid token
+    binds the caller and current repo to the request's scope.
 
     Each MCP session is bound, in memory, to the box whose request opened it.
     An authenticated request carrying the `mcp-session-id` of a session bound
@@ -277,6 +278,12 @@ class AuthMiddleware:
 
     def authenticate(self, scope: Scope, token: str) -> context.Identity | None:
         conn = db.connect(self.home)
+        saved = (
+            dict(self.auth_fails),
+            self.auth_fail_window,
+            self.auth_fail_rows,
+            self.auth_fail_over_cap,
+        )
         try:
             with conn:
                 box_id = auth.resolve_caller(conn, token)
@@ -290,6 +297,15 @@ class AuthMiddleware:
                     header_text(scope, REPO_REMOTE_HEADER),
                 )
             return context.Identity(box_id, repo_id, auth.hash_token(token))
+        except BaseException:
+            # The transaction rolled back, so drop what record_auth_fail counted.
+            (
+                self.auth_fails,
+                self.auth_fail_window,
+                self.auth_fail_rows,
+                self.auth_fail_over_cap,
+            ) = saved
+            raise
         finally:
             conn.close()
 
@@ -300,7 +316,9 @@ class AuthMiddleware:
         written in the current global window is counted instead. The first
         failure after that window appends a `cap=<AUTH_FAIL_MAX_ROWS>
         suppressed=<n>` row, the new window's first row. The count lives in
-        memory, so a restart drops it.
+        memory, so a restart drops it. It changes the counts before the
+        transaction commits; `authenticate` restores them if the write or the
+        commit fails.
         """
         now = self.clock()
         start = self.auth_fail_window

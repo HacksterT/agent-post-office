@@ -8,7 +8,7 @@ import pytest
 import uvicorn
 from mcp.types import LATEST_PROTOCOL_VERSION
 
-from postoffice import auth, cli, db, server
+from postoffice import audit, auth, cli, db, server
 from tests.helpers import (
     FakeClock,
     add_repo,
@@ -341,6 +341,93 @@ async def test_prefix_blocked_by_the_cap_is_written_in_a_new_window(throttled):
         f"cap={cap} suppressed={FLOOD - cap + 1}",
         f"hash={prefix(BAD_A)}",
     ]
+
+
+def auth_fail_state(app: server.AuthMiddleware) -> tuple[Any, ...]:
+    """Return the four pieces of auth_fail state, `auth_fails` in order."""
+    return (
+        list(app.auth_fails.items()),
+        app.auth_fail_window,
+        app.auth_fail_rows,
+        app.auth_fail_over_cap,
+    )
+
+
+def fail_audit_once(monkeypatch: pytest.MonkeyPatch, after_insert: bool) -> None:
+    """Make the next `audit.record` raise, after inserting its row if asked."""
+    record = audit.record
+    calls = 0
+
+    def fail_once(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1 and not after_insert:
+            raise RuntimeError("disk full")
+        record(*args, **kwargs)
+        if calls == 1:
+            raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(audit, "record", fail_once)
+
+
+async def fail_with_audit_error(
+    throttled: Throttled,
+    monkeypatch: pytest.MonkeyPatch,
+    token: str,
+    after_insert: bool = False,
+) -> None:
+    """Send `token` with its audit write failing; check nothing changed."""
+    state = auth_fail_state(throttled.app)
+    fail_audit_once(monkeypatch, after_insert)
+    with pytest.raises(RuntimeError):
+        await throttled.status(token)
+    assert auth_fail_state(throttled.app) == state
+
+
+@pytest.mark.anyio
+async def test_failed_auth_fail_row_is_written_by_the_next_failure(
+    throttled, monkeypatch
+):
+    await fail_with_audit_error(throttled, monkeypatch, BAD_A)
+    assert audit_rows() == []
+    await throttled.fail(BAD_A)
+    assert throttled.details() == [f"hash={prefix(BAD_A)}"]
+
+
+@pytest.mark.anyio
+async def test_failed_auth_fail_row_keeps_its_suppressed_count(throttled, monkeypatch):
+    await throttled.fail(BAD_A, times=8)
+    throttled.clock.now += server.AUTH_FAIL_WINDOW_SECONDS
+    await fail_with_audit_error(throttled, monkeypatch, BAD_A)
+    await throttled.fail(BAD_A)
+    p = prefix(BAD_A)
+    assert throttled.details() == [f"hash={p}", f"hash={p} suppressed=7"]
+
+
+@pytest.mark.anyio
+async def test_failed_cap_row_keeps_its_count(throttled, monkeypatch):
+    await flood(throttled)
+    throttled.clock.now += server.AUTH_FAIL_WINDOW_SECONDS
+    await fail_with_audit_error(throttled, monkeypatch, BAD_A)
+    cap = server.AUTH_FAIL_MAX_ROWS
+    assert len(throttled.details()) == cap
+    await throttled.fail(BAD_A)
+    details = throttled.details()
+    assert len(details) == cap + 2
+    assert details[-2:] == [
+        f"cap={cap} suppressed={FLOOD - cap}",
+        f"hash={prefix(BAD_A)}",
+    ]
+
+
+@pytest.mark.anyio
+async def test_auth_fail_row_rolled_back_before_commit_changes_nothing(
+    throttled, monkeypatch
+):
+    await fail_with_audit_error(throttled, monkeypatch, BAD_A, after_insert=True)
+    assert audit_rows() == []
+    await throttled.fail(BAD_A)
+    assert throttled.details() == [f"hash={prefix(BAD_A)}"]
 
 
 @pytest.mark.anyio
