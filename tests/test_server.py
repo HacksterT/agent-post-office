@@ -17,6 +17,7 @@ from tests.helpers import (
     execute,
     issue,
     mcp_session,
+    text_of,
 )
 
 INPUT_FREE_TOOLS = {"whoami", "list_boxes", "list_repos"}
@@ -747,6 +748,24 @@ async def test_send_adds_one_audit_row_with_its_message_id(url):
     finally:
         conn.close()
     assert row == ("troy", "send", sent["message_id"])
+
+
+@pytest.mark.anyio
+async def test_send_at_the_message_cap_is_accepted_and_one_byte_over_refused(url):
+    def sized(total: int) -> dict[str, Any]:
+        summary = "size"
+        overhead = len('[{"text":""}]') + len(summary)
+        return {
+            "to": "claude_desktop",
+            "summary": summary,
+            "parts": [{"text": "a" * (total - overhead)}],
+        }
+
+    async with mcp_session(url, issue("troy")) as (session, _):
+        await call(session, "send", sized(65536))
+        result = await session.call_tool("send", sized(65537))
+    assert result.isError
+    assert "too large" in text_of(result)
 
 
 class UvicornStub:

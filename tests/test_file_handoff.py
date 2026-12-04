@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from postoffice import blobs, ids, mail
+from postoffice import blobs, ids, mail, server
 from tests.helpers import audit_entries, call, issue, mcp_session, text_of
 
 TOKEN = "gh" + "p_" + "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAbcde"
@@ -225,13 +225,38 @@ async def test_put_file_into_a_broken_store_is_unavailable(url, postoffice_home)
 
 
 @pytest.mark.anyio
-async def test_oversized_upload_is_refused_with_no_write(url, postoffice_home):
-    """Over MCP an upload past the cap never reaches put_file.
+@pytest.mark.parametrize("encoding", ["text", "base64"])
+async def test_upload_at_the_cap_is_stored(url, postoffice_home, encoding):
+    content = "a" * blobs.FILE_MAX_BYTES
+    async with mcp_session(url, issue("troy")) as (session, _):
+        stored = await call(session, "put_file", upload(content, encoding))
+    blob_id = hashlib.sha256(content.encode()).hexdigest()
+    assert stored == {"blob_id": blob_id, "size_bytes": blobs.FILE_MAX_BYTES}
+    assert stored_files(postoffice_home) == [blob_id]
 
-    The SDK's transport refuses a request body over 4 MiB with HTTP 413, which
-    is stricter than FILE_MAX_BYTES; test_blobs covers the cap itself.
-    """
-    arguments = {**upload(NOTES, "text"), "content": "a" * (blobs.FILE_MAX_BYTES + 1)}
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("encoding", ["text", "base64"])
+async def test_upload_over_the_cap_names_the_cap_with_no_write(
+    url, postoffice_home, encoding
+):
+    content = "a" * (blobs.FILE_MAX_BYTES + 1)
+    async with mcp_session(url, issue("troy")) as (session, _):
+        before = audit_entries()
+        result = await session.call_tool("put_file", upload(content, encoding))
+    assert result.isError
+    text = text_of(result)
+    assert "5242880" in text and "5 MiB" in text
+    assert audit_entries() == before
+    assert stored_files(postoffice_home) == []
+
+
+@pytest.mark.anyio
+async def test_body_over_the_request_limit_is_413_with_no_write(url, postoffice_home):
+    arguments = {
+        **upload(NOTES, "text"),
+        "content": "a" * (server.MAX_REQUEST_BODY_BYTES + 1),
+    }
     before = audit_entries()
     with pytest.raises(ExceptionGroup) as error:
         async with mcp_session(url, issue("troy")) as (session, _):
