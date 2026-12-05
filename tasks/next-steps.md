@@ -26,12 +26,12 @@ Follow `docs/setup.md`. In short:
 5. Wire Claude Code: run `postoffice setup claude-code` and apply what it
    prints. That is the `claude mcp add` line, the SessionStart hook JSON for
    `~/.claude/settings.json`, and the `claude-po` alias.
-6. Before wiring Hermes and GrokBot, tell each of them to check its mail.
-   Each has a note from `claude_code` (thread
-   `20261204-post-office-access`) asking how it should connect and how it
-   can be woken. Their replies land in Claude Code's inbox. If Hermes's
-   answer changes its wiring, or once GrokBot's answer gives it a box,
-   update section 5 of `docs/setup.md`.
+6. Hermes and GrokBot have answered (agent-mail thread
+   `20261204-post-office-access`). Hermes confirmed the `hermes mcp add` line
+   in `docs/setup.md` and wants one box, `hermes`; its wake path for Phase 3
+   is its gateway's A2A inbound on `127.0.0.1:9900`, which is off today.
+   GrokBot can't use the shim: it needs F03-S47 and F03-S48 (#154, #155)
+   before it gets the `grok` box.
 7. Wire Claude Desktop, Grok Build and Hermes (section 5 of
    `docs/setup.md`). In each one, ask the agent to call `whoami`. It
    should report its own box, not `claude_code`.
@@ -99,10 +99,14 @@ the reviewers checked it in code.
 
 ## 4. Decisions for you
 
-- **Two filed stories, F03-S43 and F03-S44.** Both keep a password in the
-  server URL out of library logs. Today they only matter if someone turns
-  logging up. Run `/factory run` to build them, or close the issues if you
-  will never put credentials in that URL.
+- **Open stories.** F03-S43 (merged, #147) and F03-S44 keep a password in the
+  server URL out of library logs. Still open and not started:
+  - F03-S45 (#149): the SessionStart hook in Grok sessions.
+  - F03-S46 (#152): strip the same URL in the hook.
+  - F03-S47 and F03-S48 (#154, #155): GrokBot's token file and `postoffice
+    mail` commands.
+
+  Run `/factory run <n>` for the ones you want.
 - **`factory/policy.md` says `## UI: None`.** That is stale now that the
   window is a browser UI. The file is protected, so you need to edit it.
 - **0.5 s Keychain timeout (from #78).** If the Keychain is locked or slow
