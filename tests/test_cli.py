@@ -125,3 +125,45 @@ def test_window_brackets_an_ipv6_host(capsys, monkeypatch):
         r"Post office window: http://\[::1\]:7312/\?key=[A-Za-z0-9_-]{43}\n",
         captured.out,
     )
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "expected"),
+    [
+        (
+            ["--server", "http://127.0.0.1:9001/mcp"],
+            "http://127.0.0.1:9002/mcp",
+            "http://127.0.0.1:9001/mcp",
+        ),
+        ([], "http://127.0.0.1:9002/mcp", "http://127.0.0.1:9002/mcp"),
+        ([], None, "http://127.0.0.1:7311/mcp"),
+    ],
+    ids=["flag", "env", "default"],
+)
+def test_window_server_url(capsys, monkeypatch, argv, env, expected):
+    db.connect().close()
+    if env is None:
+        monkeypatch.delenv("POSTOFFICE_URL", raising=False)
+    else:
+        monkeypatch.setenv("POSTOFFICE_URL", env)
+    built = []
+
+    def fake_build(*args, **kwargs):
+        built.append((args, kwargs))
+        return "app"
+
+    monkeypatch.setattr("postoffice.cli.window.build_window_app", fake_build)
+    monkeypatch.setattr("postoffice.cli.uvicorn.run", lambda *args, **kwargs: None)
+    assert cli.main(["window", *argv]) == 0
+    capsys.readouterr()
+    [(args, kwargs)] = built
+    assert len(args) == 3
+    assert kwargs == {"server_url": expected}
+
+
+def test_window_help_names_the_server(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["window", "--help"])
+    out = capsys.readouterr().out
+    assert "--server URL" in out
+    assert "$POSTOFFICE_URL" in out
