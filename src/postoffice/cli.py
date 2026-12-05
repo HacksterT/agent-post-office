@@ -328,7 +328,7 @@ def run_window(args: argparse.Namespace) -> int:
     link_host = f"[{host}]" if ":" in host else host
     print(f"Post office window: http://{link_host}:{port}/?key={key}", flush=True)
     app = window.build_window_app(home, key, port, server_url=url)
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(app, host=host, port=port, access_log=False)
     return 0
 
 

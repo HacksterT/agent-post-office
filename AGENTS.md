@@ -135,7 +135,9 @@ It refuses to start when the data home has no `postoffice.db`, printing
 and creating nothing. At start it prints one line, `Post office window:
 http://<host>:<port>/?key=<key>`, with an IPv6 host in brackets, and writes
 one `window_open` audit row (no box, detail `port=<port>`). The launch key
-stays in memory and is never written to the audit log. Opening that link
+stays in memory and is never written to the audit log. The window runs
+uvicorn without its access log, so the key in the link is not written to
+stderr either. Opening that link
 admits the browser: the right key sets an `HttpOnly`, `SameSite=Strict`
 session cookie and redirects to `/`, and every later request presents the
 cookie. After that one audit row the window never writes the store itself:
