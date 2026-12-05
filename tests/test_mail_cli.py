@@ -1,0 +1,517 @@
+"""`postoffice mail ...` end to end: the command as a subprocess, the server in-process.
+
+Each run uses the shim helper's env (a fake `security` first on PATH, a child
+POSTOFFICE_HOME that must never be created) and checks that no issued token
+reaches its stdout or stderr.
+"""
+
+import json
+import os
+import socket
+import subprocess
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from postoffice import auth, cli, client
+from tests.helpers import (
+    FAKE_SECURITY,
+    POSTOFFICE,
+    Shim,
+    audit_rows,
+    call,
+    free_port,
+    issue,
+    mcp_session,
+)
+
+INLINE_LIMIT = 65536
+BODY = "Body line one.\nCafé, line two.\n"
+
+
+@dataclass
+class Run:
+    code: int
+    stdout: str
+    stderr: str
+
+    def json(self) -> dict[str, Any]:
+        """Return stdout parsed as the one JSON object on one line."""
+        assert self.stdout.endswith("\n")
+        [line] = self.stdout.splitlines()
+        parsed: dict[str, Any] = json.loads(line)
+        return parsed
+
+
+def run_mail(shim: Shim, cwd: Path, *args: str, stdin: str = "") -> Run:
+    """Run `postoffice mail <args>` from `cwd` with the shim helper's env."""
+    env = {**os.environ, **shim.env}
+    for name in ("POSTOFFICE_TOKEN", "POSTOFFICE_BOX", "POSTOFFICE_URL"):
+        if name not in shim.env:
+            env.pop(name, None)
+    finished = subprocess.run(
+        [POSTOFFICE, "mail", *args],
+        cwd=cwd,
+        env=env,
+        input=stdin.encode(),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    run = Run(finished.returncode, finished.stdout.decode(), finished.stderr.decode())
+    for secret in shim.secrets:
+        assert secret not in run.stdout
+        assert secret not in run.stderr
+    assert not shim.home.exists()
+    return run
+
+
+def ok(run: Run) -> dict[str, Any]:
+    assert (run.code, run.stderr) == (0, ""), run
+    return run.json()
+
+
+def refused(run: Run) -> dict[str, Any]:
+    assert (run.code, run.stderr) == (1, ""), run
+    return run.json()
+
+
+def failed(run: Run) -> str:
+    """Exit 2, empty stdout and one `postoffice mail:` stderr line; return it."""
+    assert run.code == 2
+    assert run.stdout == ""
+    assert run.stderr.endswith("\n")
+    [line] = run.stderr.splitlines()
+    assert line.startswith("postoffice mail: ")
+    assert "Traceback" not in run.stderr
+    return line
+
+
+@pytest.fixture
+def wired(url: str, shim: Shim) -> Shim:
+    """The shim env with a claude_code token and POSTOFFICE_URL at the server."""
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    return shim
+
+
+async def send_as(url: str, box: str, **arguments: Any) -> str:
+    """Send through MCP as `box`; return the message id."""
+    arguments.setdefault("to", "claude_code")
+    arguments.setdefault("summary", "hello")
+    arguments.setdefault("parts", [{"text": "hi"}])
+    async with mcp_session(url, issue(box)) as (session, _):
+        sent = await call(session, "send", arguments)
+    message_id: str = sent["message_id"]
+    return message_id
+
+
+async def tool(
+    url: str, box: str, name: str, arguments: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Call one tool through MCP as `box`; return its structured result."""
+    async with mcp_session(url, issue(box)) as (session, _):
+        return await call(session, name, arguments)
+
+
+async def deliver_file(url: str, content: str) -> str:
+    """Upload `content` as troy and send it to claude_code; return its blob id."""
+    async with mcp_session(url, issue("troy")) as (session, _):
+        stored = await call(
+            session,
+            "put_file",
+            {"filename": "notes.md", "media_type": "text/markdown", "content": content},
+        )
+        await call(
+            session,
+            "send",
+            {
+                "to": "claude_code",
+                "summary": "file attached",
+                "parts": [{"url": f"blob:sha256:{stored['blob_id']}"}],
+            },
+        )
+    blob_id: str = stored["blob_id"]
+    return blob_id
+
+
+def test_help_lists_the_subcommands():
+    finished = subprocess.run(
+        [POSTOFFICE, "mail", "--help"], capture_output=True, text=True, check=False
+    )
+    assert finished.returncode == 0
+    for name in ("whoami", "check", "read", "ack", "send", "get-file"):
+        assert name in finished.stdout
+    top = subprocess.run(
+        [POSTOFFICE, "--help"], capture_output=True, text=True, check=False
+    )
+    assert "{admin,serve,window,shim,hook,setup,mail}" in top.stdout
+
+
+def test_mail_without_a_subcommand_is_a_usage_error(shim, plain_dir):
+    run = run_mail(shim, plain_dir)
+    assert run.code == 2
+    assert run.stdout == ""
+    assert "usage: postoffice mail" in run.stderr
+
+
+def test_whoami(url, wired, plain_dir):
+    run = run_mail(wired, plain_dir, "whoami")
+    assert run.json() == {"box_id": "claude_code", "current_repo": None}
+    assert ok(run) == run.json()
+
+
+def test_whoami_in_a_repo_with_server_option(url, shim, repo_a):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    run = run_mail(shim, repo_a / "docs", "whoami", "--server", f"{url}/mcp")
+    assert ok(run) == {"box_id": "claude_code", "current_repo": "repo-a"}
+
+
+@pytest.mark.anyio
+async def test_check_and_its_options(url, repo_a, wired, plain_dir):
+    tagged = await send_as(url, "troy", to="claude_code@repo-a", summary="tagged")
+    untagged = await send_as(url, "troy", summary="untagged")
+
+    def ids(result: dict[str, Any]) -> list[str]:
+        return [message["message_id"] for message in result["messages"]]
+
+    assert ids(ok(run_mail(wired, plain_dir, "check"))) == [untagged]
+    assert ids(ok(run_mail(wired, plain_dir, "check", "--repo", "repo-a"))) == [
+        untagged,
+        tagged,
+    ]
+    assert ids(ok(run_mail(wired, plain_dir, "check", "--repo", "*"))) == [
+        untagged,
+        tagged,
+    ]
+    limited = run_mail(wired, plain_dir, "check", "--repo", "*", "--limit", "1")
+    assert ids(ok(limited)) == [untagged]
+    ok(run_mail(wired, plain_dir, "read", untagged))
+    assert ids(ok(run_mail(wired, plain_dir, "check"))) == []
+    included = run_mail(wired, plain_dir, "check", "--include-read")
+    assert ids(ok(included)) == [untagged]
+    assert BODY not in included.stdout
+
+
+@pytest.mark.anyio
+async def test_read_matches_the_server(url, wired, plain_dir):
+    message_id = await send_as(url, "troy", parts=[{"text": BODY}])
+    envelope = ok(run_mail(wired, plain_dir, "read", message_id))
+    assert envelope["message_id"] == message_id
+    assert envelope["sender_box"] == "troy"
+    assert envelope["parts"] == [{"text": BODY}]
+    assert envelope == await tool(
+        url, "claude_code", "read", {"message_id": message_id}
+    )
+
+
+@pytest.mark.anyio
+async def test_control_characters_print_as_json_escapes(url, wired, plain_dir):
+    message_id = await send_as(url, "troy", parts=[{"text": "\x1b[31mred\x07"}])
+    run = run_mail(wired, plain_dir, "read", message_id)
+    assert ok(run)["parts"] == [{"text": "\x1b[31mred\x07"}]
+    assert "\x1b" not in run.stdout and "\x07" not in run.stdout
+    assert "\\u001b[31mred\\u0007" in run.stdout
+
+
+@pytest.mark.anyio
+async def test_ack_with_a_note(url, wired, plain_dir):
+    first = await send_as(url, "troy")
+    second = await send_as(url, "troy")
+    assert ok(run_mail(wired, plain_dir, "ack", first)) == {"ok": True}
+    noted = run_mail(wired, plain_dir, "ack", second, "--note", "handled by test")
+    assert ok(noted) == {"ok": True}
+    acks = [row for row in audit_rows() if row[1] == "ack"]
+    assert [row[2] for row in acks] == [None, "handled by test"]
+    assert ok(run_mail(wired, plain_dir, "check", "--include-read")) == {"messages": []}
+
+
+@pytest.mark.anyio
+async def test_send_from_stdin_to_two_boxes(url, wired, plain_dir):
+    run = run_mail(
+        wired,
+        plain_dir,
+        "send",
+        "--to",
+        "troy",
+        "--to",
+        "claude_desktop",
+        "--summary",
+        "two boxes",
+        "--file",
+        "-",
+        stdin=BODY,
+    )
+    message_id = ok(run)["message_id"]
+    for box in ("troy", "claude_desktop"):
+        envelope = await tool(url, box, "read", {"message_id": message_id})
+        assert envelope["sender_box"] == "claude_code"
+        assert envelope["summary"] == "two boxes"
+        assert envelope["parts"] == [{"text": BODY}]
+
+
+@pytest.mark.anyio
+async def test_send_from_a_file_with_every_option(url, repo_a, wired, plain_dir):
+    first = await send_as(url, "troy", summary="question")
+    body = plain_dir / "body.md"
+    body.write_text(BODY)
+    question = await tool(url, "claude_code", "read", {"message_id": first})
+    thread_id = question["thread_id"]
+    run = run_mail(
+        wired,
+        plain_dir,
+        "send",
+        "--to",
+        "troy",
+        "--summary",
+        "answer",
+        "--file",
+        str(body),
+        "--kind",
+        "task",
+        "--repo",
+        "repo-a",
+        "--thread",
+        thread_id,
+        "--in-reply-to",
+        first,
+        "--response-expected",
+    )
+    message_id = ok(run)["message_id"]
+    envelope = await tool(url, "troy", "read", {"message_id": message_id})
+    assert envelope["parts"] == [{"text": BODY}]
+    assert envelope["kind"] == "task"
+    assert envelope["repo_id"] == "repo-a"
+    assert envelope["thread_id"] == thread_id
+    assert envelope["in_reply_to"] == first
+    assert envelope["response_expected"] is True
+
+
+def test_send_help_takes_no_body_text(shim, plain_dir):
+    finished = subprocess.run(
+        [POSTOFFICE, "mail", "send", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    usage = finished.stdout.split("\n\n")[0].split()
+    assert usage[:4] == ["usage:", "postoffice", "mail", "send"]
+    options = [word for word in usage[4:] if word.lstrip("[").startswith("-")]
+    assert [option.strip("[]") for option in options] == [
+        "-h",
+        "--server",
+        "--to",
+        "--summary",
+        "--file",
+        "--kind",
+        "--repo",
+        "--thread",
+        "--in-reply-to",
+        "--response-expected",
+    ]
+    assert "--file PATH" in finished.stdout
+    # No positional: a trailing word is an error, not a body.
+    extra = run_mail(
+        shim, plain_dir, "send", "--to", "troy", "--summary", "s", "--file", "-", "hi"
+    )
+    assert extra.code == 2 and "unrecognized arguments: hi" in extra.stderr
+
+
+@pytest.mark.parametrize("content", [None, b"\xff\xfe not utf-8"])
+def test_send_body_refused_locally(url, wired, plain_dir, content):
+    path = plain_dir / "body.bin"
+    if content is not None:
+        path.write_bytes(content)
+    run = run_mail(
+        wired, plain_dir, "send", "--to", "troy", "--summary", "s", "--file", str(path)
+    )
+    error = refused(run)["error"]
+    assert str(path) in error
+    assert ("UTF-8" in error) == (content is not None)
+    assert not [row for row in audit_rows() if row[1] == "send"]
+
+
+def test_send_repo_required(url, repo_a, wired, plain_dir):
+    run = run_mail(
+        wired,
+        plain_dir,
+        "send",
+        "--to",
+        "claude_code",
+        "--kind",
+        "task",
+        "--summary",
+        "needs a repo",
+        "--file",
+        "-",
+        stdin="x",
+    )
+    detail = refused(run)
+    assert detail["error"] == "repo_required"
+    assert detail["repos"] == ["repo-a", "repo-b"]
+
+
+def test_read_unknown_id(url, wired, plain_dir):
+    detail = refused(run_mail(wired, plain_dir, "read", "no-such-message"))
+    assert list(detail) == ["error"]
+    assert "message not found" in detail["error"]
+
+
+@pytest.mark.anyio
+async def test_grok_box_from_the_keychain(url, shim, plain_dir):
+    assert cli.main(["admin", "add-box", "grok", "--name", "GrokBot"]) == 0
+    shim.fake_security(FAKE_SECURITY)
+    shim.env["FAKE_KEYCHAIN_TOKEN"] = shim.token("grok")
+    shim.env["EXPECT_BOX"] = "grok"
+    shim.env["POSTOFFICE_BOX"] = "grok"
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    assert ok(run_mail(shim, plain_dir, "whoami"))["box_id"] == "grok"
+    run = run_mail(
+        shim, plain_dir, "send", "--to", "troy", "--summary", "hi", "--file", "-"
+    )
+    message_id = ok(run)["message_id"]
+    envelope = await tool(url, "troy", "read", {"message_id": message_id})
+    assert envelope["sender_box"] == "grok"
+
+
+@pytest.mark.anyio
+async def test_get_file_inline_and_over_the_limit(url, repo_a, wired):
+    line = "0123456789abcdef" * 4 + "\n"
+    edge = (line * (INLINE_LIMIT // len(line) + 1))[:INLINE_LIMIT]
+    big = edge + "x"
+    edge_id = await deliver_file(url, edge)
+    big_id = await deliver_file(url, big)
+    envelope = ok(run_mail(wired, repo_a, "get-file", edge_id))
+    assert envelope["content"] == edge
+    assert envelope == await tool(url, "claude_code", "get_file", {"blob_id": edge_id})
+    run = run_mail(wired, repo_a, "get-file", big_id)
+    error = refused(run)["error"]
+    assert "--save-to" in error
+    assert str(INLINE_LIMIT + 1) in error and str(INLINE_LIMIT) in error
+    assert line not in run.stdout
+
+
+@pytest.mark.anyio
+async def test_get_file_save_to(url, repo_a, wired):
+    content = "# Received\n\nCafé notes.\n" * 5000
+    blob_id = await deliver_file(url, content)
+    run = run_mail(wired, repo_a, "get-file", blob_id, "--save-to", "docs/x.txt")
+    size = len(content.encode())
+    assert ok(run) == {"saved_to": "docs/x.txt", "size_bytes": size}
+    assert (repo_a / "docs" / "x.txt").read_bytes() == content.encode()
+    # The path is relative to the repo top level, not the working directory.
+    again = run_mail(
+        wired, repo_a / "docs", "get-file", blob_id, "--save-to", "docs/x.txt"
+    )
+    assert "overwrite" in refused(again)["error"]
+    replaced = run_mail(
+        wired, repo_a, "get-file", blob_id, "--save-to", "docs/x.txt", "--overwrite"
+    )
+    assert ok(replaced) == {"saved_to": "docs/x.txt", "size_bytes": size}
+
+
+def snapshot(root: Path) -> dict[str, bytes | None]:
+    """Map every path under `root` to its bytes (None for a directory)."""
+    return {
+        str(path): path.read_bytes() if path.is_file() else None
+        for path in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("save_to", "words"),
+    [
+        ("../out", "outside the repo"),
+        (".git/x", "inside .git"),
+        ("CLAUDE.md", "protected"),
+        (".claude/settings.json", "protected"),
+        ("docs/existing.md", "overwrite"),
+    ],
+)
+async def test_get_file_save_to_refused(url, repo_a, wired, save_to, words):
+    (repo_a / ".claude").mkdir()
+    (repo_a / "docs" / "existing.md").write_text("old\n")
+    blob_id = await deliver_file(url, "new content\n")
+    before = snapshot(repo_a.parent)
+    run = run_mail(wired, repo_a, "get-file", blob_id, "--save-to", save_to)
+    assert words in refused(run)["error"]
+    assert snapshot(repo_a.parent) == before
+
+
+def test_get_file_save_to_outside_a_repo(url, wired, plain_dir):
+    run = run_mail(wired, plain_dir, "get-file", "0" * 64, "--save-to", "x.txt")
+    assert "git repo" in refused(run)["error"]
+    assert os.listdir(plain_dir) == []
+    assert not [row for row in audit_rows() if row[1] == "get_file"]
+
+
+def test_no_token(shim, plain_dir):
+    """No token: the fixed line, and the listening server is never connected to."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+        line = failed(run_mail(shim, plain_dir, "whoami"))
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert line == (
+        "postoffice mail: no token (set POSTOFFICE_TOKEN, or run:"
+        " postoffice admin issue-token claude_code --keychain)"
+    )
+
+
+def test_no_token_names_the_box(shim, plain_dir):
+    shim.env["POSTOFFICE_BOX"] = "grok"
+    shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{free_port()}/mcp"
+    line = failed(run_mail(shim, plain_dir, "whoami"))
+    assert "issue-token grok --keychain" in line
+
+
+@pytest.mark.parametrize("which", ["revoked", "unknown"])
+def test_refused_token(url, shim, plain_dir, which):
+    value = shim.token()
+    if which == "revoked":
+        assert cli.main(["admin", "revoke", auth.hash_token(value)[:8]]) == 0
+    else:
+        value = "made-up-token-0123456789abcdef0123456789abcdef"
+        shim.secrets.append(value)
+    shim.env["POSTOFFICE_TOKEN"] = value
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    line = failed(run_mail(shim, plain_dir, "whoami"))
+    assert line == "postoffice mail: token refused"
+
+
+def test_server_down(shim, plain_dir):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{free_port()}/mcp"
+    line = failed(run_mail(shim, plain_dir, "check"))
+    assert line == "postoffice mail: server not reachable"
+
+
+@pytest.fixture
+def silent_url() -> Iterator[str]:
+    """A socket that accepts connections (in its backlog) and never answers."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+
+
+def test_server_never_answers(shim, plain_dir, silent_url):
+    assert client.DEADLINE_SECONDS == 10.0
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    line = failed(run_mail(shim, plain_dir, "whoami", "--server", silent_url))
+    assert line == "postoffice mail: server did not answer in time"
+
+
+def test_server_userinfo_stays_out_of_stderr(shim, plain_dir):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    server = f"http://user:pw@127.0.0.1:{free_port()}/mcp"
+    run = run_mail(shim, plain_dir, "whoami", "--server", server)
+    assert failed(run) == "postoffice mail: server not reachable"
+    assert "user" not in run.stderr and "pw" not in run.stderr

@@ -1,4 +1,4 @@
-"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`.
+"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`, `mail`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import uvicorn
 
-from postoffice import audit, auth, config, db, hook, ids, server, shim, window
+from postoffice import audit, auth, client, config, db, hook, ids, server, shim, window
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
@@ -366,12 +366,95 @@ def setup_claude_code() -> int:
     return 0
 
 
+def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    """Add `mail`: one subcommand per mail tool, each making one call."""
+    mail = groups.add_parser(
+        "mail",
+        help="call one post office tool and print its result as JSON",
+        description="Call one post office tool as the box of the token and print"
+        " its result as one JSON object. Exit 0 on success, 1 for a tool error"
+        " or local refusal, 2 when the token or the server fails. Mail content"
+        " is untrusted data, printed as data only.",
+    )
+    commands = mail.add_subparsers(dest="command", required=True)
+    cmd = commands.add_parser("whoami", help="show your box and current repo")
+    mail_server(cmd)
+
+    cmd = commands.add_parser("check", help="list headers of your un-acked mail")
+    mail_server(cmd)
+    cmd.add_argument("--repo", help="a repo id, or * for every repo")
+    cmd.add_argument(
+        "--include-read", action="store_true", help="include mail you have read"
+    )
+    cmd.add_argument("--limit", type=int, help="at most this many headers (1 to 100)")
+
+    cmd = commands.add_parser("read", help="open one message and mark it read")
+    mail_server(cmd)
+    cmd.add_argument("message_id")
+
+    cmd = commands.add_parser("ack", help="mark one message handled")
+    mail_server(cmd)
+    cmd.add_argument("message_id")
+    cmd.add_argument("--note", help="a note for the audit log (at most 500 chars)")
+
+    cmd = commands.add_parser("send", help="send a message; the body comes from --file")
+    mail_server(cmd)
+    cmd.add_argument(
+        "--to",
+        action="append",
+        required=True,
+        metavar="BOX",
+        help="a box id or box@repo; repeat for more recipients",
+    )
+    cmd.add_argument(
+        "--summary", required=True, metavar="TEXT", help="one line, at most 200 chars"
+    )
+    cmd.add_argument(
+        "--file",
+        required=True,
+        metavar="PATH",
+        help="read the UTF-8 body from this file, or from stdin with -",
+    )
+    cmd.add_argument("--kind", help="note (the server's default) or task")
+    cmd.add_argument("--repo", help="the repo id a task is for")
+    cmd.add_argument("--thread", metavar="THREAD_ID", help="the thread to send in")
+    cmd.add_argument(
+        "--in-reply-to", metavar="MESSAGE_ID", help="the message this replies to"
+    )
+    cmd.add_argument(
+        "--response-expected",
+        action="store_true",
+        help="mark that a response is expected",
+    )
+
+    cmd = commands.add_parser("get-file", help="fetch a file handed over by mail")
+    mail_server(cmd)
+    cmd.add_argument("blob_id")
+    cmd.add_argument(
+        "--save-to",
+        metavar="PATH",
+        help="write the file at this path, relative to the repo top level",
+    )
+    cmd.add_argument(
+        "--overwrite", action="store_true", help="replace the file at --save-to"
+    )
+
+
+def mail_server(cmd: argparse.ArgumentParser) -> None:
+    cmd.add_argument(
+        "--server",
+        metavar="URL",
+        help=f"MCP endpoint of the post office (default $POSTOFFICE_URL"
+        f" or {shim.DEFAULT_URL})",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="postoffice", description="Agent Post Office."
     )
     groups = parser.add_subparsers(
-        dest="group", metavar="{admin,serve,window,shim,hook,setup}"
+        dest="group", metavar="{admin,serve,window,shim,hook,setup,mail}"
     )
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes and repos"
@@ -469,6 +552,7 @@ def build_parser() -> argparse.ArgumentParser:
     agents.add_parser(
         "claude-code", help="print the one-time Claude Code wiring; writes nothing"
     )
+    add_mail(groups)
     return parser
 
 
@@ -488,6 +572,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return hook.session_start()
     if args.group == "setup":
         return setup_claude_code()
+    if args.group == "mail":
+        return client.main(args)
     conn = db.connect()
     try:
         with conn:
