@@ -24,7 +24,6 @@ FORBIDDEN = (
     "href",
     ".src",
     "javascript:",
-    "POST",
     "PUT",
     "PATCH",
     "DELETE",
@@ -43,6 +42,11 @@ JS_STRINGS = (
     "envelope-sealed",
     "envelope-opened",
     "envelope-handled",
+    "/api/session",
+    "can_send",
+    "Refused.",
+    "Re: ",
+    "in_reply_to",
 )
 ROOT_VALUES = {
     "--wood": "#3b2618",
@@ -74,6 +78,16 @@ def test_window_js_has_no_forbidden_sinks():
     assert re.search(r"\bexport\b", javascript) is None
     assert TIMER.search(javascript) is None
     assert 'fetch("/api/boxes")' in javascript
+    assert javascript.count("POST") == 1
+    assert 'fetch("/api/send"' in javascript
+    assert '"X-Window-CSRF"' in javascript
+
+
+def test_window_js_handles_repo_required():
+    javascript = _read("window.js")
+    assert "Array.isArray(answer.repos)" in javascript
+    assert "fillRepos(repoList)" in javascript
+    assert 'getElementById("compose-repo").focus()' in javascript
 
 
 def test_window_js_has_the_page_strings():
@@ -98,6 +112,12 @@ def test_index_html_is_static_and_local():
         'id="columns"',
         'id="banner"',
         'id="letter"',
+        'id="compose"',
+        'id="compose-open"',
+        "Write a letter",
+        'id="letter-reply"',
+        'maxlength="200"',
+        "0/200",
         'role="dialog"',
         'aria-modal="true"',
         "Agent Post Office",

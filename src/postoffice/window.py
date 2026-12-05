@@ -1,12 +1,18 @@
-"""The window: the owner's read-only browser view of every box's mail.
+"""The window: the owner's browser view of every box's mail, and troy's pen.
 
 `postoffice window` runs this app on loopback, separate from the MCP server.
 Every response carries SECURITY_HEADERS. Every request passes the Host check
 (421 unless `Host` is a loopback name with the window's port) and then
 admission: `GET /?key=<launch key>` sets the session cookie and redirects to
-`/`; any other request without that cookie gets 401. Both secrets live in
-memory only, so a new launch invalidates them. Each API request reads the
-store through its own `mode=ro` connection, so viewing never changes it.
+`/`; any other request without that cookie gets 401. The launch key, the
+session value and the CSRF value live in memory only, so a new launch
+invalidates them. Each read request reads the store through its own `mode=ro`
+connection, so viewing never changes it.
+
+The window never writes the store. `POST /api/send` (CSRF value, exact
+`Origin` and a JSON body required, else 403 `Refused.`) calls the post
+office server's own `send` tool over MCP with troy's Keychain token, so the
+server stamps, scans, audits and pushes the message as for any agent.
 """
 
 import hmac
@@ -17,6 +23,13 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+import anyio
+import anyio.to_thread
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
+from mcp.types import CallToolResult
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import (
@@ -30,13 +43,29 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import ids, mail
+from postoffice import ids, mail, shim, token
 from postoffice.server import header_values
 
 STATIC_DIR = Path(__file__).parent / "window"
 COOKIE = "po_window"
 ADMIT_TEXT = "Open the link postoffice window printed."
 ACKED_PER_BOX = 20
+SENDER = "troy"
+CSRF_HEADER = "x-window-csrf"
+REFUSED = "Refused."
+SEND_DEADLINE_SECONDS = 10.0
+INACTIVE = "The troy box is not active."
+NO_TOKEN = (
+    "No token for troy in the Keychain."
+    " Run: postoffice admin issue-token troy --keychain"
+)
+TOKEN_REFUSED = (
+    "The post office server refused the troy token."
+    " Run: postoffice admin issue-token troy --keychain"
+)
+NOT_OBJECT = "The request body must be a JSON object."
+SEND_FIELDS = ("to", "kind", "summary", "text")
+OPTIONAL_SEND_FIELDS = ("repo", "in_reply_to")
 SECURITY_HEADERS = {
     "content-security-policy": (
         "default-src 'none'; script-src 'self'; style-src 'self';"
@@ -177,6 +206,96 @@ class Gate:
         await self.app(scope, receive, send)
 
 
+def send_allowed(request: Request, csrf: str) -> bool:
+    """Whether a send carries the CSRF value, the window's Origin and JSON.
+
+    The Origin must be exactly `http://` plus the Host, which Gate has
+    already confined to the window's loopback names and port.
+    """
+    given = request.headers.getlist(CSRF_HEADER)
+    if len(given) != 1 or not same_secret(given[0], csrf):
+        return False
+    origins = request.headers.getlist("origin")
+    if origins != [f"http://{request.headers['host']}"]:
+        return False
+    types = request.headers.getlist("content-type")
+    if len(types) != 1:
+        return False
+    return types[0].partition(";")[0].strip().lower() == "application/json"
+
+
+def send_arguments(body: bytes) -> dict[str, Any] | str:
+    """Return the `send` tool arguments for a request body, or an error text."""
+    try:
+        fields = json.loads(body)
+    except ValueError:
+        return NOT_OBJECT
+    if not isinstance(fields, dict):
+        return NOT_OBJECT
+    for name in SEND_FIELDS:
+        if not isinstance(fields.get(name), str):
+            return f"{name} must be a string."
+    for name in OPTIONAL_SEND_FIELDS:
+        if not isinstance(fields.get(name), str | None):
+            return f"{name} must be a string or null."
+    arguments: dict[str, Any] = {
+        "to": fields["to"],
+        "summary": fields["summary"],
+        "parts": [{"text": fields["text"]}],
+        "kind": fields["kind"],
+    }
+    for name in OPTIONAL_SEND_FIELDS:
+        if fields.get(name) is not None:
+            arguments[name] = fields[name]
+    return arguments
+
+
+async def call_send(
+    url: str, token_value: str, arguments: dict[str, Any]
+) -> CallToolResult | str:
+    """Call the server's `send` as the token's box; a failure gives fixed text."""
+    headers = {"Authorization": f"Bearer {token_value}"}
+    timeout = httpx.Timeout(SEND_DEADLINE_SECONDS)
+    statuses: list[int] = []
+    result: CallToolResult | None = None
+
+    async def record(response: httpx.Response) -> None:
+        statuses.append(response.status_code)
+
+    try:
+        with anyio.fail_after(SEND_DEADLINE_SECONDS):
+            async with (
+                create_mcp_http_client(headers=headers, timeout=timeout) as http,
+                streamable_http_client(url, http_client=http) as (read, write, _),
+                ClientSession(read, write) as session,
+            ):
+                http.event_hooks["response"].append(record)
+                await session.initialize()
+                result = await session.call_tool("send", arguments)
+    # Transport failures arrive as exception groups whose text may name the
+    # URL; none of it is returned or logged.
+    except Exception:  # noqa: BLE001
+        # A failure closing the session after the call still reports the
+        # result: the send has happened.
+        if result is not None:
+            return result
+        if 401 in statuses:
+            return TOKEN_REFUSED
+        return f"The post office server isn't answering at {url}."
+    return result
+
+
+def send_response(result: CallToolResult) -> Response:
+    """Map a `send` tool result to the window's JSON response."""
+    structured = result.structuredContent or {}
+    if not result.isError:
+        return JSONResponse({"message_id": structured.get("message_id")})
+    text = " ".join(block.text for block in result.content if block.type == "text")
+    if structured.get("error") == "repo_required":
+        return JSONResponse({"error": text, "repos": structured.get("repos")}, 400)
+    return JSONResponse({"error": text}, 400)
+
+
 def read_only(home: Path) -> sqlite3.Connection:
     """Open `<home>/postoffice.db` read-only through a `mode=ro` URI."""
     uri = (home / "postoffice.db").absolute().as_uri() + "?mode=ro"
@@ -205,12 +324,16 @@ def window_part(conn: sqlite3.Connection, part: dict[str, Any]) -> dict[str, Any
     return {"file": dict(zip(("filename", "media_type", "size_bytes"), blob))}
 
 
-def build_window_app(home: Path, key: str, port: int) -> ASGIApp:
+def build_window_app(
+    home: Path, key: str, port: int, server_url: str = shim.DEFAULT_URL
+) -> ASGIApp:
     """Build the window app for the store in `home`, admitting with `key`.
 
     `port` is the port the window binds, which the Host check requires.
+    `server_url` is the MCP endpoint of the post office troy's sends go to.
     """
     session = secrets.token_urlsafe(32)
+    csrf = secrets.token_urlsafe(32)
 
     def index(request: Request) -> Response:
         return FileResponse(STATIC_DIR / "index.html", media_type="text/html")
@@ -224,6 +347,45 @@ def build_window_app(home: Path, key: str, port: int) -> ASGIApp:
         return JSONResponse(
             [{"box_id": box_id, "display_name": name} for box_id, name in rows]
         )
+
+    def send_state(request: Request) -> Response:
+        with closing(read_only(home)) as conn:
+            active = conn.execute(
+                "SELECT 1 FROM boxes WHERE box_id = ? AND active = 1", (SENDER,)
+            ).fetchone()
+        reason = None
+        if active is None:
+            reason = INACTIVE
+        elif token.load_keychain_token(SENDER) is None:
+            reason = NO_TOKEN
+        return JSONResponse(
+            {"csrf": csrf, "can_send": reason is None, "reason": reason}
+        )
+
+    def repos(request: Request) -> Response:
+        with closing(read_only(home)) as conn:
+            rows = conn.execute(
+                "SELECT repo_id, description FROM repos ORDER BY repo_id"
+            ).fetchall()
+        return JSONResponse(
+            [{"repo_id": repo_id, "description": text} for repo_id, text in rows]
+        )
+
+    async def send(request: Request) -> Response:
+        if not send_allowed(request, csrf):
+            return PlainTextResponse(REFUSED, 403)
+        arguments = send_arguments(await request.body())
+        if isinstance(arguments, str):
+            return JSONResponse({"error": arguments}, 400)
+        # Read at each send, never kept: a revoked or replaced token takes
+        # effect without restarting the window.
+        token_value = await anyio.to_thread.run_sync(token.load_keychain_token, SENDER)
+        if token_value is None:
+            return JSONResponse({"error": NO_TOKEN}, 503)
+        result = await call_send(server_url, token_value, arguments)
+        if isinstance(result, str):
+            return JSONResponse({"error": result}, 503)
+        return send_response(result)
 
     def mail_headers(request: Request) -> Response:
         since = request.query_params.get("since")
@@ -276,6 +438,9 @@ def build_window_app(home: Path, key: str, port: int) -> ASGIApp:
         routes=[
             Route("/", index, methods=["GET"]),
             Route("/api/boxes", boxes, methods=["GET"]),
+            Route("/api/session", send_state, methods=["GET"]),
+            Route("/api/repos", repos, methods=["GET"]),
+            Route("/api/send", send, methods=["POST"]),
             Route("/api/mail", mail_headers, methods=["GET"]),
             Route("/api/messages/{message_id}", message, methods=["GET"]),
             Mount("/static", StaticFiles(directory=STATIC_DIR)),

@@ -92,3 +92,30 @@ def test_security_that_cannot_run_gives_none(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     assert token.load_token() is None
+
+
+def test_keychain_token_names_its_box_and_ignores_the_env(monkeypatch, capsys):
+    monkeypatch.setenv("POSTOFFICE_TOKEN", "env-token")
+    monkeypatch.setenv("POSTOFFICE_BOX", "claude_code")
+    calls = stub_security(monkeypatch, stdout=SECRET.encode() + b"\n")
+    assert token.load_keychain_token("troy") == SECRET
+    assert calls == [[*KEYCHAIN, "-a", "troy", "-w"]]
+    assert SECRET not in "".join(capsys.readouterr())
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [
+        (44, SECRET.encode() + b"\n"),
+        (0, b""),
+        (0, b"\xff" + SECRET.encode()),
+    ],
+    ids=["non-zero", "empty", "not-utf8"],
+)
+def test_keychain_token_none(monkeypatch, capsys, returncode, stdout):
+    monkeypatch.setenv("POSTOFFICE_TOKEN", "env-token")
+    stub_security(
+        monkeypatch, returncode, stdout, stderr=b"security: " + SECRET.encode()
+    )
+    assert token.load_keychain_token("troy") is None
+    assert SECRET not in "".join(capsys.readouterr())
