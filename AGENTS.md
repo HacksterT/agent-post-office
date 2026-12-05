@@ -51,7 +51,7 @@ against the data home:
 - `revoke <hash-prefix>`: revoke one credential by at least 8 hex characters of its hash.
 - `tokens`: list credentials (box, label, 8-character hash prefix, created and revoked dates).
 - `add-box <box_id> --name N`: add an active box.
-- `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path.
+- `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path; any userinfo in a `scheme://` remote is removed before it is stored.
 - `repos`: list registered repos.
 
 A token is shown once on stdout, or, with `--keychain` and/or `--env-file`,
@@ -128,7 +128,12 @@ It is a separate process from `serve` and is never exposed over MCP.
 `--host` defaults to `127.0.0.1` and `--port` to `7312`. It binds to
 loopback only, with the same host rule as `serve`: `127.0.0.1`, `::1` or
 `localhost`. Any other host is refused with the same message
-`serve` prints.
+`serve` prints. It also refuses to start when the host of its server URL
+(`--server`, `$POSTOFFICE_URL` or the default) is not `127.0.0.1`, `::1` or
+`localhost`, printing `postoffice: refusing to send through <host>: the
+window sends only to a post office server on this machine (127.0.0.1, ::1 or
+localhost)` (`<no host>` when the URL has none or cannot be parsed); nothing
+starts and nothing is written.
 
 It refuses to start when the data home has no `postoffice.db`, printing
 `No post office store at <home>. Run postoffice serve or postoffice admin first.`
