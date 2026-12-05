@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: nice-to-have
 ---
@@ -18,12 +18,12 @@ priority: nice-to-have
 
 ## Acceptance Criteria
 
-- [ ] A `POST /api/send` body larger than a fixed cap (the summary is 200 characters and the body is plain text, so a few hundred KB is ample) gets 413 with a fixed message, nothing is read from the Keychain, and no MCP call is made; a body under the cap still sends.
+- [x] A `POST /api/send` body larger than a fixed cap (the summary is 200 characters and the body is plain text, so a few hundred KB is ample) gets 413 with a fixed message, nothing is read from the Keychain, and no MCP call is made; a body under the cap still sends.
 
 ## Tasks
 
-- [ ] Check `Content-Length` and the bytes actually read against the cap in the send route, after the guard and before parsing.
-- [ ] Add tests for over-cap and at-cap bodies in `tests/test_window_send.py`.
+- [x] Check `Content-Length` and the bytes actually read against the cap in the send route, after the guard and before parsing.
+- [x] Add tests for over-cap and at-cap bodies in `tests/test_window_send.py`.
 
 ## Technical Notes
 

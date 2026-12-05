@@ -165,7 +165,10 @@ or returned. Besides the session cookie (401 without it, as for every
 route), the request must carry `X-Window-CSRF` equal to the in-memory CSRF
 value from `/api/session`, `Origin` exactly `http://` plus its `Host`, and a
 JSON `Content-Type`; otherwise it gets 403 `Refused.` before the body or the
-Keychain is read. The body is `{to, kind, summary, text}` plus optional
+Keychain is read. A body over 524288 bytes (512 KiB), by `Content-Length`
+or by the bytes read, gets 413 `{"error": "The request body is over 524288
+bytes."}` before it is parsed or the Keychain is read. The body is
+`{to, kind, summary, text}` plus optional
 `repo` and `in_reply_to`; a malformed body or a server tool error gives 400
 `{"error"}` (with `repos` for `repo_required`), success 200
 `{"message_id"}`. No Keychain token gives 503 `No token for troy in the
