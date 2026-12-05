@@ -90,18 +90,18 @@ SAVE_TO_DOC = (
     " content. The parent directory must exist, the path must stay inside the"
     " repo and outside any `.git` directory, at any depth, and an existing file"
     " is replaced only with `overwrite: true`. Agent and tool configuration files are refused, with"
-    " or without `overwrite`: `.mcp.json`, `.envrc`, `.husky/` and"
-    " `.github/workflows/` at the top level, and `.claude/`, `CLAUDE.md` and"
-    f" `AGENTS.md` at any depth. Without `save_to`, files over {INLINE_MAX_BYTES}"
+    " or without `overwrite`: `.mcp.json`, `.husky/` and `.github/workflows/`"
+    " at the top level, and `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md`"
+    f" at any depth. Without `save_to`, files over {INLINE_MAX_BYTES}"
     " bytes are not returned inline: fetch them with `save_to`."
 )
 PROTECTED_DIRS = ((".husky",), (".github", "workflows"))
-PROTECTED_FILES = (".mcp.json", ".envrc")
+PROTECTED_FILES = (".mcp.json",)
 PROTECTED_DIR_NAMES = (".claude",)
-PROTECTED_NAMES = ("claude.md", "agents.md")
+PROTECTED_NAMES = (".envrc", "claude.md", "agents.md")
 PROTECTED_LIST = (
-    ".mcp.json, .envrc, .husky/ and .github/workflows/ at the top level;"
-    " .claude/, CLAUDE.md and AGENTS.md at any depth"
+    ".mcp.json, .husky/ and .github/workflows/ at the top level;"
+    " .envrc, .claude/, CLAUDE.md and AGENTS.md at any depth"
 )
 ELICIT_MESSAGE = "Which repo is this task for?"
 CANCELLED = "send cancelled: no repo chosen"
@@ -191,8 +191,8 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
     every symlink resolved, must lie inside the real top level; neither it
     nor `save_to` as given may have a `.git` component at any depth; it must
     lie outside the protected agent and tool configuration files
-    (`.mcp.json`, `.envrc`, `.husky/` and `.github/workflows/` at the top
-    level; `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth), its parent
+    (`.mcp.json`, `.husky/` and `.github/workflows/` at the top level;
+    `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth), its parent
     directory must exist, it must not be a directory, and it must not exist
     unless `overwrite` is true.
     """
