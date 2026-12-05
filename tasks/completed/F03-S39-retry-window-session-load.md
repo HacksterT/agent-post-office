@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,11 +18,11 @@ priority: should-have
 
 ## Acceptance Criteria
 
-- [ ] With the server unreachable at page load and then started, the page enables "Write a letter" and "Reply" (when the troy box can send) within about 60 seconds without a manual reload. A 401 still shows the session-ended message and does not retry.
+- [x] With the server unreachable at page load and then started, the page enables "Write a letter" and "Reply" (when the troy box can send) within about 60 seconds without a manual reload. A 401 still shows the session-ended message and does not retry.
 
 ## Tasks
 
-- [ ] Retry `GET /api/session` on a timer after a non-401 failure, stopping on success or 401, without overlapping attempts; add a static test in `tests/test_window_static.py`.
+- [x] Retry `GET /api/session` on a timer after a non-401 failure, stopping on success or 401, without overlapping attempts; add a static test in `tests/test_window_static.py`.
 
 ## Technical Notes
 
