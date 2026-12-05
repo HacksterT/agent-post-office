@@ -212,6 +212,30 @@ async def test_get_file_from_a_broken_store_is_unavailable(url, postoffice_home)
 
 
 @pytest.mark.anyio
+async def test_get_file_of_a_non_utf8_blob_is_unavailable(url, postoffice_home):
+    async with mcp_session(url, issue("troy")) as (session, _):
+        blob_id = (await call(session, "put_file", upload(NOTES, "text")))["blob_id"]
+        await call(
+            session,
+            "send",
+            {
+                "to": "claude_desktop",
+                "summary": "notes attached",
+                "parts": [{"url": f"blob:sha256:{blob_id}"}],
+            },
+        )
+    (postoffice_home / "blobs" / blob_id).write_bytes(b"\xff\xfe\x80 bad")
+    async with mcp_session(url, issue("claude_desktop")) as (session, _):
+        before = audit_entries()
+        result = await session.call_tool("get_file", {"blob_id": blob_id})
+    assert result.isError
+    text = text_of(result)
+    assert blobs.STORE_UNAVAILABLE in text
+    assert "codec" not in text and str(postoffice_home) not in text
+    assert audit_entries() == before
+
+
+@pytest.mark.anyio
 async def test_put_file_into_a_broken_store_is_unavailable(url, postoffice_home):
     (postoffice_home / "blobs").write_bytes(b"not a directory")
     async with mcp_session(url, issue("troy")) as (session, _):
