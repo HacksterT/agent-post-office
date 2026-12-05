@@ -35,6 +35,11 @@ body {
 }
 
 [id="plate"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
   background: var(--brass);
   color: var(--brass-ink);
   padding: 0.85rem 1.25rem;
@@ -48,6 +53,35 @@ body {
   font-size: 1.7rem;
   font-weight: normal;
   letter-spacing: 0.06em;
+}
+
+[id="pen"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+}
+
+[id="compose-open"] {
+  padding: 0.35rem 0.8rem;
+  border: 2px solid var(--brass-ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+[id="compose-open"]:disabled,
+[id="letter-reply"]:disabled,
+[id="compose-send"]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+[id="compose-reason"] {
+  max-width: 32rem;
+  font-size: 0.9rem;
 }
 
 [id="banner"] {
@@ -266,8 +300,16 @@ body {
   overflow-wrap: anywhere;
 }
 
-[id="letter-close"] {
+[id="letter-actions"] {
+  display: flex;
+  gap: 0.5rem;
   justify-self: end;
+}
+
+[id="letter-reply"],
+[id="letter-close"],
+[id="compose-send"],
+[id="compose-cancel"] {
   padding: 0.25rem 0.6rem;
   border: 1px solid var(--ink);
   background: var(--paper);
@@ -341,6 +383,97 @@ body {
 .thread-sender,
 .thread-summary {
   margin-right: 0.4rem;
+}
+
+[id="compose"]:not([open]) {
+  display: none;
+}
+
+[id="compose"] {
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  margin: auto;
+  padding: 1.25rem 1.4rem 1.5rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+[id="compose"]::backdrop {
+  background: var(--ink);
+}
+
+[id="compose-title"] {
+  margin: 0 0 0.75rem;
+  font-family: var(--font);
+  font-size: 1.25rem;
+}
+
+[id="compose-form"] {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 0.55rem 0.75rem;
+  align-items: center;
+}
+
+[id="compose-form"] label {
+  font-weight: bold;
+}
+
+[id="compose-form"] label[for="compose-body"] {
+  align-self: start;
+}
+
+[id="compose-reply"],
+[id="compose-error"],
+[id="compose-actions"] {
+  grid-column: 1 / -1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+[id="compose-error"] {
+  padding: 0.45rem 0.6rem;
+  border: 2px solid var(--stamp-red);
+  color: var(--stamp-red);
+  font-weight: bold;
+}
+
+[id="compose-form"] select,
+[id="compose-form"] input,
+[id="compose-form"] textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+}
+
+[id="compose-form"] textarea {
+  resize: vertical;
+}
+
+.compose-line {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+[id="compose-count"] {
+  flex-shrink: 0;
+  font-size: 0.85rem;
+}
+
+[id="compose-actions"] {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
 }
 
 @media (max-width: 40rem) {
