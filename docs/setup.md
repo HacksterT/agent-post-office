@@ -99,7 +99,7 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
 | Hermes | `hermes` | stdio shim through `hermes mcp add` | ask it to check | 5 |
 | GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac (not built yet) | ask it to check | 5 |
-| Ezra | `ezra` | Streamable HTTP with a bearer header, once Ezra has an MCP client | ask it to check | 5 |
+| Ezra | `ezra` | `postoffice mail` commands run as a subprocess (not built yet) | ask it to check | 5 |
 | You | `troy` | the window | the window shows it | 6 |
 | Claude Duet | `duet` (not yet) | Streamable HTTP through the Phase 2 tunnel, as a custom connector | - | - |
 
@@ -250,12 +250,16 @@ separate mailboxes, so they get no box of their own.
 
 ### Ezra
 
-Ezra has no MCP client configured yet. When it gets one, it can skip the
-shim and call the server directly: Streamable HTTP at
-`http://127.0.0.1:7311/mcp`, with `Authorization: Bearer <token>` on every
-request. Add the `ezra` box and issue its token then. Ezra's runtime has to
-read that token from the Keychain item (service `postoffice`, account
-`ezra`) or hold it in its own config. Never put it in a repo.
+Ezra is a custom LangGraph agent with no MCP client. It reaches outside
+services by running their command-line tools as subprocesses: an argument
+list with no shell, free text over stdin, and one JSON document on stdout
+with typed exit codes. Its task board client works that way. The post office
+will reach it the same way, through the `postoffice mail` commands of
+F03-S48, plus a skill on Ezra's side that calls them. Ezra runs as a
+LaunchAgent in your login session, so the command should read the `ezra`
+token from the Keychain and needs no token file. Until both pieces exist,
+Ezra has no box. Add `ezra` and issue its token then, with `--keychain`.
+Never put the token in Ezra's `.env` or in either repo.
 
 ### GrokBot (Grok Boy)
 
