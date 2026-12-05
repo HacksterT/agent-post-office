@@ -128,7 +128,12 @@ It is a separate process from `serve` and is never exposed over MCP.
 `--host` defaults to `127.0.0.1` and `--port` to `7312`. It binds to
 loopback only, with the same host rule as `serve`: `127.0.0.1`, `::1` or
 `localhost`. Any other host is refused with the same message
-`serve` prints.
+`serve` prints. It also refuses to start when the host of its server URL
+(`--server`, `$POSTOFFICE_URL` or the default) is not `127.0.0.1`, `::1` or
+`localhost`, printing `postoffice: refusing to send through <host>: the
+window sends only to a post office server on this machine (127.0.0.1, ::1 or
+localhost)` (`<no host>` when the URL has none or cannot be parsed); nothing
+starts and nothing is written.
 
 It refuses to start when the data home has no `postoffice.db`, printing
 `No post office store at <home>. Run postoffice serve or postoffice admin first.`

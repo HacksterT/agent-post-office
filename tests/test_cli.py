@@ -14,6 +14,14 @@ LINK = re.compile(
 )
 
 
+def refused_server(host: str) -> str:
+    return (
+        f"postoffice: refusing to send through {host}:"
+        " the window sends only to a post office server on this machine"
+        " (127.0.0.1, ::1 or localhost)\n"
+    )
+
+
 def missing_store(home) -> str:
     return (
         f"No post office store at {home}. "
@@ -167,3 +175,121 @@ def test_window_help_names_the_server(capsys):
     out = capsys.readouterr().out
     assert "--server URL" in out
     assert "$POSTOFFICE_URL" in out
+
+
+def record_window_start(monkeypatch) -> list[str]:
+    started = []
+
+    def fake_build(*args, **kwargs):
+        started.append(kwargs["server_url"])
+        return "app"
+
+    def fake_run(*args, **kwargs):
+        started.append("run")
+
+    monkeypatch.setattr("postoffice.cli.window.build_window_app", fake_build)
+    monkeypatch.setattr("postoffice.cli.uvicorn.run", fake_run)
+    return started
+
+
+@pytest.mark.parametrize(
+    ("argv", "env"),
+    [
+        (["--server", "http://192.0.2.10:7311/mcp"], "http://127.0.0.1:7311/mcp"),
+        ([], "http://192.0.2.10:7311/mcp"),
+    ],
+    ids=["flag", "env"],
+)
+def test_window_refuses_a_remote_server(capsys, monkeypatch, argv, env):
+    db.connect().close()
+    monkeypatch.setenv("POSTOFFICE_URL", env)
+    started = record_window_start(monkeypatch)
+    assert cli.main(["window", *argv]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == refused_server("192.0.2.10")
+    assert captured.out == ""
+    assert started == []
+    assert audit_entries() == []
+
+
+@pytest.mark.parametrize(
+    ("url", "host"),
+    [
+        ("http://localhost@192.0.2.10/mcp", "192.0.2.10"),
+        ("http://127.0.0.1:x@192.0.2.10:7311/mcp", "192.0.2.10"),
+        ("http://127.0.0.1.example.com/mcp", "127.0.0.1.example.com"),
+        ("http://localhost.example.com:7311/mcp", "localhost.example.com"),
+        ("http://[::2]:7311/mcp", "::2"),
+        ("127.0.0.1:7311/mcp", "<no host>"),
+        ("http:///mcp", "<no host>"),
+        ("http://[::1", "<no host>"),
+    ],
+    ids=[
+        "userinfo",
+        "userinfo-with-password",
+        "suffix-domain",
+        "localhost-suffix",
+        "other-ipv6",
+        "no-scheme",
+        "empty-host",
+        "unparsable",
+    ],
+)
+def test_window_refuses_a_non_loopback_server_host(capsys, monkeypatch, url, host):
+    db.connect().close()
+    monkeypatch.delenv("POSTOFFICE_URL", raising=False)
+    started = record_window_start(monkeypatch)
+    assert cli.main(["window", "--server", url]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == refused_server(host)
+    assert captured.out == ""
+    assert started == []
+    assert audit_entries() == []
+
+
+def test_window_refused_server_leaves_no_store(capsys, tmp_path, monkeypatch):
+    home = tmp_path / "empty"
+    home.mkdir()
+    monkeypatch.setenv("POSTOFFICE_HOME", str(home))
+    started = record_window_start(monkeypatch)
+    assert cli.main(["window", "--server", "http://192.0.2.10:7311/mcp"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == refused_server("192.0.2.10")
+    assert captured.out == ""
+    assert list(home.iterdir()) == []
+
+    missing = tmp_path / "does-not-exist"
+    monkeypatch.setenv("POSTOFFICE_HOME", str(missing))
+    monkeypatch.setenv("POSTOFFICE_URL", "http://192.0.2.10:7311/mcp")
+    assert cli.main(["window"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == refused_server("192.0.2.10")
+    assert captured.out == ""
+    assert not missing.exists()
+    assert started == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "expected"),
+    [
+        (["--server", "http://127.0.0.1:9001/mcp"], None, "http://127.0.0.1:9001/mcp"),
+        (["--server", "http://localhost:9001/mcp"], None, "http://localhost:9001/mcp"),
+        (["--server", "http://[::1]:9001/mcp"], None, "http://[::1]:9001/mcp"),
+        (["--server", "https://LOCALHOST/mcp"], None, "https://LOCALHOST/mcp"),
+        ([], "http://[::1]:9002/mcp", "http://[::1]:9002/mcp"),
+    ],
+    ids=["ipv4", "localhost", "ipv6", "https-uppercase", "env"],
+)
+def test_window_accepts_a_loopback_server(capsys, monkeypatch, argv, env, expected):
+    db.connect().close()
+    if env is None:
+        monkeypatch.delenv("POSTOFFICE_URL", raising=False)
+    else:
+        monkeypatch.setenv("POSTOFFICE_URL", env)
+    started = record_window_start(monkeypatch)
+    assert cli.main(["window", *argv]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert LINK.fullmatch(captured.out)
+    assert started == [expected, "run"]
+    assert audit_entries() == [(None, "window_open", None, "port=7312")]
