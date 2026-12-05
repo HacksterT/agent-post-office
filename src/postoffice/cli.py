@@ -13,6 +13,7 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import uvicorn
 
@@ -289,6 +290,23 @@ def loopback_only(host: str) -> bool:
     return False
 
 
+def loopback_server(url: str) -> bool:
+    """Return whether `url`'s host is a loopback host; print the refusal when not."""
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        host = None
+    if host in LOOPBACK_HOSTS:
+        return True
+    print(
+        f"postoffice: refusing to send through {host or '<no host>'}:"
+        " the window sends only to a post office server on this machine"
+        " (127.0.0.1, ::1 or localhost)",
+        file=sys.stderr,
+    )
+    return False
+
+
 def serve(args: argparse.Namespace) -> int:
     """Run the MCP server with uvicorn, on a loopback host only."""
     host: str = args.host
@@ -303,12 +321,15 @@ def run_window(args: argparse.Namespace) -> int:
 
     The launch key lives in memory only; the one `window_open` audit row
     records the port, never the key. Troy's sends go to `--server`,
-    `$POSTOFFICE_URL` or the default.
+    `$POSTOFFICE_URL` or the default, and the window refuses to start,
+    before touching the store, when that URL's host is not a loopback host.
     """
     host: str = args.host
     port: int = args.port
     url: str = args.server or os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
     if not loopback_only(host):
+        return 1
+    if not loopback_server(url):
         return 1
     home = config.data_home()
     if not (home / "postoffice.db").is_file():
