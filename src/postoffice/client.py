@@ -7,8 +7,9 @@ retry or polling. A result is printed as one JSON object on one line of
 stdout: the tool's structured result with exit 0, or a tool error or local
 refusal with exit 1. A connection failure prints one fixed
 `postoffice mail: ...` line on stderr and exits 2; it never names the token,
-the URL or an exception. The session runs under one `DEADLINE_SECONDS`
-deadline. Mail content is printed as JSON data only: nothing it contains is
+the URL or an exception. The token goes only to a server on this machine:
+a URL whose host is not a loopback host is refused before the token is
+loaded. The session runs under one `DEADLINE_SECONDS` deadline. Mail content is printed as JSON data only: nothing it contains is
 run, opened, fetched or followed, and the only file written is a
 `--save-to` target.
 """
@@ -20,6 +21,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import anyio
 import httpx
@@ -31,6 +33,7 @@ from mcp.types import CallToolResult
 from postoffice import shim, token
 
 DEADLINE_SECONDS = 10.0
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 TOOLS = {
     "whoami": "whoami",
     "check": "check_box",
@@ -47,6 +50,15 @@ class Failed(Exception):
 
 class Refused(Exception):
     """A local refusal; the message is printed as `{"error": <message>}`."""
+
+
+def loopback(url: str) -> bool:
+    """Return whether `url`'s host is a loopback host."""
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return False
+    return host in LOOPBACK_HOSTS
 
 
 def read_body(path: str) -> str:
@@ -154,6 +166,10 @@ def structured(result: CallToolResult) -> dict[str, Any]:
 def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     """Run one subcommand; return its exit code and stdout object, or raise."""
     name = TOOLS[args.command]
+    url = args.server or os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
+    # The agent chooses --server, so the token never goes off this machine.
+    if not loopback(url):
+        raise Failed("refusing to send the token to a server off this machine")
     top, repo_headers = shim.detect_repo()
     save_to: str | None = getattr(args, "save_to", None)
     overwrite: bool = getattr(args, "overwrite", False)
@@ -168,7 +184,6 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "no token (set POSTOFFICE_TOKEN, or run:"
                 f" postoffice admin issue-token {token.box_id()} --keychain)"
             )
-        url = args.server or os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
         headers = {"Authorization": f"Bearer {token_value}", **repo_headers}
         result = anyio.run(
             call_tool, shim.strip_userinfo(url), headers, name, arguments

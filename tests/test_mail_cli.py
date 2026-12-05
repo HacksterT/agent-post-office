@@ -515,3 +515,46 @@ def test_server_userinfo_stays_out_of_stderr(shim, plain_dir):
     run = run_mail(shim, plain_dir, "whoami", "--server", server)
     assert failed(run) == "postoffice mail: server not reachable"
     assert "user" not in run.stderr and "pw" not in run.stderr
+
+
+@pytest.mark.parametrize("where", ["--server", "POSTOFFICE_URL"])
+@pytest.mark.parametrize(
+    "host", ["127.1", "0x7f000001", "attacker.example", "localhost.attacker.example"]
+)
+def test_server_off_this_machine_is_refused(shim, plain_dir, where, host):
+    """A non-loopback host is refused before the Keychain read or any connection.
+
+    `127.1` and `0x7f000001` resolve to 127.0.0.1, so without the check the
+    listening socket would see the connection.
+    """
+    marker = plain_dir.parent / "keychain-read"
+    shim.fake_security(f"#!/bin/sh\ntouch {marker}\nexit 44\n")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        server = f"http://{host}:{sock.getsockname()[1]}/mcp"
+        args = ["whoami"]
+        if where == "--server":
+            args += ["--server", server]
+        else:
+            shim.env["POSTOFFICE_URL"] = server
+        line = failed(run_mail(shim, plain_dir, *args))
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert line == (
+        "postoffice mail: refusing to send the token to a server off this machine"
+    )
+    assert not marker.exists()
+
+
+def test_loopback_hosts():
+    for url in (
+        "http://127.0.0.1:7311/mcp",
+        "http://[::1]:7311/mcp",
+        "http://localhost:7311/mcp",
+        "http://user:pw@LOCALHOST/mcp",
+    ):
+        assert client.loopback(url), url
+    for url in ("http://[::1/mcp", "mcp", "http://127.0.0.2/mcp", "file:///mcp"):
+        assert not client.loopback(url), url

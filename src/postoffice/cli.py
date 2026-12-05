@@ -20,7 +20,7 @@ import uvicorn
 from postoffice import audit, auth, client, config, db, hook, ids, server, shim, window
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
-LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+LOOPBACK_HOSTS = client.LOOPBACK_HOSTS
 SHIM_EPILOG = """\
 channel push:
   The shim pushes new mail headers into a running Claude Code session as
@@ -444,8 +444,8 @@ def mail_server(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument(
         "--server",
         metavar="URL",
-        help=f"MCP endpoint of the post office (default $POSTOFFICE_URL"
-        f" or {shim.DEFAULT_URL})",
+        help=f"MCP endpoint of the post office on this machine: 127.0.0.1, ::1"
+        f" or localhost (default $POSTOFFICE_URL or {shim.DEFAULT_URL})",
     )
 
 
