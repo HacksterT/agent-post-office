@@ -39,6 +39,7 @@ JS_STRINGS = (
     "unacked",
     "Session ended: open the link postoffice window printed.",
     "The window server stopped answering.",
+    "The page could not draw the mail. Reload to try again.",
     "envelope-sealed",
     "envelope-opened",
     "envelope-handled",
@@ -120,6 +121,32 @@ def test_window_js_first_load_starts_once():
     assert first.index("started = true") < first.index("buildColumns(")
     load = _function_body(javascript, "loadFirst")
     assert load.index("started") < load.index("fetch(")
+
+
+def test_window_js_first_retry_skips_a_started_page():
+    retry = _function_body(_read("window.js"), "retryFirst")
+    assert retry.index("started") < retry.index("showStopped()")
+
+
+def test_window_js_first_draw_failure_is_not_an_outage():
+    first = _function_body(_read("window.js"), "paintFirst")
+    assert "showStopped" not in first
+    start = first.index("try {")
+    catch = first.index("catch", start)
+    assert start < first.index("buildColumns(") < catch
+    assert start < first.index("reconcile(") < catch
+    handler = first[catch : first.index("}", catch) + 1]
+    assert "showBanner(NOT_DRAWN)" in handler
+    for call in ("retryFirst", "loadFirst", "setTimeout"):
+        assert call not in handler
+
+
+def test_window_js_first_draw_failure_still_polls():
+    first = _function_body(_read("window.js"), "paintFirst")
+    catch = first.index("catch", first.index("try {"))
+    end = first.index("}", catch)
+    assert end < first.index("setInterval(tickSince, 5000)")
+    assert end < first.index("setInterval(tickFull, 60000)")
 
 
 def test_window_js_retries_the_session_load():
