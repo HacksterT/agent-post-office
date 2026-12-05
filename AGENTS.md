@@ -135,6 +135,10 @@ session cookie and redirects to `/`, and every later request presents the
 cookie. After that one audit row the window only reads the store, on a
 read-only SQLite connection, so viewing mail never changes a delivery.
 
+The page at / is a read-only brass-and-wood counter: one column per active
+box, an envelope per delivery, and a letter modal, refreshing from
+/api/boxes, /api/mail and /api/messages/<id>.
+
 ## Shim
 
 `postoffice shim [--server URL]` is the stdio MCP server a local agent
