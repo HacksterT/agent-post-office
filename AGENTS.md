@@ -123,9 +123,10 @@ listening on that port.
 
 `postoffice window [--host H] [--port P] [--server URL]` serves the owner's
 view of every box's mail to a browser, and lets the owner write as `troy`.
-It is a separate process from `serve` and is never exposed over MCP. `--host` defaults to `127.0.0.1` and `--port` to `7312`.
-It binds to loopback only, with the same host rule as `serve`: `127.0.0.1`,
-`::1` or `localhost`. Any other host is refused with the same message
+It is a separate process from `serve` and is never exposed over MCP.
+`--host` defaults to `127.0.0.1` and `--port` to `7312`. It binds to
+loopback only, with the same host rule as `serve`: `127.0.0.1`, `::1` or
+`localhost`. Any other host is refused with the same message
 `serve` prints.
 
 It refuses to start when the data home has no `postoffice.db`, printing
