@@ -51,7 +51,7 @@ against the data home:
 - `revoke <hash-prefix>`: revoke one credential by at least 8 hex characters of its hash.
 - `tokens`: list credentials (box, label, 8-character hash prefix, created and revoked dates).
 - `add-box <box_id> --name N`: add an active box.
-- `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path.
+- `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path; any userinfo in a `scheme://` remote is removed before it is stored.
 - `repos`: list registered repos.
 
 A token is shown once on stdout, or, with `--keychain` and/or `--env-file`,
