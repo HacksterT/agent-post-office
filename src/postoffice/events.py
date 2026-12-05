@@ -17,22 +17,32 @@ each heartbeat the stream checks that the caller's credential is still
 unrevoked and its box active, and ends when it isn't, so push never outlives
 `postoffice admin revoke`. On disconnect the subscriber leaves the hub and
 the stream's store connection is closed.
+
+Two limits bound the memory a box can hold. Each subscriber's queue holds at
+most QUEUE_MAX_EVENTS unwritten events; a publish that finds it full drops
+that subscriber, and its stream ends without writing anything more, so the
+mail it never wrote keeps `notified_at` NULL and is replayed when the box
+connects again. A box may hold at most MAX_STREAMS_PER_BOX streams at once;
+one more is refused with 429 before it subscribes. Neither writes an audit
+row.
 """
 
 import json
-import math
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
-from starlette.responses import StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from postoffice import audit, auth, context, db, mail
 
 EVENTS_PATH = "/events"
 HEARTBEAT_SECONDS = 30.0
+QUEUE_MAX_EVENTS = 100
+MAX_STREAMS_PER_BOX = 16
 SUBSCRIBED = b": subscribed\n\n"
 HEARTBEAT = b": heartbeat\n\n"
 
@@ -45,6 +55,7 @@ class Subscriber:
     repo_id: str | None
     send: MemoryObjectSendStream[mail.Event] = field(repr=False)
     receive: MemoryObjectReceiveStream[mail.Event] = field(repr=False)
+    dropped: bool = False
 
     def matches(self, delivery: mail.DeliveryEvent) -> bool:
         recipient_repo = delivery["recipient_repo"]
@@ -60,22 +71,35 @@ class Hub:
         self.subscribers: list[Subscriber] = []
 
     def subscribe(self, box_id: str, repo_id: str | None) -> Subscriber:
-        send, receive = anyio.create_memory_object_stream[mail.Event](math.inf)
+        send, receive = anyio.create_memory_object_stream[mail.Event](QUEUE_MAX_EVENTS)
         subscriber = Subscriber(box_id, repo_id, send, receive)
         self.subscribers.append(subscriber)
         return subscriber
 
     def unsubscribe(self, subscriber: Subscriber) -> None:
-        self.subscribers.remove(subscriber)
+        """Remove the subscriber and close its queue. A no-op once it is gone."""
+        if subscriber in self.subscribers:
+            self.subscribers.remove(subscriber)
         subscriber.send.close()
         subscriber.receive.close()
 
+    def streams(self, box_id: str) -> int:
+        """Return how many streams `box_id` holds open."""
+        return sum(subscriber.box_id == box_id for subscriber in self.subscribers)
+
     def publish(self, deliveries: list[mail.DeliveryEvent]) -> None:
-        """Queue each delivery's event for the subscribers it matches. Never blocks."""
+        """Queue each delivery's event for the subscribers it matches. Never blocks.
+
+        A subscriber whose queue is full is dropped, so its stream ends.
+        """
         for delivery in deliveries:
-            for subscriber in self.subscribers:
+            for subscriber in list(self.subscribers):
                 if subscriber.matches(delivery):
-                    subscriber.send.send_nowait(delivery["event"])
+                    try:
+                        subscriber.send.send_nowait(delivery["event"])
+                    except anyio.WouldBlock:
+                        subscriber.dropped = True
+                        self.unsubscribe(subscriber)
 
 
 def encode(event: mail.Event) -> bytes:
@@ -104,11 +128,16 @@ def notify(home: Path, box_id: str, message_id: str) -> None:
         conn.close()
 
 
-async def stream(
-    home: Path, hub: Hub, identity: context.Identity
-) -> AsyncGenerator[bytes]:
-    """Yield the caller's SSE stream: replay, then live events and heartbeats."""
+def stream(home: Path, hub: Hub, identity: context.Identity) -> AsyncGenerator[bytes]:
+    """Subscribe the caller now and return its SSE stream."""
     subscriber = hub.subscribe(identity.box_id, identity.repo_id)
+    return feed(home, hub, identity, subscriber)
+
+
+async def feed(
+    home: Path, hub: Hub, identity: context.Identity, subscriber: Subscriber
+) -> AsyncGenerator[bytes]:
+    """Yield the subscriber's SSE stream: replay, then live events and heartbeats."""
     try:
         yield SUBSCRIBED
         conn = db.connect(home)
@@ -118,23 +147,26 @@ async def stream(
             conn.close()
         sent: set[str] = set()
         for event in replay:
-            if not live(home, identity):
+            if subscriber.dropped or not live(home, identity):
                 return
             sent.add(event["message_id"])
             yield encode(event)
             notify(home, identity.box_id, event["message_id"])
         while True:
             received: mail.Event | None = None
-            with anyio.move_on_after(HEARTBEAT_SECONDS):
-                received = await subscriber.receive.receive()
+            try:
+                with anyio.move_on_after(HEARTBEAT_SECONDS):
+                    received = await subscriber.receive.receive()
+            except anyio.ClosedResourceError:
+                return
             if received is None:
-                if not live(home, identity):
+                if subscriber.dropped or not live(home, identity):
                     return
                 yield HEARTBEAT
                 continue
             if received["message_id"] in sent:
                 continue
-            if not live(home, identity):
+            if subscriber.dropped or not live(home, identity):
                 return
             sent.add(received["message_id"])
             yield encode(received)
@@ -143,10 +175,31 @@ async def stream(
         hub.unsubscribe(subscriber)
 
 
-def response(home: Path, hub: Hub, identity: context.Identity) -> StreamingResponse:
-    """Return the `/events` response for an authenticated caller."""
-    return StreamingResponse(
-        stream(home, hub, identity),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache"},
-    )
+class EventStreamResponse(StreamingResponse):
+    """An SSE response that frees its hub slot when it ends, even if never started."""
+
+    def __init__(self, home: Path, hub: Hub, identity: context.Identity) -> None:
+        self.hub = hub
+        self.subscriber = hub.subscribe(identity.box_id, identity.repo_id)
+        super().__init__(
+            feed(home, hub, identity, self.subscriber),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.hub.unsubscribe(self.subscriber)
+
+
+def response(home: Path, hub: Hub, identity: context.Identity) -> Response:
+    """Return the `/events` response for an authenticated caller.
+
+    The count and the subscribe have no await between them, so concurrent
+    connects can't push a box over MAX_STREAMS_PER_BOX.
+    """
+    if hub.streams(identity.box_id) >= MAX_STREAMS_PER_BOX:
+        return JSONResponse({"error": "too many streams"}, status_code=429)
+    return EventStreamResponse(home, hub, identity)

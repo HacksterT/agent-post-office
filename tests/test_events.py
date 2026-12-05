@@ -8,6 +8,8 @@ from typing import Any
 import anyio
 import httpx
 import pytest
+from starlette.requests import ClientDisconnect
+from starlette.types import Message, Scope
 
 from postoffice import auth, context, db, events, mail, server
 from tests.helpers import (
@@ -388,3 +390,173 @@ async def test_disconnect_leaves_the_hub(postoffice_home, monkeypatch):
         with anyio.fail_after(2):
             while hub.subscribers:
                 await anyio.sleep(0.02)
+
+
+def test_limit_defaults():
+    assert events.QUEUE_MAX_EVENTS == 100
+    assert events.MAX_STREAMS_PER_BOX == 16
+
+
+def delivery_event(n: int) -> mail.DeliveryEvent:
+    """Return a made-up untagged delivery to claude_code."""
+    event: mail.Event = {
+        "message_id": f"m{n}",
+        "thread_id": f"t{n}",
+        "sender_box": "troy",
+        "kind": "note",
+        "repo_id": None,
+        "summary": f"n{n}",
+        "response_expected": None,
+    }
+    return {"recipient_box": "claude_code", "recipient_repo": None, "event": event}
+
+
+@pytest.mark.anyio
+async def test_overflow_drops_only_the_full_subscriber(monkeypatch):
+    monkeypatch.setattr(events, "QUEUE_MAX_EVENTS", 2)
+    hub = events.Hub()
+    drained = hub.subscribe("claude_code", None)
+    unread = hub.subscribe("claude_code", None)
+    received = []
+    for n in range(3):
+        hub.publish([delivery_event(n)])
+        received.append(drained.receive.receive_nowait()["message_id"])
+    assert received == ["m0", "m1", "m2"]
+    assert hub.subscribers == [drained]
+    assert unread.dropped and not drained.dropped
+    with pytest.raises(anyio.ClosedResourceError):
+        unread.receive.receive_nowait()
+    hub.unsubscribe(unread)
+    assert hub.subscribers == [drained]
+
+
+@pytest.mark.anyio
+async def test_overflowed_stream_ends_and_replay_catches_up(
+    postoffice_home, monkeypatch, clock
+):
+    monkeypatch.setattr(events, "QUEUE_MAX_EVENTS", 2)
+    monkeypatch.setattr(events, "HEARTBEAT_SECONDS", 0.1)
+    token = issue("claude_code")
+    identity = context.Identity("claude_code", None, auth.hash_token(token))
+    hub = events.Hub()
+    stream = events.stream(postoffice_home, hub, identity)
+    assert await anext(stream) == b": subscribed\n\n"
+    conn = db.connect()
+    try:
+        sent = []
+        for n in range(3):
+            message_id = send(conn, "troy", to="claude_code", summary=f"n{n}")[
+                "message_id"
+            ]
+            sent.append(message_id)
+            hub.publish(mail.message_events(conn, message_id))
+    finally:
+        conn.close()
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+    assert hub.subscribers == []
+    conn = db.connect()
+    try:
+        assert [deliveries(conn, message_id)[0][4] for message_id in sent] == [None] * 3
+    finally:
+        conn.close()
+    assert not [row for row in audit_entries() if row[1] == "notify"]
+
+    again = events.stream(postoffice_home, hub, identity)
+    assert await anext(again) == b": subscribed\n\n"
+    replayed = [json.loads((await anext(again)).removeprefix(b"data: ")) for _ in sent]
+    assert [event["message_id"] for event in replayed] == sent
+    # The heartbeat comes after the last event is marked.
+    assert await anext(again) == events.HEARTBEAT
+    await again.aclose()
+    conn = db.connect()
+    try:
+        assert all(deliveries(conn, message_id)[0][4] for message_id in sent)
+    finally:
+        conn.close()
+    notify_rows = [row for row in audit_entries() if row[1] == "notify"]
+    assert notify_rows == [("claude_code", "notify", m, None) for m in sent]
+
+
+@pytest.mark.anyio
+async def test_stream_cap_per_box(postoffice_home, monkeypatch, repos):
+    monkeypatch.setattr(events, "MAX_STREAMS_PER_BOX", 2)
+    hubs: list[events.Hub] = []
+
+    class RecordedHub(events.Hub):
+        def __init__(self) -> None:
+            super().__init__()
+            hubs.append(self)
+
+    monkeypatch.setattr(events, "Hub", RecordedHub)
+    token = issue("claude_code")
+    with serve(server.create_app(postoffice_home)) as base:
+        [hub] = hubs
+        async with subscribe(base, token, repos["repo-a"]) as first:
+            async with subscribe(base, token, repos["repo-a"]) as second:
+                conn = db.connect()
+                try:
+                    waiting = send(conn, "troy", to="claude_code@repo-b")["message_id"]
+                finally:
+                    conn.close()
+                audit_before = audit_entries()
+                headers = {"Authorization": f"Bearer {token}", **repos["repo-b"]}
+                async with httpx.AsyncClient(timeout=10) as client:
+                    refused = await client.get(f"{base}/events", headers=headers)
+                assert refused.status_code == 429
+                assert refused.json() == {"error": "too many streams"}
+                assert hub.streams("claude_code") == 2
+                assert audit_entries() == audit_before
+                conn = db.connect()
+                try:
+                    [(_, _, _, _, notified_at)] = deliveries(conn, waiting)
+                finally:
+                    conn.close()
+                assert notified_at is None
+
+                note = await send_as(
+                    base, "troy", {"to": "claude_code", "summary": "both"}
+                )
+                assert (await first.event())["message_id"] == note
+                assert (await second.event())["message_id"] == note
+                async with subscribe(base, issue("claude_desktop")):
+                    pass
+            with anyio.fail_after(2):
+                while hub.streams("claude_code") > 1:
+                    await anyio.sleep(0.02)
+            async with subscribe(base, token, repos["repo-a"]):
+                assert hub.streams("claude_code") == 2
+
+
+@pytest.mark.anyio
+async def test_overflow_drop_frees_the_slot(postoffice_home, monkeypatch):
+    monkeypatch.setattr(events, "MAX_STREAMS_PER_BOX", 1)
+    monkeypatch.setattr(events, "QUEUE_MAX_EVENTS", 1)
+    hub = events.Hub()
+    identity = context.Identity("claude_code", None, "0" * 64)
+    first = events.response(postoffice_home, hub, identity)
+    assert first.status_code == 200
+    assert events.response(postoffice_home, hub, identity).status_code == 429
+    hub.publish([delivery_event(0), delivery_event(1)])
+    assert hub.subscribers == []
+    assert events.response(postoffice_home, hub, identity).status_code == 200
+    assert hub.streams("claude_code") == 1
+
+
+@pytest.mark.anyio
+async def test_unstarted_response_frees_the_slot(postoffice_home):
+    hub = events.Hub()
+    identity = context.Identity("claude_code", None, "0" * 64)
+    response = events.response(postoffice_home, hub, identity)
+    assert hub.streams("claude_code") == 1
+
+    async def receive() -> Message:
+        return {"type": "http.disconnect"}
+
+    async def gone(message: Message) -> None:
+        raise OSError("client gone")
+
+    scope: Scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with pytest.raises(ClientDisconnect):
+        await response(scope, receive, gone)
+    assert hub.subscribers == []
