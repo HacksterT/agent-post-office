@@ -268,6 +268,9 @@ def write_file(target: SaveTarget, data: bytes, overwrite: bool) -> None:
     never left executable; a new file gets the usual mode either way. With
     `overwrite` an existing file with more than one hard link is refused
     before anything is changed, since another of its names may be protected.
+    With `overwrite` an existing target that is not a regular file (a FIFO,
+    socket or device) is refused before anything is changed, and the open
+    never blocks.
     """
     flags = os.O_WRONLY | os.O_NOFOLLOW
     *parents, name = target.relative.parts
@@ -287,9 +290,12 @@ def write_file(target: SaveTarget, data: bytes, overwrite: bool) -> None:
             except FileExistsError:
                 if not overwrite:
                     raise
-                fd = os.open(name, flags, dir_fd=parent)
+                fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=parent)
                 try:
                     existing = os.fstat(fd)
+                    if not stat.S_ISREG(existing.st_mode):
+                        os.close(fd)
+                        raise SaveError("cannot write save_to: not a regular file")
                     if existing.st_nlink > 1:
                         os.close(fd)
                         raise SaveError("save_to has more than one hard link; refused")

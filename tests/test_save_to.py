@@ -3,6 +3,7 @@
 import os
 import stat
 import subprocess
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -385,6 +386,68 @@ def test_overwrite_never_replaces_a_directory(repo):
     assert (repo / "docs").is_dir()
 
 
+def overwrite_without_blocking(repo: Path, save_to: str) -> SaveError | None:
+    """Overwrite `save_to` in a thread and return the SaveError it raised.
+
+    Fails the test if the write is still blocked after a few seconds, first
+    opening the target for reading so a stuck FIFO open can finish.
+    """
+    raised: list[SaveError] = []
+
+    def write() -> None:
+        try:
+            save(repo, save_to, b"payload", overwrite=True)
+        except SaveError as exc:
+            raised.append(exc)
+
+    worker = threading.Thread(target=write, daemon=True)
+    worker.start()
+    worker.join(timeout=5)
+    if worker.is_alive():
+        reader = os.open(repo / save_to, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            worker.join(timeout=5)
+        finally:
+            os.close(reader)
+        pytest.fail(f"write_file blocked on {save_to}")
+    return raised[0] if raised else None
+
+
+def unread(fd: int) -> bytes:
+    """What a non-blocking read of `fd` gets, b"" when nothing is waiting."""
+    try:
+        return os.read(fd, 65536)
+    except BlockingIOError:
+        return b""
+
+
+def test_overwrite_refuses_a_fifo_with_no_reader_without_blocking(repo):
+    fifo = repo / "docs" / "pipe"
+    os.mkfifo(fifo)
+    fifo.chmod(0o664)
+    raised = overwrite_without_blocking(repo, "docs/pipe")
+    assert isinstance(raised, SaveError)
+    assert "cannot write save_to" in str(raised)
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+    assert mode(fifo) == 0o664
+
+
+def test_overwrite_refuses_a_fifo_with_a_reader(repo):
+    fifo = repo / "docs" / "pipe"
+    os.mkfifo(fifo)
+    fifo.chmod(0o664)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        raised = overwrite_without_blocking(repo, "docs/pipe")
+        assert isinstance(raised, SaveError)
+        assert "cannot write save_to: not a regular file" in str(raised)
+        assert unread(reader) == b""
+    finally:
+        os.close(reader)
+    assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+    assert mode(fifo) == 0o664
+
+
 def test_file_appearing_after_the_check_is_refused(repo):
     target = resolve_save_to(str(repo), "docs/race.md", False)
     target.path.write_bytes(b"raced")
@@ -469,6 +532,16 @@ def test_write_file_closes_every_descriptor(repo, outside):
     with pytest.raises(SaveError, match="hard link"):
         save(repo, "docs/b.md", b"new", overwrite=True)
     assert open_descriptors() == before
+    os.mkfifo(repo / "docs" / "pipe")
+    assert isinstance(overwrite_without_blocking(repo, "docs/pipe"), SaveError)
+    assert open_descriptors() == before
+    reader = os.open(repo / "docs" / "pipe", os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        before = open_descriptors()
+        assert isinstance(overwrite_without_blocking(repo, "docs/pipe"), SaveError)
+        assert open_descriptors() == before
+    finally:
+        os.close(reader)
 
 
 def test_outside_a_git_repo_is_an_error(tmp_path):
