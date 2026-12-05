@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: open
+status: completed
 created: 2026-12-04
 priority: could-have
 ---
