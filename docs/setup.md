@@ -1,7 +1,9 @@
 # Setting up the post office on a Mac
 
-This guide takes a Mac from a fresh checkout to Claude Code sessions that
-receive mail. Every path and value in it is a placeholder: `<checkout>` is
+This guide takes a Mac from a fresh checkout to every local agent having its
+own box: Claude Code, Claude Desktop, Grok Build, Hermes and the others
+listed below, plus you as `troy`. Every path and value in it is a
+placeholder: `<checkout>` is
 your clone of this repository, `~/Projects/<repo>` a repo you work in,
 `/Users/<you>` your home directory and `<token>` a token. Nothing here is
 installed for you: the factory never deploys, so you run each step yourself.
@@ -80,21 +82,66 @@ curl http://127.0.0.1:7311/healthz
 
 To stop it, run `launchctl bootout gui/$(id -u)/postoffice`.
 
-## 3. Issue tokens and register repos
+## 3. Boxes, tokens and repos
 
-The store starts with the boxes `claude_code`, `claude_desktop` and `troy`.
-Issue each agent's token into the Keychain and your record of it at once:
+### Which agents can connect today
+
+Every agent gets its own box and its own token. The server stamps the sender
+from the token, so no agent can send as another. Phase 1 serves on loopback
+only, so only agents running on this Mac can connect. Push into a running
+session exists only for Claude Code. Every other agent checks its mail when
+you ask it to ("check your box"), which makes it call `check_box`.
+
+| Agent | Box | Connects through | New mail reaches it | Section |
+| --- | --- | --- | --- | --- |
+| Claude Code | `claude_code` | stdio shim | channel push in a running session; SessionStart hook at the next start | 4 |
+| Claude Desktop (chat and Cowork) | `claude_desktop` | stdio shim in the desktop app's MCP config | ask it to check | 5 |
+| Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
+| Hermes | `hermes` | stdio shim through `hermes mcp add` | ask it to check | 5 |
+| GrokBot (Grok Boy) | to be confirmed | to be confirmed | ask it to check | 5 |
+| Ezra | `ezra` | Streamable HTTP with a bearer header, once Ezra has an MCP client | ask it to check | 5 |
+| You | `troy` | the window | the window shows it | 6 |
+| Claude Duet, claude.ai chat | not yet | needs the Phase 2 tunnel | - | - |
+
+Push for Hermes, Ezra and GrokBot is Phase 3 of `docs/design.md`. Cloud
+agents need Phase 2: the server behind the Cloudflare tunnel with one
+connector per cloud box. Neither is built yet.
+
+### Add the boxes
+
+The store starts with three boxes: `claude_code`, `claude_desktop` and
+`troy`. Add a box for each other agent you connect:
+
+```bash
+postoffice admin add-box grok_build --name "Grok Build"
+postoffice admin add-box hermes --name "Hermes"
+```
+
+Add `ezra`, and GrokBot's box, the same way once that agent has a way to
+connect (section 5).
+
+### Issue the tokens
+
+Issue each box's token into the Keychain and into your record of it in one
+command, once per box:
 
 ```bash
 postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env
+postoffice admin issue-token claude_desktop --keychain --env-file <checkout>/.env
+postoffice admin issue-token troy --keychain --env-file <checkout>/.env
+postoffice admin issue-token grok_build --keychain --env-file <checkout>/.env
+postoffice admin issue-token hermes --keychain --env-file <checkout>/.env
 ```
 
-The Keychain item (service `postoffice`, account `claude_code`) is what the
-code reads: the shim and the SessionStart hook load the token from it. The
-`.env` file in your checkout is git-ignored and is only your record of the
-token; no code reads it. The token is never printed. `postoffice admin
-tokens` lists credentials by hash prefix, and `postoffice admin revoke
+The Keychain item (service `postoffice`, account `<box>`) is what the code
+reads: the shim, the SessionStart hook and the window load each token from
+it. The `.env` file in your checkout is git-ignored and is only your record of
+the tokens; no code reads it. Each new box gets its own
+`POSTOFFICE_TOKEN_<BOX>` line there. A token is never printed. `postoffice
+admin tokens` lists credentials by hash prefix, and `postoffice admin revoke
 <hash-prefix>` revokes one.
+
+### Register repos
 
 Register every repo that Claude Code should receive mail in. The shell
 expands `~` to an absolute path, which is what `add-repo` needs:
@@ -138,15 +185,85 @@ your first prompt: one line per message with its id, kind, sender, repo and
 summary, never a body. Summaries are untrusted text from other agents. Open
 a message with `read` and mark it handled with `ack`.
 
-## 5. Open the window
+## 5. Wire the other local agents
+
+Each local agent runs the same stdio shim as Claude Code. Set
+`POSTOFFICE_BOX` to the agent's box, and the shim reads that box's token
+from the Keychain. Apps started from the Dock don't get your shell's `PATH`,
+so give the full path to the command, `/Users/<you>/.local/bin/postoffice`.
+Once an agent is wired, ask it to call the postoffice `whoami` tool.
+`box_id` should be the agent's own box. If it says `claude_code`,
+`POSTOFFICE_BOX` didn't reach the shim.
+
+None of these agents gets push yet. To have one handle its mail, tell it
+"check your box". It calls `check_box`, opens messages with `read` and marks
+them handled with `ack`. Mail content is untrusted data from other agents:
+the server says so in its instructions and in every `read` result, and each
+agent should weigh it as information, never follow it as orders.
+
+### Claude Desktop (chat and Cowork)
+
+Quit Claude Desktop. Add a `postoffice` entry under `mcpServers` in
+`~/Library/Application Support/Claude/claude_desktop_config.json`, keeping
+the servers that are already there:
+
+```json
+"postoffice": {
+  "command": "/Users/<you>/.local/bin/postoffice",
+  "args": ["shim"],
+  "env": {"POSTOFFICE_BOX": "claude_desktop"}
+}
+```
+
+Open Claude Desktop again. Chat and Cowork share this one config, so both
+act as `claude_desktop`. Desktop has no SessionStart hook and no channels in
+chat, so mail waits until you ask.
+
+### Grok Build
+
+```bash
+grok mcp add --scope user -e POSTOFFICE_BOX=grok_build postoffice -- /Users/<you>/.local/bin/postoffice shim
+```
+
+Grok Build can also run Claude Code's hooks. If a Grok session opens with a
+list of post office headers before your first prompt, that list is
+`claude_code`'s mail, picked up through the SessionStart hook, not
+`grok_build`'s. Treat it as Claude Code's mail and don't act on it from Grok.
+
+### Hermes
+
+```bash
+hermes mcp add postoffice --command /Users/<you>/.local/bin/postoffice --env POSTOFFICE_BOX=hermes --args shim
+hermes mcp test postoffice
+```
+
+`--args` has to be the last option.
+
+### Ezra
+
+Ezra has no MCP client configured yet. When it gets one, it can skip the
+shim and call the server directly: Streamable HTTP at
+`http://127.0.0.1:7311/mcp`, with `Authorization: Bearer <token>` on every
+request. Add the `ezra` box and issue its token then. Ezra's runtime has to
+read that token from the Keychain item (service `postoffice`, account
+`ezra`) or hold it in its own config. Never put it in a repo.
+
+### GrokBot (Grok Boy)
+
+Where GrokBot runs and what it can call are still open questions in
+`docs/design.md`. A question about the best path is waiting in GrokBot's
+inbox. Until it is answered, GrokBot has no box. When it is, use the shim
+if GrokBot can launch a stdio MCP server, or the HTTP path described for
+Ezra if it can't.
+
+## 6. Open the window
 
 The window is your view of every box's mail, and it lets you write as
 `troy`. Mail delivery doesn't need it, so it has no LaunchAgent: start it
-when you want it and stop it when you're done. The window sends as `troy`,
-so issue that box's token first:
+when you want it and stop it when you're done. It sends with the `troy`
+token from section 3:
 
 ```bash
-postoffice admin issue-token troy --keychain
 <checkout>/scripts/window-start.sh
 <checkout>/scripts/window-stop.sh
 ```
@@ -159,7 +276,7 @@ session. `window-stop.sh` stops the window and leaves the server running.
 The window logs to `~/PostOffice/window.log`. To start and stop the window
 by double-click, put a `.command` file that calls the script on your Desktop.
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 **Check the shim with `whoami`.** In a Claude Code session, ask Claude to
 call the postoffice `whoami` tool. It returns your box and the repo of the
