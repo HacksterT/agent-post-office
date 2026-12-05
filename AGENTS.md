@@ -200,7 +200,9 @@ without `overwrite`, for agent and tool configuration files: `.mcp.json`,
 refused inline. `overwrite` replaces an
 existing file's content and drops its execute, setuid, setgid and sticky bits
 (its mode is masked with 0o644), while new files get the usual mode. It
-refuses a file with more than one hard link, leaving it unchanged. A task
+refuses a file with more than one hard link, leaving it unchanged, and
+refuses, unchanged and without blocking, an overwrite target that is not a
+regular file (a FIFO, socket or device). A task
 `send` the server answers with `repo_required` asks the human for the repo by
 elicitation when the client supports it, then retries once.
 
