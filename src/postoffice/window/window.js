@@ -10,6 +10,14 @@
   let epoch = 0;
   let opener = null;
   let letterToken = 0;
+  let currentLetter = null;
+  let csrf = null;
+  let canSend = false;
+  let sendReason = "";
+  let inReplyTo = null;
+  let composeOpener = null;
+  let composeToken = 0;
+  let sending = false;
 
   function asText(value) {
     if (value == null) return "";
@@ -35,12 +43,16 @@
     banner.hidden = false;
   }
 
+  const SESSION_ENDED = "Session ended: open the link postoffice window printed.";
+  const STOPPED = "The window server stopped answering.";
+  const SUMMARY_MAX = 200;
+
   function showSession() {
-    showBanner("Session ended: open the link postoffice window printed.");
+    showBanner(SESSION_ENDED);
   }
 
   function showStopped() {
-    showBanner("The window server stopped answering.");
+    showBanner(STOPPED);
   }
 
   function clearBanner() {
@@ -479,6 +491,7 @@
   }
 
   function renderLetter(message) {
+    currentLetter = message;
     const dialog = document.getElementById("letter");
     if (dialog.open) document.getElementById("letter-close").focus();
     document.getElementById("letter-title").textContent = asText(message.summary);
@@ -563,8 +576,8 @@
     }
   }
 
-  function focusableButtons(dialog) {
-    const nodes = dialog.querySelectorAll("button");
+  function focusableControls(dialog) {
+    const nodes = dialog.querySelectorAll("button, input, select, textarea");
     const items = [];
     for (let index = 0; index < nodes.length; index += 1) {
       if (!nodes[index].disabled) items.push(nodes[index]);
@@ -572,24 +585,10 @@
     return items;
   }
 
-  function bindDialog() {
-    const dialog = document.getElementById("letter");
-    document.getElementById("letter-close").addEventListener("click", function () {
-      dialog.close();
-    });
-    dialog.addEventListener("close", function () {
-      document.getElementById("columns").inert = false;
-      document.getElementById("plate").inert = false;
-      letterToken += 1;
-      const target =
-        opener !== null && opener.isConnected
-          ? opener
-          : document.getElementById("columns");
-      target.focus();
-    });
+  function trapTab(dialog) {
     dialog.addEventListener("keydown", function (event) {
       if (event.key !== "Tab" || !dialog.open) return;
-      const items = focusableButtons(dialog);
+      const items = focusableControls(dialog);
       if (items.length === 0) return;
       const first = items[0];
       const last = items[items.length - 1];
@@ -601,6 +600,304 @@
         first.focus();
       }
     });
+  }
+
+  function bindDialog() {
+    const dialog = document.getElementById("letter");
+    document.getElementById("letter-close").addEventListener("click", function () {
+      dialog.close();
+    });
+    document.getElementById("letter-reply").addEventListener("click", function () {
+      if (currentLetter === null) return;
+      const prefill = replyFrom(currentLetter);
+      composeOpener = opener;
+      dialog.close();
+      openCompose(prefill);
+    });
+    dialog.addEventListener("close", function () {
+      document.getElementById("columns").inert = false;
+      document.getElementById("plate").inert = false;
+      letterToken += 1;
+      const target =
+        opener !== null && opener.isConnected
+          ? opener
+          : document.getElementById("columns");
+      target.focus();
+    });
+    trapTab(dialog);
+  }
+
+  function syncPen() {
+    const text = canSend ? "" : sendReason;
+    const write = document.getElementById("compose-open");
+    const reply = document.getElementById("letter-reply");
+    write.disabled = !canSend;
+    reply.disabled = !canSend;
+    write.title = text;
+    reply.title = text;
+    const reason = document.getElementById("compose-reason");
+    reason.textContent = text;
+    reason.hidden = text === "";
+  }
+
+  function applySendState(state) {
+    csrf = typeof state.csrf === "string" && state.csrf !== "" ? state.csrf : null;
+    canSend = csrf !== null && state.can_send === true;
+    sendReason = typeof state.reason === "string" ? state.reason : "";
+    syncPen();
+  }
+
+  function loadSession() {
+    fetch("/api/session")
+      .then(function (response) {
+        if (response.status === 401) {
+          showSession();
+          return null;
+        }
+        if (!response.ok) {
+          showStopped();
+          return null;
+        }
+        return response.json().then(applySendState);
+      })
+      .catch(function () {
+        showStopped();
+      });
+  }
+
+  function codePoints(value) {
+    return Array.from(value);
+  }
+
+  function replyFrom(message) {
+    const summary = "Re: " + asText(message.summary);
+    return {
+      to: asText(message.sender_box),
+      repo: typeof message.repo_id === "string" ? message.repo_id : "",
+      kind: message.kind === "task" ? "task" : "note",
+      summary: codePoints(summary).slice(0, SUMMARY_MAX).join(""),
+      inReplyTo: asText(message.message_id),
+    };
+  }
+
+  function addOption(select, value, label) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.append(option);
+  }
+
+  // A value the lists lack (an inactive sender, say) is added, never
+  // silently swapped for the first choice; the server judges it.
+  function chooseOption(select, value) {
+    for (let index = 0; index < select.options.length; index += 1) {
+      if (select.options[index].value === value) {
+        select.value = value;
+        return;
+      }
+    }
+    addOption(select, value, value);
+    select.value = value;
+  }
+
+  function fillBoxes(boxList) {
+    const select = document.getElementById("compose-to");
+    clearChildren(select);
+    for (let index = 0; index < boxList.length; index += 1) {
+      const box = boxList[index];
+      const boxId = asText(box.box_id);
+      addOption(select, boxId, asText(box.display_name) + " (" + boxId + ")");
+    }
+  }
+
+  function fillRepos(repoList) {
+    const select = document.getElementById("compose-repo");
+    clearChildren(select);
+    addOption(select, "", "none");
+    for (let index = 0; index < repoList.length; index += 1) {
+      const repo = repoList[index];
+      const repoId = asText(repo.repo_id);
+      const about = asText(repo.description);
+      addOption(select, repoId, about === "" ? repoId : repoId + " (" + about + ")");
+    }
+  }
+
+  function updateCount() {
+    const summary = document.getElementById("compose-summary");
+    document.getElementById("compose-count").textContent =
+      codePoints(summary.value).length + "/" + SUMMARY_MAX;
+  }
+
+  function showComposeError(text) {
+    const error = document.getElementById("compose-error");
+    error.textContent = text;
+    error.hidden = false;
+  }
+
+  function clearComposeError() {
+    const error = document.getElementById("compose-error");
+    error.textContent = "";
+    error.hidden = true;
+  }
+
+  function resetCompose() {
+    document.getElementById("compose-form").reset();
+    inReplyTo = null;
+    const line = document.getElementById("compose-reply");
+    line.textContent = "";
+    line.hidden = true;
+    clearComposeError();
+    updateCount();
+  }
+
+  function applyPrefill(prefill) {
+    chooseOption(document.getElementById("compose-to"), prefill.to);
+    chooseOption(document.getElementById("compose-repo"), prefill.repo);
+    document.getElementById("compose-kind").value = prefill.kind;
+    document.getElementById("compose-summary").value = prefill.summary;
+    inReplyTo = prefill.inReplyTo;
+    const line = document.getElementById("compose-reply");
+    line.textContent = "In reply to " + prefill.inReplyTo;
+    line.hidden = false;
+    updateCount();
+  }
+
+  async function openCompose(prefill) {
+    if (!canSend) return;
+    const token = ++composeToken;
+    let pair;
+    try {
+      pair = await Promise.all([fetch("/api/boxes"), fetch("/api/repos")]);
+    } catch (error) {
+      if (token === composeToken) showStopped();
+      return;
+    }
+    if (token !== composeToken) return;
+    if (isDenied(pair[0]) || isDenied(pair[1])) {
+      showSession();
+      return;
+    }
+    if (!isOk(pair[0]) || !isOk(pair[1])) {
+      showStopped();
+      return;
+    }
+    let boxList;
+    let repoList;
+    try {
+      boxList = await pair[0].json();
+      repoList = await pair[1].json();
+    } catch (error) {
+      if (token === composeToken) showStopped();
+      return;
+    }
+    const dialog = document.getElementById("compose");
+    if (token !== composeToken || dialog.open) return;
+    resetCompose();
+    fillBoxes(boxList);
+    fillRepos(repoList);
+    if (prefill !== null) applyPrefill(prefill);
+    document.getElementById("columns").inert = true;
+    document.getElementById("plate").inert = true;
+    dialog.showModal();
+    const first = prefill === null ? "compose-to" : "compose-body";
+    document.getElementById(first).focus();
+  }
+
+  async function sendLetter() {
+    if (sending || csrf === null) return;
+    const repo = document.getElementById("compose-repo").value;
+    const payload = {
+      to: document.getElementById("compose-to").value,
+      kind: document.getElementById("compose-kind").value,
+      summary: document.getElementById("compose-summary").value,
+      text: document.getElementById("compose-body").value,
+      repo: repo === "" ? null : repo,
+      in_reply_to: inReplyTo,
+    };
+    const button = document.getElementById("compose-send");
+    sending = true;
+    button.disabled = true;
+    clearComposeError();
+    let response = null;
+    try {
+      response = await fetch("/api/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Window-CSRF": csrf },
+        body: JSON.stringify(payload),
+      });
+    } catch (error) {
+      response = null;
+    }
+    sending = false;
+    button.disabled = false;
+    if (response === null) {
+      showComposeError(STOPPED);
+      return;
+    }
+    if (response.ok) {
+      document.getElementById("compose").close();
+      resetCompose();
+      return;
+    }
+    if (response.status === 401) {
+      showSession();
+      showComposeError(SESSION_ENDED);
+      return;
+    }
+    if (response.status === 403) {
+      showComposeError("Refused.");
+      return;
+    }
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch (error) {
+      answer = null;
+    }
+    const known = response.status === 400 || response.status === 503;
+    if (!known || answer === null || typeof answer.error !== "string") {
+      showComposeError(STOPPED);
+      return;
+    }
+    showComposeError(answer.error);
+    if (Array.isArray(answer.repos)) {
+      const repoList = [];
+      for (let index = 0; index < answer.repos.length; index += 1) {
+        repoList.push({ repo_id: answer.repos[index], description: null });
+      }
+      fillRepos(repoList);
+      document.getElementById("compose-repo").focus();
+    }
+  }
+
+  function bindCompose() {
+    const dialog = document.getElementById("compose");
+    const write = document.getElementById("compose-open");
+    write.addEventListener("click", function () {
+      composeOpener = write;
+      openCompose(null);
+    });
+    document.getElementById("compose-cancel").addEventListener("click", function () {
+      dialog.close();
+    });
+    document.getElementById("compose-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      sendLetter();
+    });
+    document
+      .getElementById("compose-summary")
+      .addEventListener("input", updateCount);
+    dialog.addEventListener("close", function () {
+      document.getElementById("columns").inert = false;
+      document.getElementById("plate").inert = false;
+      composeToken += 1;
+      const target =
+        composeOpener !== null && composeOpener.isConnected
+          ? composeOpener
+          : document.getElementById("columns");
+      target.focus();
+    });
+    trapTab(dialog);
   }
 
   function isDenied(response) {
@@ -641,6 +938,8 @@
 
   function boot() {
     bindDialog();
+    bindCompose();
+    loadSession();
     const boxesRequest = fetch("/api/boxes").then(identity, failed);
     const mailRequest = fetch("/api/mail").then(identity, failed);
     Promise.all([boxesRequest, mailRequest])

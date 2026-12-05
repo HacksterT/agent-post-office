@@ -9,13 +9,47 @@
 <body>
 <header id="plate">
 <h1>Agent Post Office</h1>
+<div id="pen">
+<button type="button" id="compose-open" disabled>Write a letter</button>
+<span id="compose-reason" hidden></span>
+</div>
 </header>
 <div id="banner" role="alert" hidden></div>
 <div id="columns" tabindex="-1"></div>
 <dialog id="letter" role="dialog" aria-modal="true" aria-labelledby="letter-title">
 <h2 id="letter-title"></h2>
+<div id="letter-actions">
+<button type="button" id="letter-reply" disabled>Reply</button>
 <button type="button" id="letter-close">Close</button>
+</div>
 <div id="letter-body"></div>
+</dialog>
+<dialog id="compose" role="dialog" aria-modal="true" aria-labelledby="compose-title">
+<h2 id="compose-title">Write a letter</h2>
+<form id="compose-form" method="dialog">
+<p id="compose-reply" hidden></p>
+<label for="compose-to">To</label>
+<select id="compose-to" required></select>
+<label for="compose-repo">Repo</label>
+<select id="compose-repo"></select>
+<label for="compose-kind">Kind</label>
+<select id="compose-kind">
+<option value="note">note</option>
+<option value="task">task</option>
+</select>
+<label for="compose-summary">Summary</label>
+<div class="compose-line">
+<input type="text" id="compose-summary" maxlength="200" required autocomplete="off" aria-describedby="compose-count">
+<span id="compose-count">0/200</span>
+</div>
+<label for="compose-body">Body</label>
+<textarea id="compose-body" rows="10"></textarea>
+<p id="compose-error" role="alert" hidden></p>
+<div id="compose-actions">
+<button type="submit" id="compose-send">Send</button>
+<button type="button" id="compose-cancel">Cancel</button>
+</div>
+</form>
 </dialog>
 </body>
 </html>
