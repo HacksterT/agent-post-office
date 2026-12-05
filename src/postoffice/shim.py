@@ -90,18 +90,18 @@ SAVE_TO_DOC = (
     " content. The parent directory must exist, the path must stay inside the"
     " repo and outside any `.git` directory, at any depth, and an existing file"
     " is replaced only with `overwrite: true`. Agent and tool configuration files are refused, with"
-    " or without `overwrite`: `.mcp.json`, `.envrc`, `.husky/` and"
-    " `.github/workflows/` at the top level, and `.claude/`, `CLAUDE.md` and"
-    f" `AGENTS.md` at any depth. Without `save_to`, files over {INLINE_MAX_BYTES}"
+    " or without `overwrite`: `.mcp.json`, `.husky/` and `.github/workflows/`"
+    " at the top level, and `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md`"
+    f" at any depth. Without `save_to`, files over {INLINE_MAX_BYTES}"
     " bytes are not returned inline: fetch them with `save_to`."
 )
 PROTECTED_DIRS = ((".husky",), (".github", "workflows"))
-PROTECTED_FILES = (".mcp.json", ".envrc")
+PROTECTED_FILES = (".mcp.json",)
 PROTECTED_DIR_NAMES = (".claude",)
-PROTECTED_NAMES = ("claude.md", "agents.md")
+PROTECTED_NAMES = (".envrc", "claude.md", "agents.md")
 PROTECTED_LIST = (
-    ".mcp.json, .envrc, .husky/ and .github/workflows/ at the top level;"
-    " .claude/, CLAUDE.md and AGENTS.md at any depth"
+    ".mcp.json, .husky/ and .github/workflows/ at the top level;"
+    " .envrc, .claude/, CLAUDE.md and AGENTS.md at any depth"
 )
 ELICIT_MESSAGE = "Which repo is this task for?"
 CANCELLED = "send cancelled: no repo chosen"
@@ -143,10 +143,28 @@ def git(*args: str, cwd: str | None = None) -> str | None:
     return result.stdout.strip() or None
 
 
+def strip_userinfo(remote: str) -> str:
+    """Remove the userinfo from a `scheme://` remote; return any other as is.
+
+    The userinfo is the authority up to and including its last `@`, so a
+    password holding a literal `@` goes too. Everything else is kept byte for
+    byte, and a remote without userinfo comes back unchanged.
+    """
+    scheme, sep, rest = remote.partition("://")
+    if not sep:
+        return remote
+    end = min((i for i in map(rest.find, "/?#") if i != -1), default=len(rest))
+    at = rest.rfind("@", 0, end)
+    if at == -1:
+        return remote
+    return scheme + sep + rest[at + 1 :]
+
+
 def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
     """Return the git top level and the repo headers for it.
 
-    Git runs in `cwd`, by default the working directory.
+    Git runs in `cwd`, by default the working directory. The `origin` URL is
+    sent with its userinfo removed (`strip_userinfo`).
     """
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
     if top is None:
@@ -154,7 +172,7 @@ def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
     headers = {REPO_PATH_HEADER: top}
     remote = git("remote", "get-url", "origin", cwd=cwd)
     if remote is not None:
-        headers[REPO_REMOTE_HEADER] = remote
+        headers[REPO_REMOTE_HEADER] = strip_userinfo(remote)
     return top, headers
 
 
@@ -191,8 +209,8 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
     every symlink resolved, must lie inside the real top level; neither it
     nor `save_to` as given may have a `.git` component at any depth; it must
     lie outside the protected agent and tool configuration files
-    (`.mcp.json`, `.envrc`, `.husky/` and `.github/workflows/` at the top
-    level; `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth), its parent
+    (`.mcp.json`, `.husky/` and `.github/workflows/` at the top level;
+    `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth), its parent
     directory must exist, it must not be a directory, and it must not exist
     unless `overwrite` is true.
     """
@@ -229,7 +247,9 @@ def write_file(target: Path, data: bytes, overwrite: bool) -> None:
     Without `overwrite` the file is created exclusively, so one that appeared
     since `resolve_save_to` is refused. With `overwrite` an existing file's
     mode is masked with 0o644 before it is truncated, so received content is
-    never left executable; a new file gets the usual mode either way.
+    never left executable; a new file gets the usual mode either way. With
+    `overwrite` an existing file with more than one hard link is refused
+    before anything is changed, since another of its names may be protected.
     """
     flags = os.O_WRONLY | os.O_NOFOLLOW
     try:
@@ -240,7 +260,11 @@ def write_file(target: Path, data: bytes, overwrite: bool) -> None:
                 raise
             fd = os.open(target, flags)
             try:
-                os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) & 0o644)
+                existing = os.fstat(fd)
+                if existing.st_nlink > 1:
+                    os.close(fd)
+                    raise SaveError("save_to has more than one hard link; refused")
+                os.fchmod(fd, stat.S_IMODE(existing.st_mode) & 0o644)
                 os.ftruncate(fd, 0)
             except OSError:
                 os.close(fd)

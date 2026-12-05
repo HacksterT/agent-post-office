@@ -351,14 +351,13 @@ def blob_visible_to(
     """Return the sender_box to show `box_id` for a blob, or None if it can't see it.
 
     That is the sender of the newest message `box_id` has a delivery of whose
-    parts carry the blob's url; failing that, `box_id` itself when it
-    uploaded the blob. A malformed or unknown id gives None.
+    parts carry the blob's url; failing that, `box_id` itself when it is one
+    of the blob's uploaders (blob_uploads). A malformed or unknown id gives
+    None, as does a stored blob `box_id` neither uploaded nor received.
     """
     if not isinstance(blob_id, str) or BLOB_ID_PATTERN.fullmatch(blob_id) is None:
         return None
-    blob = conn.execute(
-        "SELECT uploaded_by FROM blobs WHERE blob_id = ?", (blob_id,)
-    ).fetchone()
+    blob = conn.execute("SELECT 1 FROM blobs WHERE blob_id = ?", (blob_id,)).fetchone()
     if blob is None:
         return None
     row = conn.execute(
@@ -371,7 +370,41 @@ def blob_visible_to(
     if row is not None:
         sender_box: str = row[0]
         return sender_box
-    return box_id if blob[0] == box_id else None
+    return box_id if blob_upload(conn, box_id, blob_id) is not None else None
+
+
+def blob_upload(
+    conn: sqlite3.Connection, box_id: str, blob_id: str
+) -> tuple[str, str] | None:
+    """Return the filename and media type `box_id` uploaded a blob with, or None."""
+    row = conn.execute(
+        "SELECT filename, media_type FROM blob_uploads"
+        " WHERE blob_id = ? AND box_id = ?",
+        (blob_id, box_id),
+    ).fetchone()
+    return None if row is None else (row[0], row[1])
+
+
+def blob_names(
+    conn: sqlite3.Connection, sender_box: str, blob_id: str
+) -> tuple[str, str] | None:
+    """Return the filename and media type to show for a blob from `sender_box`.
+
+    That is `sender_box`'s own upload of it; failing that (a forward), the
+    blobs row's when its first uploader is the blob's only uploader. With
+    another uploader on record the blobs row could name a box outside the
+    forward's chain, so that gives None, as does an unknown blob.
+    """
+    upload = blob_upload(conn, sender_box, blob_id)
+    if upload is not None:
+        return upload
+    row = conn.execute(
+        "SELECT filename, media_type FROM blobs b WHERE blob_id = ?"
+        " AND NOT EXISTS (SELECT 1 FROM blob_uploads u"
+        " WHERE u.blob_id = b.blob_id AND u.box_id != b.uploaded_by)",
+        (blob_id,),
+    ).fetchone()
+    return None if row is None else (row[0], row[1])
 
 
 def send(
@@ -647,32 +680,32 @@ def mark_notified(conn: sqlite3.Connection, box_id: str, message_id: str) -> boo
     return cursor.rowcount > 0
 
 
-def _blob_part(conn: sqlite3.Connection, part: Any) -> Any:
+def _blob_part(conn: sqlite3.Connection, sender_box: str, part: Any) -> Any:
     """Return `part` with its blob's filename, mediaType and size filled in.
 
     Only a part whose url names a stored blob changes, and only in a copy.
     Values the sender gave are kept, except `metadata.size_bytes`, which
-    always comes from `blobs`.
+    always comes from `blobs`. A missing filename and mediaType come from
+    `blob_names` for `sender_box`, and stay missing when it gives None.
     """
     url = part.get("url") if isinstance(part, dict) else None
     match = BLOB_URL_PATTERN.fullmatch(url) if isinstance(url, str) else None
     if match is None:
         return part
     blob = conn.execute(
-        "SELECT filename, media_type, size_bytes FROM blobs WHERE blob_id = ?",
-        (match.group(1),),
+        "SELECT size_bytes FROM blobs WHERE blob_id = ?", (match.group(1),)
     ).fetchone()
     if blob is None:
         return part
-    filename, media_type, size_bytes = blob
+    names = blob_names(conn, sender_box, match.group(1))
+    filled = {} if names is None else {"filename": names[0], "mediaType": names[1]}
     metadata = part.get("metadata")
     return {
+        **filled,
         **part,
-        "filename": part.get("filename", filename),
-        "mediaType": part.get("mediaType", media_type),
         "metadata": {
             **(metadata if isinstance(metadata, dict) else {}),
-            "size_bytes": size_bytes,
+            "size_bytes": blob[0],
         },
     }
 
@@ -691,7 +724,7 @@ def _envelope(conn: sqlite3.Connection, row: tuple[Any, ...]) -> Envelope:
         kind=row[6],
         repo_id=row[7],
         summary=row[8],
-        parts=[_blob_part(conn, part) for part in json.loads(row[9])],
+        parts=[_blob_part(conn, row[4], part) for part in json.loads(row[9])],
         task_state=row[10],
         response_expected=None if row[11] is None else bool(row[11]),
         created_at=row[12],

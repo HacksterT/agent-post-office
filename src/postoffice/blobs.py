@@ -35,6 +35,9 @@ SEPARATOR_PATTERN = re.compile(r"[/\\]")
 # A temp file's name starts with a dot, so it is never a 64-hex blob id.
 TEMP_PREFIX = ".tmp-"
 STORE_UNAVAILABLE = "file store unavailable"
+# What `get` shows when mail.blob_names has no name it may show: the blob id
+# as filename, and the type every stored blob fits (UTF-8 text).
+UNNAMED_MEDIA_TYPE = "text/plain"
 
 
 class FileMeta(TypedDict):
@@ -122,7 +125,9 @@ def put(
     The input is checked before anything under blobs/ is touched: at most
     FILE_MAX_BYTES, an allowed media type, a usable base name, strict UTF-8,
     and no secret pattern in the text or the base name. Identical content is
-    stored once; its first uploader, filename and media type are kept.
+    stored once, but every box that uploads it is recorded in blob_uploads
+    with its own filename and media type; a repeat upload by the same box
+    replaces that box's filename and media type with the latest.
     A filesystem failure raises MailError(STORE_UNAVAILABLE). Doesn't commit
     or audit.
     """
@@ -158,6 +163,13 @@ def put(
         " uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (blob_id, name, media_type, len(data), box, db.utc_now()),
     )
+    conn.execute(
+        "INSERT INTO blob_uploads (blob_id, box_id, filename, media_type,"
+        " created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (blob_id, box_id)"
+        " DO UPDATE SET filename = excluded.filename,"
+        " media_type = excluded.media_type",
+        (blob_id, box, name, media_type, db.utc_now()),
+    )
     return blob_id
 
 
@@ -169,17 +181,24 @@ def get(
 ) -> tuple[FileMeta, bytes]:
     """Return a blob `box` may see, with its stored metadata and bytes.
 
-    Raises MailError(NOT_FOUND) for a malformed, unknown or invisible id and
-    for a blob whose file is missing, and MailError(STORE_UNAVAILABLE) for
-    any other filesystem failure reading it. Doesn't commit or audit.
+    The filename and media type are `box`'s own when it uploaded the blob,
+    else mail.blob_names for the sender shown, else the blob id and
+    UNNAMED_MEDIA_TYPE. Raises MailError(NOT_FOUND) for a malformed, unknown
+    or invisible id and for a blob whose file is missing, and
+    MailError(STORE_UNAVAILABLE) for any other filesystem failure reading it.
+    Doesn't commit or audit.
     """
     sender_box = mail.blob_visible_to(conn, box, blob_id)
     if sender_box is None:
         raise mail.MailError(mail.NOT_FOUND)
-    filename, media_type, size_bytes = conn.execute(
-        "SELECT filename, media_type, size_bytes FROM blobs WHERE blob_id = ?",
-        (blob_id,),
+    (size_bytes,) = conn.execute(
+        "SELECT size_bytes FROM blobs WHERE blob_id = ?", (blob_id,)
     ).fetchone()
+    filename, media_type = (
+        mail.blob_upload(conn, box, blob_id)
+        or mail.blob_names(conn, sender_box, blob_id)
+        or (blob_id, UNNAMED_MEDIA_TYPE)
+    )
     try:
         data = (blob_dir(home) / blob_id).read_bytes()
     except FileNotFoundError:
