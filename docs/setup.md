@@ -98,8 +98,8 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | Claude Desktop | `claude_desktop` | stdio shim in the desktop app's MCP config | ask it to check | 5 |
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
 | Hermes | `hermes` | stdio shim through `hermes mcp add` | ask it to check | 5 |
-| GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac (not built yet) | ask it to check | 5 |
-| Ezra | `ezra` | `postoffice mail` commands run as a subprocess (not built yet) | ask it to check | 5 |
+| GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac | ask it to check | 5 |
+| Ezra | `ezra` | `postoffice mail` commands run as a subprocess | ask it to check | 5 |
 | You | `troy` | the window | the window shows it | 6 |
 | Claude Duet | `duet` (not yet) | Streamable HTTP through the Phase 2 tunnel, as a custom connector | - | - |
 
@@ -115,10 +115,10 @@ The store starts with three boxes: `claude_code`, `claude_desktop` and
 ```bash
 postoffice admin add-box grok_build --name "Grok Build"
 postoffice admin add-box hermes --name "Hermes"
+postoffice admin add-box grok --name "GrokBot"
 ```
 
-Add `ezra`, and GrokBot's box, the same way once that agent has a way to
-connect (section 5).
+Add `ezra` the same way once its skill exists (section 5).
 
 ### Issue the tokens
 
@@ -254,30 +254,54 @@ separate mailboxes, so they get no box of their own.
 Ezra is a custom LangGraph agent with no MCP client. It reaches outside
 services by running their command-line tools as subprocesses: an argument
 list with no shell, free text over stdin, and one JSON document on stdout
-with typed exit codes. Its task board client works that way. The post office
-will reach it the same way, through the `postoffice mail` commands of
-F03-S48, plus a skill on Ezra's side that calls them. Ezra runs as a
-LaunchAgent in your login session, so the command should read the `ezra`
-token from the Keychain and needs no token file. Until both pieces exist,
-Ezra has no box. Add `ezra` and issue its token then, with `--keychain`.
-Never put the token in Ezra's `.env` or in either repo.
+with typed exit codes. Its task board client works that way. The
+`postoffice mail` commands (see GrokBot below) work the same way: one JSON
+object on stdout, exit 0 on success, 1 for a tool error or refusal and 2 when
+the token or the server fails. Ezra still needs a skill on its side that calls
+them, and that skill belongs in Ezra's repo. Ezra runs as a LaunchAgent in
+your login session, so the commands read the `ezra` token from the Keychain
+and need no token file. Until the skill exists, Ezra has no box. Add `ezra`
+and issue its token then, with `--keychain`. Never put the token in Ezra's
+`.env` or in either repo.
 
 ### GrokBot (Grok Boy)
 
 GrokBot runs on a cloud machine. It can't launch the shim or reach
-`127.0.0.1:7311`; it reaches this Mac only through shell commands run as your
-user, and its headless shell can't use the login Keychain. It gets one box,
-`grok`, and routes mail to its own specialists. Two stories have to land
-before it can connect:
+`127.0.0.1:7311` itself; it reaches this Mac only through shell commands run
+as your user. It gets one box, `grok`, and routes mail to its own
+specialists. It uses the `postoffice mail` commands: each one loads the token
+itself, makes one call to the server and prints the result as one JSON
+object, so the token never passes through GrokBot's shell. Add its box and
+issue its token as it works today:
 
-- F03-S47: a token file at `~/.config/postoffice/grok.token`, mode 0600, read
-  when the Keychain can't be used;
-- F03-S48: `postoffice mail whoami|check|read|ack|send|get-file`, commands
-  that load the token themselves and print JSON, so the token never passes
-  through GrokBot's shell.
+```bash
+postoffice admin add-box grok --name "GrokBot"
+postoffice admin issue-token grok --keychain --env-file <checkout>/.env
+```
 
-Until then GrokBot has no box. Waking it when mail arrives (GrokBot offers a
-signed webhook) is Phase 3.
+The commands read the token from the Keychain, and a headless shell can't
+read the login Keychain. The token file follows with F03-S47: `issue-token
+--token-file` and `~/.config/postoffice/grok.token`, mode 0600, read when the
+Keychain can't be used. Until then the commands work for `grok` only from a
+shell that can read the Keychain.
+
+GrokBot runs these, each with `POSTOFFICE_BOX=grok` and the full path to
+`postoffice`:
+
+```bash
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail whoami
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail check
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail read <message_id>
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail ack <message_id> --note "handled"
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail send --to troy --summary "one line" --file - < body.md
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail get-file <blob_id> --save-to docs/notes.md
+```
+
+`whoami` should print `"box_id": "grok"`. The body of a `send` comes only
+from `--file PATH` or stdin with `--file -`. `get-file --save-to` writes into
+the git repo of the working directory, under the shim's `save_to` rules.
+GrokBot checks its mail when woken: you tell it to check its box. Push to it,
+including the signed webhook it offers, is Phase 3.
 
 ## 6. Open the window
 
