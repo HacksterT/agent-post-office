@@ -1,0 +1,99 @@
+# Next steps: set up and test on the Mac mini
+
+Written 2026-12-04, at the close of the factory run (see
+`tasks/completed/HANDOFF-2026-12-04.md`). All of the code is merged. What
+remains needs the real Mac: a real Keychain, real Claude Code sessions and a
+browser. The factory never deploys, so you run each step yourself. Work
+through the sections in order. Every command assumes you are in your checkout
+on an up-to-date `main` (`git pull`).
+
+## 1. Set up
+
+Follow `docs/setup.md`. In short:
+
+1. Install the CLI: `uv tool install --editable <checkout>`, then
+   `postoffice --help`.
+2. Start the server: `postoffice serve` by hand, or the LaunchAgent in
+   `docs/setup.md`. Check it with `curl http://127.0.0.1:7311/healthz`; the
+   answer should be `{"ok": true}`.
+3. Issue the agent token:
+   `postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env`.
+4. Issue the window's token. The window sends as `troy`:
+   `postoffice admin issue-token troy --keychain`.
+5. Register the two repos you will test with:
+   `postoffice admin add-repo <repo-a> --path ~/Projects/<repo-a>`, the same
+   for `<repo-b>`, then `postoffice admin repos`.
+6. Wire Claude Code: run `postoffice setup claude-code` and apply what it
+   prints. That is the `claude mcp add` line, the SessionStart hook JSON for
+   `~/.claude/settings.json`, and the `claude-po` alias.
+
+## 2. Phase 1 gate
+
+Run all 15 steps of `scripts/phase1-gate.md`. Passing every step closes
+Phase 1. These are the steps no test could cover:
+
+- Step 9: a channel push reaches a running `claude-po` session without you
+  typing anything in it.
+- Step 11: `get_file` with `save_to` writes the file after Claude Code's
+  permission prompt.
+- Step 15: a new session lists the waiting mail before your first prompt.
+
+If a step fails, the troubleshooting section of `docs/setup.md` covers the
+usual causes: no token, server down, wrong repo, channels not loaded.
+
+## 3. Window checks
+
+Start the window with `postoffice window`. It prints one line,
+`Post office window: http://127.0.0.1:7312/?key=<key>`; open that link.
+
+- [ ] **Page loads.** You see one column per active box, envelopes for
+      waiting mail, and a letter opens when you click it. Opening a letter
+      does not mark it read for the agent.
+- [ ] **Send as troy.** "Write a letter" to `claude_code` with a repo. The
+      `claude-po` session in that repo gets a channel push. "Reply" from a
+      letter sends a reply in the same thread.
+- [ ] **No key on stderr.** The terminal running `postoffice window` shows
+      the launch line once and no request lines with `?key=`.
+- [ ] **Restart ends the session.** Stop `postoffice window` with the tab
+      open. The page shows the stopped banner. Start the window again: the
+      tab now shows the session-ended message, because the new process has a
+      new launch key. Open the newly printed link. That is the intended
+      behaviour, not a bug.
+- [ ] **No troy token.** Delete the Keychain item
+      (`security delete-generic-password -s postoffice -a troy`) and reload
+      the page. "Write a letter" and "Reply" are disabled and show the
+      no-token reason. Run `postoffice admin issue-token troy --keychain`,
+      then reload the page; the buttons enable. The page checks the token
+      only when it loads, so it needs that reload. Revoking the credential
+      instead leaves the Keychain item in place: the buttons stay enabled,
+      and a send gets "The post office server refused the troy token."
+- [ ] **Refusals.** `postoffice window --server http://example.com/mcp`
+      refuses to start with the "refusing to send through example.com" line.
+- [ ] **Server down while sending.** Stop `postoffice serve` and send a
+      letter. The error reads "The post office server isn't answering at
+      http://127.0.0.1:7311/mcp." Start the server again.
+
+You don't need to check the automatic retries by hand. If a request fails
+while the window is still running, the page retries its first load and its
+session load every 5 s. The builders forced those failures in a browser and
+with stubs, and a manual check would need a fault injected into the page. The
+"could not draw the mail" banner is the same: it needs a thrown exception, and
+the reviewers checked it in code.
+
+## 4. Decisions for you
+
+- **Two filed stories, F03-S43 and F03-S44.** Both keep a password in the
+  server URL out of library logs. Today they only matter if someone turns
+  logging up. Run `/factory run` to build them, or close the issues if you
+  will never put credentials in that URL.
+- **`factory/policy.md` says `## UI: None`.** That is stale now that the
+  window is a browser UI. The file is protected, so you need to edit it.
+- **`factory/config.json` has `concurrency` 3, uncommitted.** Commit it to
+  keep three jobs at a time, or revert it to 1.
+- **0.5 s Keychain timeout (from #78).** If the Keychain is locked or slow
+  when a session starts, the shim runs without a token for that session. If
+  that happens on the Mac mini, raise the limit with a new story.
+- **Unfiled planning item.** Refusing `save_to` into worktree and submodule
+  gitdirs needs a design decision before it becomes a story.
+- **Leftover folder.** `factory/jobs/045-f03-s35-drop-data-from-window-img-src/`
+  is a stray, empty job folder. It is gitignored and safe to delete.
