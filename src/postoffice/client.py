@@ -3,7 +3,8 @@
 Each subcommand loads the box token itself (`token.load_token`), detects the
 repo of the working directory with the shim's rules, opens one Streamable
 HTTP MCP session, makes exactly one tool call and exits. There is no loop,
-retry or polling. A result is printed as one JSON object on one line of
+retry or polling. The `troy` box is refused before anything else: only the
+post office window sends as `troy`. A result is printed as one JSON object on one line of
 stdout: the tool's structured result with exit 0, or a tool error or local
 refusal with exit 1. A connection failure prints one fixed
 `postoffice mail: ...` line on stderr and exits 2; it never names the token,
@@ -165,6 +166,9 @@ def structured(result: CallToolResult) -> dict[str, Any]:
 
 def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     """Run one subcommand; return its exit code and stdout object, or raise."""
+    # Only the post office window sends as troy.
+    if token.box_id() == "troy":
+        raise Failed("refusing the troy box: only the post office window sends as troy")
     name = TOOLS[args.command]
     url = args.server or os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
     # The agent chooses --server, so the token never goes off this machine.

@@ -558,3 +558,58 @@ def test_loopback_hosts():
         assert client.loopback(url), url
     for url in ("http://[::1/mcp", "mcp", "http://127.0.0.2/mcp", "file:///mcp"):
         assert not client.loopback(url), url
+
+
+TROY_REFUSED = (
+    "postoffice mail: refusing the troy box: only the post office window sends as troy"
+)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["whoami"],
+        ["check"],
+        ["read", "some-message"],
+        ["ack", "some-message"],
+        ["send", "--to", "claude_code", "--summary", "s", "--file", "missing.md"],
+        ["get-file", "0" * 64, "--save-to", "x.txt"],
+    ],
+    ids=lambda args: args[0],
+)
+def test_troy_box_is_refused(shim, repo_a, args):
+    """The troy box: refused before the Keychain read, body, save_to or connection.
+
+    A missing `--file` would otherwise exit 1, and `--save-to` is checked
+    against the repo before the call.
+    """
+    marker = repo_a.parent / "keychain-read"
+    shim.fake_security(f"#!/bin/sh\ntouch {marker}\nexit 44\n")
+    shim.env["POSTOFFICE_BOX"] = "troy"
+    before = snapshot(repo_a.parent)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+        line = failed(run_mail(shim, repo_a, *args))
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert line == TROY_REFUSED
+    assert not marker.exists()
+    assert snapshot(repo_a.parent) == before
+
+
+def test_troy_box_is_refused_with_a_token(shim, plain_dir):
+    """A troy token in POSTOFFICE_TOKEN changes nothing: the box name is refused."""
+    shim.env["POSTOFFICE_BOX"] = "troy"
+    shim.env["POSTOFFICE_TOKEN"] = shim.token("troy")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+        line = failed(run_mail(shim, plain_dir, "whoami"))
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert line == TROY_REFUSED
