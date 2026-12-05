@@ -229,10 +229,11 @@ Desktop would then send as `duet`.
 grok mcp add --scope user -e POSTOFFICE_BOX=grok_build postoffice -- /Users/<you>/.local/bin/postoffice shim
 ```
 
-Grok Build can also run Claude Code's hooks. If a Grok session opens with a
-list of post office headers before your first prompt, that list is
-`claude_code`'s mail, picked up through the SessionStart hook, not
-`grok_build`'s. Treat it as Claude Code's mail and don't act on it from Grok.
+Grok Build reads Claude Code's hook files too, so it may run the SessionStart
+hook. When it does, the hook recognises Grok (by its hook input and the
+`GROK_HOOK_EVENT` variable Grok sets) and prints nothing, without reading a
+token or calling the server, so a Grok session doesn't open with
+`claude_code`'s mail. Grok reads its own `grok_build` mail through the shim.
 
 ### Hermes
 

@@ -252,6 +252,14 @@ seconds and the Keychain read 0.5 seconds, and one that runs longer counts as
 no repo or no token. Those lookups and the 3-second deadline on the network
 part together keep the command within 5 seconds.
 
+Other tools can run Claude Code's hook files (Grok Build does), so the hook
+runs as Claude Code only when its input has `hook_event_name` equal to
+`SessionStart` and `$GROK_HOOK_EVENT` is unset or empty. Otherwise, when
+neither `$POSTOFFICE_BOX` nor `$POSTOFFICE_TOKEN` is set, it reads no token,
+makes no git or network call, prints nothing on stdout or stderr and exits 0:
+it never falls back to `claude_code` for another tool. With either variable
+set it runs as usual, whoever the caller is.
+
 `postoffice setup claude-code` only prints the one-time user-scope wiring
 (the `issue-token` command, `claude mcp add`, the hook JSON for
 `~/.claude/settings.json` and the channels alias); it runs and writes
