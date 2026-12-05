@@ -101,7 +101,7 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | GrokBot (Grok Boy) | to be confirmed | to be confirmed | ask it to check | 5 |
 | Ezra | `ezra` | Streamable HTTP with a bearer header, once Ezra has an MCP client | ask it to check | 5 |
 | You | `troy` | the window | the window shows it | 6 |
-| Claude Duet, claude.ai chat | not yet | needs the Phase 2 tunnel | - | - |
+| Claude Duet, Claude chat on the web | not yet | needs the Phase 2 tunnel | - | - |
 
 Push for Hermes, Ezra and GrokBot is Phase 3 of `docs/design.md`. Cloud
 agents need Phase 2: the server behind the Cloudflare tunnel with one
