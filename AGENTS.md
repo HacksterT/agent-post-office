@@ -139,6 +139,10 @@ session cookie and redirects to `/`, and every later request presents the
 cookie. After that one audit row the window only reads the store, on a
 read-only SQLite connection, so viewing mail never changes a delivery.
 
+The page at / is a read-only brass-and-wood counter: one column per active
+box, an envelope per delivery, and a letter modal, refreshing from
+/api/boxes, /api/mail and /api/messages/<id>.
+
 ## Shim
 
 `postoffice shim [--server URL]` is the stdio MCP server a local agent
@@ -168,7 +172,8 @@ declares the `claude/channel` capability and, when it has a token, consumes
 the server's `/events` (`events` resolved against the `--server` URL, so
 `http://127.0.0.1:7311/mcp` gives `http://127.0.0.1:7311/events`).
 Each new `message_id` becomes one `notifications/claude/channel` with a
-one-line header and string `meta`, deduped for the life of the process. A
+one-line header (its summary escaped: `&`, `<`, `>`, `"` as HTML entities)
+and string `meta`, deduped for the life of the process. A
 failed or dropped stream reconnects with exponential backoff (1 s doubling to
 60 s, with jitter) and catches up through the server's replay. Claude Code
 loads the channel only when started with

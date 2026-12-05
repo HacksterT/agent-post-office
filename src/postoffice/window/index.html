@@ -2,12 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Post office window</title>
+<title>Agent Post Office</title>
 <link rel="stylesheet" href="/static/window.css">
 <script src="/static/window.js" defer></script>
 </head>
 <body>
-<h1>Post office window</h1>
-<ul id="boxes"></ul>
+<header id="plate">
+<h1>Agent Post Office</h1>
+</header>
+<div id="banner" role="alert" hidden></div>
+<div id="columns" tabindex="-1"></div>
+<dialog id="letter" role="dialog" aria-modal="true" aria-labelledby="letter-title">
+<h2 id="letter-title"></h2>
+<button type="button" id="letter-close">Close</button>
+<div id="letter-body"></div>
+</dialog>
 </body>
 </html>
