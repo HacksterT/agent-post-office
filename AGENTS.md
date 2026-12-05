@@ -11,11 +11,12 @@ Agent Post Office. Its purpose, scope and architecture are defined in
 private hostnames or internal URLs.
 
 Tokens: the code reads them from the macOS Keychain (service `postoffice`,
-account `<box>`). `.env` at the repository root is the owner's record of
+account `<box>`), or, for a headless box only, from a token file (see Admin
+and Shim). `.env` at the repository root is the owner's record of
 them (gitignored, mode 600; `.env.example` lists the keys). Agents never
 read, print, copy or edit it, and `.claude/settings.json` denies file access
-to it. Code and tests never load it: tests use temporary data homes, made-up
-tokens and a stubbed Keychain.
+to it. Code and tests never load it: tests use temporary data homes, a
+temporary `HOME`, made-up tokens and a stubbed Keychain.
 
 ## Setup
 
@@ -38,7 +39,9 @@ error in the blob store reaches the caller only as `file store unavailable`,
 as does a blob file that is not valid UTF-8 for the `get_file` caller;
 a missing blob file still gives `message not found`. Tests must
 always use a temporary home, never the real one: the autouse fixture in
-`tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`.
+`tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`, and
+another points `HOME` at an empty temporary directory, so no test (nor the
+shim or hook it launches) sees the owner's token files.
 `db.connect` makes the data home 0700 and `postoffice.db` with its `-wal` and
 `-shm` files 0600 on every open, and tightens looser modes.
 
@@ -47,21 +50,36 @@ always use a temporary home, never the real one: the autouse fixture in
 The owner administers the post office with the local `postoffice admin` CLI
 against the data home:
 
-- `issue-token <box> [--label L] [--keychain] [--env-file PATH]`: issue a new token for a box.
+- `issue-token <box> [--label L] [--keychain] [--env-file PATH] [--token-file]`: issue a new token for a box.
 - `revoke <hash-prefix>`: revoke one credential by at least 8 hex characters of its hash.
 - `tokens`: list credentials (box, label, 8-character hash prefix, created and revoked dates).
 - `add-box <box_id> --name N`: add an active box.
 - `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path; any userinfo in a `scheme://` remote is removed before it is stored.
 - `repos`: list registered repos.
 
-A token is shown once on stdout, or, with `--keychain` and/or `--env-file`,
-goes only to the Keychain (service `postoffice`, account `<box>`) and/or the
-env file (which must be git-ignored; it ends at mode 0600). The env-file
+A token is shown once on stdout, or, with `--keychain`, `--env-file` and/or
+`--token-file`, goes only to the Keychain (service `postoffice`, account
+`<box>`), the env file (which must be git-ignored; it ends at mode 0600)
+and/or the token file. The env-file
 write is refused when git cannot tell whether the file is ignored, that is
 when `git rev-parse` fails for any reason other than "not a git repository
 (or any of the parent directories)", including when git stops at a
 filesystem boundary. An owner who keeps the env file on a separate volume
 can set `GIT_DISCOVERY_ACROSS_FILESYSTEM=1` so git checks across it.
+`--token-file` writes the token and a newline to
+`~/.config/postoffice/<box>.token` at mode 0600, through a temporary file in
+the same folder moved into place with `os.replace`, after the Keychain and
+env-file writes. Before anything is issued, a missing folder is created at
+0700 (with `~/.config` if needed) and a folder you own with any group or
+other bits is tightened to 0700; a folder path that is a symlink, isn't a
+directory or belongs to another user is refused with `postoffice: <folder>
+is not a directory owned by you`, and nothing is issued or written.
+Replacing a token file never revokes the token it held: stderr says that
+token is still live and to revoke it with `postoffice admin tokens` and
+`postoffice admin revoke <hash-prefix>`. The file is weaker than the
+Keychain, since any process running as the user can read it: use it only for
+a box whose agent runs headless and can't use the login Keychain, never for
+`troy`.
 If a destination fails, the new credential is revoked. Only sha256 hashes of tokens are
 stored. Every successful admin command writes one audit row. Admin commands
 are never exposed over MCP.
@@ -194,8 +212,16 @@ with the box token and returns the server's result unchanged. The URL is
 Userinfo (user and password) in that URL is dropped before connecting; the
 post office authenticates with the bearer token only. The
 token is `$POSTOFFICE_TOKEN`, else the Keychain item (service `postoffice`,
-account `$POSTOFFICE_BOX`, default `claude_code`); the shim never reads `.env`
-or the data home. The repo comes from the working directory: at start-up the
+account `$POSTOFFICE_BOX`, default `claude_code`), else the token file
+`~/.config/postoffice/<box>.token` for that box, which is opened only when
+both gave nothing. The file counts only when the box id is valid, the folder
+(opened without following a symlink) is owned by the user and not writable
+by group or other, and the file (opened relative to it, without following a
+symlink and without blocking) is a regular file owned by the user with no
+group or other bits; the token is its first line of UTF-8 text. Anything
+else counts as no token, and the lookup never logs or prints the token or
+the path. The file is for headless boxes only, never `troy`. The shim never
+reads `.env` or the data home. The repo comes from the working directory: at start-up the
 shim sends its `git rev-parse --show-toplevel` and `origin` URL as repo
 headers, and none outside a git repo. The `origin` URL is sent with any
 userinfo (user and password in a `scheme://` URL) removed; an scp-style
@@ -238,8 +264,8 @@ is ignored with `-p`.
 `postoffice hook session-start` is the Claude Code SessionStart command hook.
 It reads the hook JSON on stdin and detects the repo from its `cwd` (not the
 process's working directory) with the shim's rules and headers. The token and
-URL resolve as for the shim (`$POSTOFFICE_TOKEN`, else the Keychain;
-`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`), and it never reads
+URL resolve as for the shim (`$POSTOFFICE_TOKEN`, else the Keychain, else
+the token file; `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`), and it never reads
 `.env` or the data home. As in the shim, userinfo (user and password) in the
 server URL is dropped before connecting. It calls `check_box` with
 `limit=20` and, with mail
@@ -289,7 +315,10 @@ it names that same URL (userinfo ignored, otherwise compared exactly); any
 other is refused before the token is loaded or any connection is made. A
 configured URL whose host is not `127.0.0.1`, `::1` or `localhost` is
 refused the same way, so the token never leaves this machine. The token is `$POSTOFFICE_TOKEN`, else the Keychain item for
-`$POSTOFFICE_BOX` (default `claude_code`); the repo headers of the working
+`$POSTOFFICE_BOX` (default `claude_code`), else that box's token file
+`~/.config/postoffice/<box>.token`: the command loads it with the same
+`token.load_token` as the shim, so the file counts only under the shim's
+checks. The repo headers are those of the working
 directory, with the same 0.5-second git and Keychain limits. It never reads
 `.env` or the data home. The `send` body comes only from `--file PATH`, or
 stdin with `--file -`, as UTF-8; no option or argument takes body text.
