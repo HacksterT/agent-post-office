@@ -92,9 +92,10 @@ def test_window_js_handles_repo_required():
 
 
 def _function_body(javascript: str, name: str) -> str:
-    start = javascript.index(f"  function {name}(")
-    end = javascript.index("\n  }\n", start)
-    return javascript[start:end]
+    match = re.search(rf"  (?:async )?function {name}\(", javascript)
+    assert match is not None
+    end = javascript.index("\n  }\n", match.start())
+    return javascript[match.start() : end]
 
 
 def test_window_js_retries_the_first_load():
@@ -147,6 +148,65 @@ def test_window_js_first_draw_failure_still_polls():
     end = first.index("}", catch)
     assert end < first.index("setInterval(tickSince, 5000)")
     assert end < first.index("setInterval(tickFull, 60000)")
+
+
+def test_window_js_poll_draw_failure_is_not_an_outage():
+    apply = _function_body(_read("window.js"), "applyResponse")
+    start = apply.index("try {")
+    catch = apply.index("catch", start)
+    assert start < apply.index("reconcile(") < catch
+    assert start < apply.index("applySince(") < catch
+    handler = apply[catch : apply.index("}", catch) + 1]
+    assert "showBanner(NOT_DRAWN)" in handler
+    for call in ("showStopped", "setTimeout", "setInterval", "throw"):
+        assert call not in handler
+
+
+def test_window_js_poll_outage_still_shows_stopped():
+    javascript = _read("window.js")
+    apply = _function_body(javascript, "applyResponse")
+    assert apply.index("response.json()") < apply.index("try {")
+    denied = apply.index("if (response.status === 401)")
+    assert "showSession()" in apply[denied : apply.index("}", denied) + 1]
+    failed = apply.index("if (!response.ok)")
+    branch = apply[failed : apply.index("}", failed) + 1]
+    assert "showStopped()" in branch
+    assert apply.count("showStopped") == branch.count("showStopped") == 1
+    assert branch.index("return;") > branch.index("showStopped()")
+    for name in ("runSince", "runFull"):
+        run = _function_body(javascript, name)
+        catch = run.index(".catch(")
+        assert "showStopped()" in run[catch : run.index("})", catch)]
+        assert run.rstrip().endswith(".finally(finish);")
+
+
+def test_window_js_poll_draw_failure_still_polls():
+    javascript = _read("window.js")
+    finish = _function_body(javascript, "finish")
+    assert "busy = false;" in finish
+    assert "if (fullWaiting) runFull();" in finish
+    for name in ("runSince", "runFull"):
+        run = _function_body(javascript, name)
+        assert run.count(".finally(finish)") == 1
+    assert javascript.count("setInterval(") == 2
+    assert javascript.count("setTimeout(") == 2
+
+
+def test_window_js_poll_stale_rule_unchanged():
+    apply = _function_body(_read("window.js"), "applyResponse")
+    assert apply.count("seen !== epoch") == 2
+    first = apply.index("seen !== epoch")
+    second = apply.index("seen !== epoch", first + 1)
+    assert first < apply.index("response.status === 401")
+    assert apply.index("response.json()") < second
+    assert second < apply.index("clearBanner()")
+    assert second < apply.index("try {")
+
+
+def test_window_js_poll_draw_clears_the_banner():
+    apply = _function_body(_read("window.js"), "applyResponse")
+    second = apply.rindex("seen !== epoch")
+    assert second < apply.index("clearBanner()") < apply.index("try {")
 
 
 def test_window_js_retries_the_session_load():

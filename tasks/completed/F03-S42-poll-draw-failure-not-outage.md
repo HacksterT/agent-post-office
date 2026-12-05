@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,14 +18,14 @@ F03-S40 stopped the first load from showing "The window server stopped answering
 
 ## Acceptance Criteria
 
-- [ ] When `reconcile` or `applySince` throws during a 5 s or 60 s poll after a successful fetch, the page does not show the "server stopped answering" text.
-- [ ] A failed fetch, a non-OK response or a failed `.json()` parse during a poll still shows the stopped banner as before.
-- [ ] The polls keep running (no interval started twice, `busy` still cleared) after a draw failure.
+- [x] When `reconcile` or `applySince` throws during a 5 s or 60 s poll after a successful fetch, the page does not show the "server stopped answering" text.
+- [x] A failed fetch, a non-OK response or a failed `.json()` parse during a poll still shows the stopped banner as before.
+- [x] The polls keep running (no interval started twice, `busy` still cleared) after a draw failure.
 
 ## Tasks
 
-- [ ] Separate the draw step in `applyResponse` from the fetch and parse steps, so a draw throw shows the not-drawn banner instead of `showStopped()`.
-- [ ] Add static tests in `tests/test_window_static.py` for the new path and for the unchanged outage paths.
+- [x] Separate the draw step in `applyResponse` from the fetch and parse steps, so a draw throw shows the not-drawn banner instead of `showStopped()`.
+- [x] Add static tests in `tests/test_window_static.py` for the new path and for the unchanged outage paths.
 
 ## Technical Notes
 
