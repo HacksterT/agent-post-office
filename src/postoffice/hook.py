@@ -10,6 +10,13 @@ nothing to stdout and one fixed `postoffice hook:` line to stderr, and exits
 0. The git and Keychain lookups are time-bound (`shim.GIT_TIMEOUT_SECONDS`
 and `token.KEYCHAIN_TIMEOUT_SECONDS`, 0.5 seconds each) and the network part
 runs under one 3-second deadline, so the whole command ends within 5 seconds.
+
+Other tools can run Claude Code's hook files too: Grok Build reads them. The
+hook treats a run as Claude Code's only when the input's `hook_event_name` is
+`SessionStart` and `$GROK_HOOK_EVENT` is unset or empty. Any other run with
+neither `$POSTOFFICE_BOX` nor `$POSTOFFICE_TOKEN` set returns before git, the
+Keychain or the network, printing nothing, so it never falls back to the
+`claude_code` box for another tool.
 """
 
 import json
@@ -39,8 +46,8 @@ class Failed(Exception):
     """A failure; the message is the fixed text after `postoffice hook: `."""
 
 
-def parse_input(data: bytes) -> str:
-    """Return the `cwd` of the hook's JSON input."""
+def parse_input(data: bytes) -> tuple[str, bool]:
+    """Return the `cwd` of the hook's JSON input and whether Claude Code ran it."""
     try:
         hook_input = json.loads(data)
     except ValueError as exc:
@@ -48,7 +55,8 @@ def parse_input(data: bytes) -> str:
     if not isinstance(hook_input, dict) or not isinstance(hook_input.get("cwd"), str):
         raise Failed("invalid hook input")
     cwd: str = hook_input["cwd"]
-    return cwd
+    claude_code = hook_input.get("hook_event_name") == "SessionStart"
+    return cwd, claude_code and not os.environ.get("GROK_HOOK_EVENT")
 
 
 async def check_box(url: str, headers: dict[str, str]) -> list[dict[str, Any]]:
@@ -105,7 +113,10 @@ def context(messages: list[dict[str, Any]]) -> str:
 
 def run(data: bytes) -> str | None:
     """Return the hook's stdout JSON, or None with no mail; raise Failed."""
-    cwd = parse_input(data)
+    cwd, claude_code = parse_input(data)
+    explicit = os.environ.get("POSTOFFICE_BOX") or os.environ.get("POSTOFFICE_TOKEN")
+    if not claude_code and not explicit:
+        return None
     _, repo_headers = shim.detect_repo(cwd)
     token_value = token.load_token()
     if token_value is None:
