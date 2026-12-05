@@ -125,6 +125,11 @@ def test_index_html_is_static_and_local():
         assert text in html
 
 
+def test_page_files_use_no_data_uris():
+    for name in ("index.html", "window.css", "window.js"):
+        assert "data:" not in _read(name).lower()
+
+
 def _root_and_rest(css: str) -> tuple[str, str]:
     match = re.search(r":root\s*\{", css)
     assert match is not None
