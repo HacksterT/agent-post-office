@@ -1,15 +1,26 @@
-"""Box tokens: the shim's `$POSTOFFICE_TOKEN`, else the macOS Keychain.
+"""Box tokens: `$POSTOFFICE_TOKEN`, else the macOS Keychain, else a token file.
 
-`load_token` serves the shim and the hook; `load_keychain_token` reads one
-named box's Keychain item and ignores the env vars, for the window's `troy`.
+`load_token` serves the shim and the hook. It takes, in order, a non-empty
+`$POSTOFFICE_TOKEN`; the Keychain item of `box_id()`; and, only when both
+gave nothing, `~/.config/postoffice/<box>.token`, for a box whose agent runs
+headless and can't use the login Keychain. The file counts only when it and
+its folder are private to the current user (`load_file_token`). It is
+weaker than the Keychain: any process running as the user can read it.
+`load_keychain_token` reads one named box's Keychain item and ignores the env
+vars and the file, for the window's `troy`.
 A token is never read from a `.env` file, never logged or printed, and never
-put into an exception or message, nor is the Keychain command's stderr.
+put into an exception or message, nor is the Keychain command's stderr, the
+token file's content or its path.
 A Keychain command that runs longer than `KEYCHAIN_TIMEOUT_SECONDS` gives
 None.
 """
 
 import os
+import stat
 import subprocess
+from pathlib import Path
+
+from postoffice import ids
 
 DEFAULT_BOX = "claude_code"
 KEYCHAIN_TIMEOUT_SECONDS = 0.5
@@ -20,16 +31,23 @@ def box_id() -> str:
     return os.environ.get("POSTOFFICE_BOX") or DEFAULT_BOX
 
 
+def token_dir() -> Path:
+    """Return the token file folder, `~/.config/postoffice`."""
+    return Path.home() / ".config" / "postoffice"
+
+
 def load_token() -> str | None:
     """Return the token, or None when there is none.
 
     `$POSTOFFICE_TOKEN` wins when set and non-empty. Otherwise the Keychain
-    item for `box_id()` is read with `load_keychain_token`.
+    item for `box_id()` is read with `load_keychain_token`, and when that
+    gives nothing, the token file with `load_file_token`.
     """
     token = os.environ.get("POSTOFFICE_TOKEN")
     if token:
         return token
-    return load_keychain_token(box_id())
+    box = box_id()
+    return load_keychain_token(box) or load_file_token(box)
 
 
 def load_keychain_token(box: str) -> str | None:
@@ -56,3 +74,53 @@ def load_keychain_token(box: str) -> str | None:
     except UnicodeDecodeError:
         return None
     return output.removesuffix("\n") or None
+
+
+def load_file_token(box: str) -> str | None:
+    """Return the token in `token_dir()/<box>.token`, or None.
+
+    Nothing is opened unless `box` is a valid box id. The folder is opened
+    without following a symlink and must be owned by the user and not
+    writable by group or other. The file is opened relative to it, without
+    following a symlink and without blocking, and must be a regular file
+    owned by the user with no group or other bits. Both checks are made with
+    `fstat` on the descriptor that is read. The token is the first line of
+    strict UTF-8 text, without its `\\n` or `\\r\\n`; an empty one, any
+    failed check and any OSError give None.
+    """
+    if not ids.valid_name(box):
+        return None
+    try:
+        folder = token_dir()
+        dir_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(dir_fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o022:
+                return None
+            fd = os.open(
+                f"{box}.token",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=dir_fd,
+            )
+            try:
+                info = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077
+                ):
+                    return None
+                chunks = []
+                while chunk := os.read(fd, 4096):
+                    chunks.append(chunk)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dir_fd)
+    except (OSError, RuntimeError):
+        return None
+    try:
+        text = b"".join(chunks).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return text.split("\n", 1)[0].removesuffix("\r") or None
