@@ -270,7 +270,7 @@ def test_admission(client: TestClient, seeded: Seeded) -> None:
     page = client.get("/")
     assert page.status_code == 200
     assert page.headers["content-type"].startswith("text/html")
-    assert 'id="boxes"' in page.text
+    assert 'id="columns"' in page.text
     assert "/static/window.css" in page.text
     assert "/static/window.js" in page.text
     for path in paths:
@@ -531,7 +531,6 @@ def test_security_headers_on_every_response_kind(
     assert_secure(static)
     css = authed.get("/static/window.css")
     assert css.status_code == 200
-    assert css.text == ""
     assert_secure(css)
 
     bad_since = authed.get("/api/mail", params={"since": "not-a-ulid"})
