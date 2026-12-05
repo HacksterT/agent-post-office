@@ -10,9 +10,10 @@ invalidates them. Each read request reads the store through its own `mode=ro`
 connection, so viewing never changes it.
 
 The window never writes the store. `POST /api/send` (CSRF value, exact
-`Origin` and a JSON body required, else 403 `Refused.`) calls the post
-office server's own `send` tool over MCP with troy's Keychain token, so the
-server stamps, scans, audits and pushes the message as for any agent.
+`Origin` and a JSON body required, else 403 `Refused.`; a body over
+SEND_BODY_MAX_BYTES gets 413) calls the post office server's own `send` tool
+over MCP with troy's Keychain token, so the server stamps, scans, audits and
+pushes the message as for any agent.
 """
 
 import hmac
@@ -64,6 +65,8 @@ TOKEN_REFUSED = (
     " Run: postoffice admin issue-token troy --keychain"
 )
 NOT_OBJECT = "The request body must be a JSON object."
+SEND_BODY_MAX_BYTES = 512 * 1024
+SEND_TOO_LARGE = f"The request body is over {SEND_BODY_MAX_BYTES} bytes."
 SEND_FIELDS = ("to", "kind", "summary", "text")
 OPTIONAL_SEND_FIELDS = ("repo", "in_reply_to")
 SECURITY_HEADERS = {
@@ -224,6 +227,28 @@ def send_allowed(request: Request, csrf: str) -> bool:
     return types[0].partition(";")[0].strip().lower() == "application/json"
 
 
+async def send_body(request: Request) -> bytes | None:
+    """Return a send's body, or None once it is over SEND_BODY_MAX_BYTES.
+
+    A Content-Length over the cap is refused unread, and the bytes read are
+    counted too, so a missing or understated header cannot pass the cap.
+    """
+    try:
+        declared = int(request.headers.get("content-length", ""))
+    except ValueError:
+        declared = 0
+    if declared > SEND_BODY_MAX_BYTES:
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > SEND_BODY_MAX_BYTES:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def send_arguments(body: bytes) -> dict[str, Any] | str:
     """Return the `send` tool arguments for a request body, or an error text."""
     try:
@@ -374,7 +399,10 @@ def build_window_app(
     async def send(request: Request) -> Response:
         if not send_allowed(request, csrf):
             return PlainTextResponse(REFUSED, 403)
-        arguments = send_arguments(await request.body())
+        body = await send_body(request)
+        if body is None:
+            return JSONResponse({"error": SEND_TOO_LARGE}, 413)
+        arguments = send_arguments(body)
         if isinstance(arguments, str):
             return JSONResponse({"error": arguments}, 400)
         # Read at each send, never kept: a revoked or replaced token takes

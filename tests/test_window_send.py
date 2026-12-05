@@ -328,6 +328,73 @@ def test_bad_bodies(url, repos, keychain, postoffice_home, case):
     assert audit_entries() == audit_before
 
 
+TOO_LARGE = {"error": "The request body is over 524288 bytes."}
+OVER_CAP = b" " * (window.SEND_BODY_MAX_BYTES + 1)
+
+
+def chunks_of(body: bytes, size: int = 65536) -> Iterator[bytes]:
+    for start in range(0, len(body), size):
+        yield body[start : start + size]
+
+
+OVERSIZED = {
+    "content-length": ({}, OVER_CAP),
+    "chunked": ({}, None),
+    "understated-content-length": ({"Content-Length": "10"}, OVER_CAP),
+}
+
+
+@pytest.mark.parametrize("case", OVERSIZED.values(), ids=OVERSIZED.keys())
+def test_oversized_body_is_refused(url, repos, keychain, postoffice_home, case):
+    extra, body = case
+    keychain.token = issue("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        headers = {**guarded(csrf_of(client)), **extra}
+        content = chunks_of(OVER_CAP) if body is None else body
+        keychain.calls.clear()
+        audit_before = audit_entries()
+        request = client.build_request(
+            "POST", "/api/send", content=content, headers=headers
+        )
+        if body is None:
+            assert "content-length" not in request.headers
+        else:
+            assert request.headers["content-length"] == headers.get(
+                "Content-Length", str(len(body))
+            )
+        response = client.send(request)
+    assert response.status_code == 413
+    assert response.json() == TOO_LARGE
+    assert keychain.calls == []
+    assert message_count() == 0
+    assert audit_entries() == audit_before
+
+
+def test_body_at_the_cap_is_sent(url, repos, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    body = json.dumps(NOTE).encode().ljust(window.SEND_BODY_MAX_BYTES)
+    assert len(body) == window.SEND_BODY_MAX_BYTES
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        headers = guarded(csrf_of(client))
+        response = client.post("/api/send", content=body, headers=headers)
+    assert response.status_code == 200
+    assert set(response.json()) == {"message_id"}
+    assert message_count() == 1
+
+
+def test_guard_comes_before_the_size_cap(url, repos, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        headers = guarded(csrf_of(client))
+        del headers["X-Window-CSRF"]
+        keychain.calls.clear()
+        response = client.post("/api/send", content=OVER_CAP, headers=headers)
+    assert response.status_code == 403
+    assert response.text == "Refused."
+    assert keychain.calls == []
+    assert message_count() == 0
+
+
 def test_repo_required(url, repos, keychain, postoffice_home):
     keychain.token = issue("troy")
     with admitted(postoffice_home, f"{url}/mcp") as client:
