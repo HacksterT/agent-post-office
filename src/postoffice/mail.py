@@ -385,6 +385,28 @@ def blob_upload(
     return None if row is None else (row[0], row[1])
 
 
+def blob_names(
+    conn: sqlite3.Connection, sender_box: str, blob_id: str
+) -> tuple[str, str] | None:
+    """Return the filename and media type to show for a blob from `sender_box`.
+
+    That is `sender_box`'s own upload of it; failing that (a forward), the
+    blobs row's when its first uploader is the blob's only uploader. With
+    another uploader on record the blobs row could name a box outside the
+    forward's chain, so that gives None, as does an unknown blob.
+    """
+    upload = blob_upload(conn, sender_box, blob_id)
+    if upload is not None:
+        return upload
+    row = conn.execute(
+        "SELECT filename, media_type FROM blobs b WHERE blob_id = ?"
+        " AND NOT EXISTS (SELECT 1 FROM blob_uploads u"
+        " WHERE u.blob_id = b.blob_id AND u.box_id != b.uploaded_by)",
+        (blob_id,),
+    ).fetchone()
+    return None if row is None else (row[0], row[1])
+
+
 def send(
     conn: sqlite3.Connection,
     sender_box: str,
@@ -664,30 +686,26 @@ def _blob_part(conn: sqlite3.Connection, sender_box: str, part: Any) -> Any:
     Only a part whose url names a stored blob changes, and only in a copy.
     Values the sender gave are kept, except `metadata.size_bytes`, which
     always comes from `blobs`. A missing filename and mediaType come from
-    `sender_box`'s own upload of the blob when it has one, else from `blobs`.
+    `blob_names` for `sender_box`, and stay missing when it gives None.
     """
     url = part.get("url") if isinstance(part, dict) else None
     match = BLOB_URL_PATTERN.fullmatch(url) if isinstance(url, str) else None
     if match is None:
         return part
     blob = conn.execute(
-        "SELECT filename, media_type, size_bytes FROM blobs WHERE blob_id = ?",
-        (match.group(1),),
+        "SELECT size_bytes FROM blobs WHERE blob_id = ?", (match.group(1),)
     ).fetchone()
     if blob is None:
         return part
-    filename, media_type, size_bytes = blob
-    upload = blob_upload(conn, sender_box, match.group(1))
-    if upload is not None:
-        filename, media_type = upload
+    names = blob_names(conn, sender_box, match.group(1))
+    filled = {} if names is None else {"filename": names[0], "mediaType": names[1]}
     metadata = part.get("metadata")
     return {
+        **filled,
         **part,
-        "filename": part.get("filename", filename),
-        "mediaType": part.get("mediaType", media_type),
         "metadata": {
             **(metadata if isinstance(metadata, dict) else {}),
-            "size_bytes": size_bytes,
+            "size_bytes": blob[0],
         },
     }
 

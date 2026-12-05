@@ -179,6 +179,52 @@ def test_recipient_sees_the_sending_uploaders_metadata(conn, postoffice_home):
     ]
 
 
+def test_a_forward_from_the_only_uploader_shows_its_metadata(conn, postoffice_home):
+    blob_id = put(conn, postoffice_home, box="troy")
+    send(conn, "troy", to="claude_code", parts=attach(blob_id))
+    sent = send(conn, "claude_code", to="claude_desktop", parts=attach(blob_id))
+    meta, _ = get(conn, postoffice_home, "claude_desktop", blob_id)
+    assert (meta["filename"], meta["media_type"]) == ("notes.md", "text/markdown")
+    assert meta["sender_box"] == "claude_code"
+    with conn:
+        part = mail.read(conn, "claude_desktop", sent["message_id"])["parts"][0]
+    assert (part["filename"], part["mediaType"]) == ("notes.md", "text/markdown")
+
+
+def test_a_forward_never_shows_another_uploaders_metadata(conn, postoffice_home):
+    with conn:
+        conn.execute("INSERT INTO boxes (box_id, display_name) VALUES ('ezra', 'E')")
+    blob_id = put(conn, postoffice_home, box="troy", filename="layoffs-q3.md")
+    put(
+        conn,
+        postoffice_home,
+        box="claude_code",
+        filename="guess.txt",
+        media_type="text/plain",
+    )
+    send(conn, "claude_code", to="claude_desktop", parts=attach(blob_id))
+    for box in ("claude_code", "ezra"):
+        sent = send(conn, "claude_desktop", to=box, parts=attach(blob_id))
+        with conn:
+            envelope = mail.read(conn, box, sent["message_id"])
+        assert envelope["parts"] == [
+            {"url": f"blob:sha256:{blob_id}", "metadata": {"size_bytes": len(NOTES)}}
+        ]
+    meta, _ = get(conn, postoffice_home, "ezra", blob_id)
+    assert meta == {
+        "filename": blob_id,
+        "media_type": blobs.UNNAMED_MEDIA_TYPE,
+        "size_bytes": len(NOTES),
+        "sender_box": "claude_desktop",
+    }
+    assert get(conn, postoffice_home, "claude_code", blob_id)[0]["filename"] == (
+        "guess.txt"
+    )
+    # The forwarder received it from claude_code, an uploader, so sees its name.
+    meta, _ = get(conn, postoffice_home, "claude_desktop", blob_id)
+    assert (meta["filename"], meta["sender_box"]) == ("guess.txt", "claude_code")
+
+
 def test_repeat_upload_replaces_only_that_boxs_metadata(conn, postoffice_home):
     blob_id = put_twice(conn, postoffice_home)
     put(

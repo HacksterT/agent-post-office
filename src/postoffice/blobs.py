@@ -35,6 +35,9 @@ SEPARATOR_PATTERN = re.compile(r"[/\\]")
 # A temp file's name starts with a dot, so it is never a 64-hex blob id.
 TEMP_PREFIX = ".tmp-"
 STORE_UNAVAILABLE = "file store unavailable"
+# What `get` shows when mail.blob_names has no name it may show: the blob id
+# as filename, and the type every stored blob fits (UTF-8 text).
+UNNAMED_MEDIA_TYPE = "text/plain"
 
 
 class FileMeta(TypedDict):
@@ -179,23 +182,23 @@ def get(
     """Return a blob `box` may see, with its stored metadata and bytes.
 
     The filename and media type are `box`'s own when it uploaded the blob,
-    else those of the sender shown when that sender uploaded it, else the
-    blobs row's. Raises MailError(NOT_FOUND) for a malformed, unknown or invisible id and
-    for a blob whose file is missing, and MailError(STORE_UNAVAILABLE) for
-    any other filesystem failure reading it. Doesn't commit or audit.
+    else mail.blob_names for the sender shown, else the blob id and
+    UNNAMED_MEDIA_TYPE. Raises MailError(NOT_FOUND) for a malformed, unknown
+    or invisible id and for a blob whose file is missing, and
+    MailError(STORE_UNAVAILABLE) for any other filesystem failure reading it.
+    Doesn't commit or audit.
     """
     sender_box = mail.blob_visible_to(conn, box, blob_id)
     if sender_box is None:
         raise mail.MailError(mail.NOT_FOUND)
-    filename, media_type, size_bytes = conn.execute(
-        "SELECT filename, media_type, size_bytes FROM blobs WHERE blob_id = ?",
-        (blob_id,),
+    (size_bytes,) = conn.execute(
+        "SELECT size_bytes FROM blobs WHERE blob_id = ?", (blob_id,)
     ).fetchone()
-    upload = mail.blob_upload(conn, box, blob_id) or mail.blob_upload(
-        conn, sender_box, blob_id
+    filename, media_type = (
+        mail.blob_upload(conn, box, blob_id)
+        or mail.blob_names(conn, sender_box, blob_id)
+        or (blob_id, UNNAMED_MEDIA_TYPE)
     )
-    if upload is not None:
-        filename, media_type = upload
     try:
         data = (blob_dir(home) / blob_id).read_bytes()
     except FileNotFoundError:
