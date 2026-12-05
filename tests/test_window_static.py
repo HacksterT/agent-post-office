@@ -1,0 +1,145 @@
+"""Static checks for the window page: sinks, palette, and the CSP."""
+
+import re
+from pathlib import Path
+
+from starlette.testclient import TestClient
+
+from postoffice import window
+
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "src" / "postoffice" / "window"
+KEY = "test-launch-key"
+PORT = 7312
+BASE = f"http://127.0.0.1:{PORT}"
+FORBIDDEN = (
+    "innerHTML",
+    "outerHTML",
+    "insertAdjacentHTML",
+    "document.write",
+    "eval(",
+    "new Function",
+    "DOMParser",
+    "createContextualFragment",
+    "href",
+    ".src",
+    "javascript:",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+)
+JS_STRINGS = (
+    "textContent",
+    "5000",
+    "60000",
+    "No mail.",
+    "HANDLED",
+    "TASK",
+    "Enclosure",
+    "unacked",
+    "Session ended: open the link postoffice window printed.",
+    "The window server stopped answering.",
+    "envelope-sealed",
+    "envelope-opened",
+    "envelope-handled",
+)
+ROOT_VALUES = {
+    "--wood": "#3b2618",
+    "--wood-ink": "#f3eee4",
+    "--brass": "#d4b36a",
+    "--brass-ink": "#1a1208",
+    "--paper": "#f3eee4",
+    "--ink": "#1c140c",
+    "--stamp-red": "#8e1c2c",
+    "--column-min": "16rem",
+    "--drop-ms": "200ms",
+    "--font": ('"Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif'),
+}
+BANNED_COLOURS = ("rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "color-mix(")
+TIMER = re.compile(r"""set(?:Timeout|Interval)\s*\(\s*(['"`])""")
+
+
+def _read(name: str) -> str:
+    return (STATIC / name).read_text()
+
+
+def test_window_js_has_no_forbidden_sinks():
+    javascript = _read("window.js")
+    for sink in FORBIDDEN:
+        assert sink not in javascript
+    assert "http:" not in javascript.lower()
+    assert "https:" not in javascript.lower()
+    assert re.search(r"\bimport\b", javascript) is None
+    assert re.search(r"\bexport\b", javascript) is None
+    assert TIMER.search(javascript) is None
+    assert 'fetch("/api/boxes")' in javascript
+
+
+def test_window_js_has_the_page_strings():
+    javascript = _read("window.js")
+    for text in JS_STRINGS:
+        assert text in javascript
+    assert "prefers-reduced-motion" not in javascript
+
+
+def test_index_html_is_static_and_local():
+    html = _read("index.html")
+    assert "<style" not in html
+    assert "style=" not in html
+    assert re.search(r"\son[a-zA-Z]+\s*=", html) is None
+    assert "http:" not in html.lower()
+    assert "https:" not in html.lower()
+    assert html.count("<script") == 1
+    assert 'src="/static/window.js"' in html
+    assert 'href="/static/window.css"' in html
+    assert html.count("href=") == 1
+    for text in (
+        'id="columns"',
+        'id="banner"',
+        'id="letter"',
+        'role="dialog"',
+        'aria-modal="true"',
+        "Agent Post Office",
+    ):
+        assert text in html
+
+
+def _root_and_rest(css: str) -> tuple[str, str]:
+    match = re.search(r":root\s*\{", css)
+    assert match is not None
+    end = css.index("}", match.end())
+    return css[match.start() : end + 1], css[end + 1 :]
+
+
+def test_window_css_locks_the_palette():
+    css = _read("window.css")
+    assert "http:" not in css.lower()
+    assert "https:" not in css.lower()
+    assert "@import" not in css.lower()
+    assert "url(" not in css.lower()
+    for name in BANNED_COLOURS:
+        assert name not in css
+    for text in ("prefers-reduced-motion", "text-overflow", "nowrap", "overflow-x"):
+        assert text in css
+    block, rest = _root_and_rest(css)
+    assert re.search(r"#[0-9a-fA-F]", rest) is None
+    declarations = dict(re.findall(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", block))
+    assert declarations == ROOT_VALUES
+    for name, value in ROOT_VALUES.items():
+        assert f"{name}: {value}" in block
+
+
+def test_static_routes_send_the_csp(tmp_path: Path):
+    app = window.build_window_app(tmp_path, KEY, PORT)
+    with TestClient(app, base_url=BASE, follow_redirects=False) as client:
+        admitted = client.get("/", params={"key": KEY})
+        assert admitted.status_code == 303
+        client.cookies.set("po_window", admitted.cookies["po_window"])
+        for path in ("/", "/static/window.js", "/static/window.css"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert (
+                response.headers["content-security-policy"]
+                == window.SECURITY_HEADERS["content-security-policy"]
+            )

@@ -1,0 +1,363 @@
+:root {
+  --wood: #3b2618;
+  --wood-ink: #f3eee4;
+  --brass: #d4b36a;
+  --brass-ink: #1a1208;
+  --paper: #f3eee4;
+  --ink: #1c140c;
+  --stamp-red: #8e1c2c;
+  --column-min: 16rem;
+  --drop-ms: 200ms;
+  --font: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--wood);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--wood);
+  color: var(--wood-ink);
+  font-family: var(--font);
+}
+
+:focus-visible {
+  outline: 2px solid var(--brass-ink);
+  outline-offset: 2px;
+}
+
+[id="plate"] {
+  background: var(--brass);
+  color: var(--brass-ink);
+  padding: 0.85rem 1.25rem;
+  border-bottom: 6px solid var(--brass-ink);
+  box-shadow: inset 0 -3px 0 var(--brass);
+}
+
+[id="plate"] h1 {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 1.7rem;
+  font-weight: normal;
+  letter-spacing: 0.06em;
+}
+
+[id="banner"] {
+  background: var(--stamp-red);
+  color: var(--paper);
+  padding: 0.65rem 1.25rem;
+  font-family: var(--font);
+}
+
+[id="columns"] {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  align-items: stretch;
+  gap: 0.75rem;
+  padding: 1rem 1rem 1.5rem;
+}
+
+.column {
+  flex-grow: 0;
+  flex-shrink: 0;
+  width: var(--column-min);
+  min-width: var(--column-min);
+  max-width: var(--column-min);
+  min-height: var(--column-min);
+  background: var(--wood);
+  color: var(--wood-ink);
+  border: 2px solid var(--brass);
+}
+
+.door {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin: 0.5rem;
+  padding: 0.65rem 0.6rem 0.5rem;
+  background: var(--brass);
+  color: var(--brass-ink);
+  border: 2px solid var(--brass-ink);
+  box-shadow: inset 0 0 0 4px var(--brass), inset 0 0 0 6px var(--brass-ink);
+  font-family: var(--font);
+}
+
+.door::after {
+  content: "";
+  display: block;
+  height: 0.4rem;
+  margin-top: 0.45rem;
+  background: var(--brass-ink);
+}
+
+.door-number {
+  font-size: 1.75rem;
+  font-weight: bold;
+  line-height: 1;
+}
+
+.door-name {
+  font-size: 1.05rem;
+}
+
+.door-id,
+.door-count {
+  font-size: 0.85rem;
+}
+
+.empty {
+  margin: 0.6rem 0.7rem;
+  color: var(--wood-ink);
+  font-family: var(--font);
+}
+
+.envelopes {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0.35rem;
+}
+
+.envelope {
+  position: relative;
+  display: block;
+  width: calc(100% - 1rem);
+  margin: 0.45rem 0.5rem;
+  padding: 1.15rem 0.55rem 0.55rem;
+  text-align: left;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.envelope-sealed::before,
+.envelope-opened::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 0.85rem;
+  background: var(--brass);
+}
+
+.envelope-sealed::before {
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+.envelope-opened::before {
+  clip-path: polygon(0 100%, 50% 0, 100% 100%);
+}
+
+.sender {
+  display: inline-block;
+  margin-right: 0.45rem;
+  font-weight: bold;
+}
+
+.summary {
+  display: block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: 0.15rem 0 0.25rem;
+}
+
+.when,
+.repo-tag,
+.clip,
+.task-stamp,
+.task-state {
+  display: inline-block;
+  margin-right: 0.35rem;
+}
+
+.repo-tag {
+  padding: 0 0.3rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.task-stamp {
+  background: var(--paper);
+  color: var(--stamp-red);
+  font-weight: bold;
+  letter-spacing: 0.14em;
+}
+
+.task-state {
+  color: var(--ink);
+}
+
+.handled-mark {
+  display: block;
+  width: fit-content;
+  margin-top: 0.35rem;
+  padding: 0.12rem 0.45rem;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--paper);
+  color: var(--ink);
+  letter-spacing: 0.12em;
+  font-size: 0.72rem;
+  font-weight: bold;
+}
+
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.6rem);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.envelope-drop {
+  animation-name: drop-in;
+  animation-duration: var(--drop-ms);
+  animation-timing-function: ease-out;
+}
+
+[id="letter"]:not([open]) {
+  display: none;
+}
+
+[id="letter"] {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 1rem;
+  row-gap: 0.75rem;
+  align-items: start;
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+  margin: auto;
+  padding: 1.25rem 1.4rem 1.5rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+[id="letter"]::backdrop {
+  background: var(--ink);
+}
+
+[id="letter-title"] {
+  margin: 0;
+  font-family: var(--font);
+  font-size: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+[id="letter-close"] {
+  justify-self: end;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+}
+
+[id="letter-body"] {
+  grid-column: 1 / -1;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  gap: 0.15rem 0.75rem;
+  margin: 0.2rem 0;
+}
+
+.field-label {
+  font-weight: bold;
+}
+
+.field-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+[id="letter"] pre {
+  margin: 0.8rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+.enclosure {
+  margin: 0.8rem 0 0;
+}
+
+.thread-caption {
+  margin: 1.2rem 0 0.4rem;
+  font-family: var(--font);
+  font-size: 1rem;
+}
+
+.thread-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.thread-item {
+  display: block;
+  width: 100%;
+  margin: 0.3rem 0;
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+}
+
+.thread-item[aria-current="true"] {
+  border-width: 3px;
+}
+
+.thread-sender,
+.thread-summary {
+  margin-right: 0.4rem;
+}
+
+@media (max-width: 40rem) {
+  [id="columns"] {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .column {
+    flex-shrink: 0;
+    min-width: var(--column-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .envelope {
+    animation: none;
+    transition: none;
+  }
+}
