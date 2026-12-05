@@ -9,7 +9,7 @@ from pathlib import Path
 
 from postoffice import config
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Boxes present in every new store (Phase 1).
 SEED_SQL = """
@@ -17,6 +17,12 @@ INSERT OR IGNORE INTO boxes (box_id, display_name, notify_kind, active) VALUES
   ('claude_code', 'Claude Code', 'none', 1),
   ('claude_desktop', 'Claude Desktop', 'none', 1),
   ('troy', 'Troy', 'none', 1);
+"""
+
+# Version 2: record each blob's uploader in blob_uploads, which version 1 lacks.
+BLOB_UPLOADS_SQL = """
+INSERT OR IGNORE INTO blob_uploads (blob_id, box_id, filename, media_type, created_at)
+  SELECT blob_id, uploaded_by, filename, media_type, created_at FROM blobs;
 """
 
 
@@ -40,8 +46,9 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     database file is created 0600 before SQLite opens it.
 
     The schema is applied on every open; it is idempotent. A new store
-    (user_version 0) also gets the seed boxes, in the same transaction that
-    sets user_version.
+    (user_version 0) also gets the seed boxes, and a store below version 2
+    gets one blob_uploads row per blob from its uploader, both in the same
+    transaction that sets user_version.
     """
     home = Path(home) if home is not None else config.data_home()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -58,8 +65,9 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         schema = resources.files("postoffice").joinpath("schema.sql").read_text()
         seed = SEED_SQL if version == 0 else ""
+        uploads = BLOB_UPLOADS_SQL if version < 2 else ""
         conn.executescript(
-            f"BEGIN IMMEDIATE;\n{schema}\n{seed}\n"
+            f"BEGIN IMMEDIATE;\n{schema}\n{seed}\n{uploads}\n"
             f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
         )
         _chmod_journal(path)

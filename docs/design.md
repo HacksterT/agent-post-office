@@ -145,6 +145,15 @@ CREATE TABLE blobs (
   created_at    TEXT NOT NULL
 );
 
+CREATE TABLE blob_uploads (
+  blob_id       TEXT NOT NULL REFERENCES blobs(blob_id),
+  box_id        TEXT NOT NULL REFERENCES boxes(box_id),   -- every box that uploaded it
+  filename      TEXT NOT NULL,             -- this box's own filename and media type
+  media_type    TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY (blob_id, box_id)
+);
+
 CREATE TABLE access_requests (
   request_id    TEXT PRIMARY KEY,          -- short id, phone-typeable (see Security)
   message_id    TEXT NOT NULL REFERENCES messages(message_id),
@@ -192,7 +201,7 @@ None of the tools takes a sender or caller argument: the server resolves the cal
 | `ack` | `message_id`, `note`? | ok | Marks handled |
 | `get_thread` | `thread_id`, `last_n`? (default 2) | last N messages the caller can see | Bounded history |
 | `put_file` | `filename`, `media_type`, `content` (text or base64) | `blob_id` | Secret-pattern scan on upload; attach it as a part `{"url": "blob:sha256:<blob_id>"}` in `send` |
-| `get_file` | `blob_id`, `save_to`? (local agents only) | content, or the path it was written to | Only for a recipient of a message carrying that blob. `save_to` must sit inside the caller's current repo |
+| `get_file` | `blob_id`, `save_to`? (local agents only) | content, or the path it was written to | Only for a box that uploaded that blob or received a message carrying it. `save_to` must sit inside the caller's current repo |
 | `request_access` | `executor` (default `grokbot`), `question`, `paths`?, `operations`? | `request_id`, tier, status | Server assigns the tier from policy, never the caller |
 
 Behavior rules:

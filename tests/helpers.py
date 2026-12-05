@@ -113,6 +113,11 @@ def add_blob(conn: sqlite3.Connection) -> str:
             " 'troy', ?)",
             (blob_id, db.utc_now()),
         )
+        conn.execute(
+            "INSERT INTO blob_uploads (blob_id, box_id, filename, media_type,"
+            " created_at) VALUES (?, 'troy', 'x.md', 'text/markdown', ?)",
+            (blob_id, db.utc_now()),
+        )
     return blob_id
 
 
