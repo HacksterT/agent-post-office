@@ -438,6 +438,33 @@ def test_server_down(keychain, postoffice_home, caplog, capsys):
     assert_no_leak(keychain.token, response, caplog, capsys)
 
 
+def test_server_down_strips_userinfo(keychain, postoffice_home, caplog, capsys):
+    # INFO, not DEBUG: the mcp client logs the URL it connects to at DEBUG,
+    # a level the window's uvicorn logging never emits.
+    caplog.set_level(logging.INFO)
+    keychain.token = issue("troy")
+    port = free_port()
+    server_url = f"http://po-owner:s3cret-pw@127.0.0.1:{port}/mcp"
+    with admitted(postoffice_home, server_url) as client:
+        response = post_send(client, NOTE)
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": f"The post office server isn't answering at "
+        f"http://127.0.0.1:{port}/mcp."
+    }
+    assert message_count() == 0
+    formatter = logging.Formatter()
+    captured = capsys.readouterr()
+    for secret in ("po-owner", "s3cret-pw", keychain.token):
+        assert secret not in response.text
+        assert secret not in str(response.headers)
+        for record in caplog.records:
+            assert secret not in formatter.format(record)
+        assert secret not in caplog.text
+        assert secret not in captured.out
+        assert secret not in captured.err
+
+
 def test_no_token(url, keychain, postoffice_home, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     troy = issue("troy")
