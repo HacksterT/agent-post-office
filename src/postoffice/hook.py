@@ -7,7 +7,9 @@ repo headers and prints the waiting headers as the session's
 `additionalContext`: one line per message, never a body. It never blocks a
 session: with no mail it prints nothing, and on any failure it prints
 nothing to stdout and one fixed `postoffice hook:` line to stderr, and exits
-0. The network part runs under one 3-second deadline.
+0. The git and Keychain lookups are time-bound (`shim.GIT_TIMEOUT_SECONDS`
+and `token.KEYCHAIN_TIMEOUT_SECONDS`, 0.5 seconds each) and the network part
+runs under one 3-second deadline, so the whole command ends within 5 seconds.
 """
 
 import json

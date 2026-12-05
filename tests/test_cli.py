@@ -103,7 +103,7 @@ def test_window_launch_prints_a_fresh_key_and_one_audit_row(capsys, monkeypatch)
     assert keys[0] != keys[1]
     assert len(calls) == 2
     for args, kwargs in calls:
-        assert kwargs == {"host": "127.0.0.1", "port": 7312}
+        assert kwargs == {"host": "127.0.0.1", "port": 7312, "access_log": False}
         assert len(args) == 1
     rows = audit_entries()
     assert rows == [

@@ -1,6 +1,8 @@
 """load_token: the env var first, then the Keychain through a stubbed `security`."""
 
+import os
 import subprocess
+import time
 from typing import Any
 
 import pytest
@@ -25,7 +27,11 @@ def stub_security(
 
     def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         calls.append(argv)
-        assert kwargs == {"capture_output": True, "check": False}
+        assert kwargs == {
+            "capture_output": True,
+            "check": False,
+            "timeout": token.KEYCHAIN_TIMEOUT_SECONDS,
+        }
         return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -119,3 +125,27 @@ def test_keychain_token_none(monkeypatch, capsys, returncode, stdout):
     )
     assert token.load_keychain_token("troy") is None
     assert SECRET not in "".join(capsys.readouterr())
+
+
+def test_keychain_timeout_gives_none(monkeypatch, capsys):
+    """A TimeoutExpired carries the output, the token included; it never leaks."""
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        raise subprocess.TimeoutExpired(
+            argv, kwargs["timeout"], output=SECRET.encode(), stderr=SECRET.encode()
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert token.load_keychain_token("troy") is None
+    assert token.load_token() is None
+    assert SECRET not in "".join(capsys.readouterr())
+
+
+def test_sleeping_security_gives_none_in_time(monkeypatch, tmp_path):
+    fake = tmp_path / "security"
+    fake.write_text("#!/bin/sh\nexec sleep 10\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    start = time.monotonic()
+    assert token.load_keychain_token("troy") is None
+    assert time.monotonic() - start < 2.0

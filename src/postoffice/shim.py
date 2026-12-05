@@ -119,6 +119,7 @@ BACKOFF_START_SECONDS = 1.0
 BACKOFF_MAX_SECONDS = 60.0
 # Three server heartbeats: a quiet, live stream is never read as dropped.
 EVENTS_READ_TIMEOUT_SECONDS = 90.0
+GIT_TIMEOUT_SECONDS = 0.5
 
 T = TypeVar("T")
 
@@ -145,12 +146,21 @@ class SaveTarget:
 
 
 def git(*args: str, cwd: str | None = None) -> str | None:
-    """Run git in `cwd` (default: the working directory); return stdout or None."""
+    """Run git in `cwd` (default: the working directory); return stdout or None.
+
+    A git that fails, can't run or runs longer than `GIT_TIMEOUT_SECONDS`
+    gives None.
+    """
     try:
         result = subprocess.run(
-            ["git", *args], capture_output=True, text=True, check=False, cwd=cwd
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=cwd,
+            timeout=GIT_TIMEOUT_SECONDS,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None

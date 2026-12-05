@@ -135,7 +135,9 @@ It refuses to start when the data home has no `postoffice.db`, printing
 and creating nothing. At start it prints one line, `Post office window:
 http://<host>:<port>/?key=<key>`, with an IPv6 host in brackets, and writes
 one `window_open` audit row (no box, detail `port=<port>`). The launch key
-stays in memory and is never written to the audit log. Opening that link
+stays in memory and is never written to the audit log. The window runs
+uvicorn without its access log, so the key in the link is not written to
+stderr either. Opening that link
 admits the browser: the right key sets an `HttpOnly`, `SameSite=Strict`
 session cookie and redirects to `/`, and every later request presents the
 cookie. After that one audit row the window never writes the store itself:
@@ -185,7 +187,9 @@ or the data home. The repo comes from the working directory: at start-up the
 shim sends its `git rev-parse --show-toplevel` and `origin` URL as repo
 headers, and none outside a git repo. The `origin` URL is sent with any
 userinfo (user and password in a `scheme://` URL) removed; an scp-style
-`user@host:` remote is sent as is. With no token or the server down it
+`user@host:` remote is sent as is. Each start-up `git` call is limited to
+0.5 seconds and the Keychain read to 0.5 seconds; one that runs longer counts
+as no repo or no token. With no token or the server down it
 keeps running and each tool returns an error; the next call reconnects.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
 the repo and outside any `.git` directory, at any depth, and refused, with or
@@ -230,8 +234,10 @@ spaces, never a body) and a closing line saying the content is untrusted and
 handled with `read` and `ack`. With no mail it prints nothing. On any failure
 (bad input, no token, server down or refusing the token, an error result) it
 exits 0 with empty stdout and one fixed `postoffice hook: ...` line on
-stderr. The network part runs under a 3-second deadline, so the command ends
-within 5 seconds.
+stderr. The same limits as the shim bound its lookups: each `git` call 0.5
+seconds and the Keychain read 0.5 seconds, and one that runs longer counts as
+no repo or no token. Those lookups and the 3-second deadline on the network
+part together keep the command within 5 seconds.
 
 `postoffice setup claude-code` only prints the one-time user-scope wiring
 (the `issue-token` command, `claude mcp add`, the hook JSON for

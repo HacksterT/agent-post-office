@@ -1,4 +1,6 @@
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -122,3 +124,18 @@ def test_scp_remote_resolves_to_registered_repo(conn, tmp_path):
     add(conn, "scp", "git@example.invalid:o/r.git")
     header = remote_header(tmp_path, "git@example.invalid:o/r.git")
     assert mail.resolve_repo(conn, None, header) == "scp"
+
+
+def test_sleeping_git_gives_none_in_time(monkeypatch, tmp_path):
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    fake = fake_bin / "git"
+    fake.write_text("#!/bin/sh\nexec sleep 10\n")
+    fake.chmod(0o755)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
+    start = time.monotonic()
+    assert shim.git("rev-parse", "--show-toplevel", cwd=str(plain)) is None
+    assert time.monotonic() - start < 2.0
+    assert shim.detect_repo(str(plain)) == (None, {})

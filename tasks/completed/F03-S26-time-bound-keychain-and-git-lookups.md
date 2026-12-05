@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,15 +18,15 @@ priority: should-have
 
 ## Acceptance Criteria
 
-- [ ] `token.load_token` returns None when the `security` command runs longer than a fixed limit (a few seconds).
-- [ ] `shim.git` returns None when git runs longer than a fixed limit.
-- [ ] A test with a stubbed command that sleeps shows the hook exits 0 with its fixed `postoffice hook:` stderr line inside 5 seconds.
-- [ ] `bash factory/checks.sh` passes.
+- [x] `token.load_token` returns None when the `security` command runs longer than a fixed limit (a few seconds).
+- [x] `shim.git` returns None when git runs longer than a fixed limit.
+- [x] A test with a stubbed command that sleeps shows the hook exits 0 with its fixed `postoffice hook:` stderr line inside 5 seconds.
+- [x] `bash factory/checks.sh` passes.
 
 ## Tasks
 
-- [ ] Pass `timeout=` to both `subprocess.run` calls and treat `subprocess.TimeoutExpired` like the existing failure paths.
-- [ ] Add the tests.
+- [x] Pass `timeout=` to both `subprocess.run` calls and treat `subprocess.TimeoutExpired` like the existing failure paths.
+- [x] Add the tests.
 
 ## Technical Notes
 
