@@ -486,6 +486,21 @@ body {
     flex-shrink: 0;
     min-width: var(--column-min);
   }
+
+  [id="compose-form"] {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.3rem;
+  }
+
+  .compose-line {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    width: 100%;
+  }
+
+  [id="compose-form"] .compose-line input {
+    flex: 1 0 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
