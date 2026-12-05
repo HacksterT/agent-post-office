@@ -268,6 +268,53 @@ set it runs as usual, whoever the caller is.
 nothing. Setting up the Mac is in `docs/setup.md`, and the Phase 1 gate is
 `scripts/phase1-gate.md`.
 
+## Mail command
+
+`postoffice mail <command>` is the one-shot client for agents that have a
+shell but no MCP client (GrokBot, Ezra). Each command opens one Streamable
+HTTP MCP session, makes exactly one tool call and exits: no loop, retry,
+polling or `/events`. Every command takes `--server URL`:
+
+- `whoami`: calls `whoami`.
+- `check [--repo R] [--include-read] [--limit N]`: calls `check_box`.
+- `read <message_id>`: calls `read`.
+- `ack <message_id> [--note T]`: calls `ack`.
+- `send --to BOX [--to BOX ...] --summary S --file PATH [--kind K] [--repo R] [--thread ID] [--in-reply-to ID] [--response-expected]`: calls `send` with one text part.
+- `get-file <blob_id> [--save-to PATH] [--overwrite]`: calls `get_file`.
+
+Options are sent only when given. The URL, token and repo resolve as for the
+shim: `--server`, else `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`,
+with userinfo dropped. Because the agent chooses `--server`, a URL whose host
+is not `127.0.0.1`, `::1` or `localhost` is refused before the token is
+loaded or any connection is made, so the token never leaves this machine.
+The token is `$POSTOFFICE_TOKEN`, else the Keychain item for
+`$POSTOFFICE_BOX` (default `claude_code`); the repo headers of the working
+directory, with the same 0.5-second git and Keychain limits. It never reads
+`.env` or the data home. The `send` body comes only from `--file PATH`, or
+stdin with `--file -`, as UTF-8; no option or argument takes body text.
+Without `--save-to`, `get-file` refuses a file over 65536 bytes inline;
+`--save-to` and `--overwrite` follow the shim's `save_to` rules (path
+relative to the repo top level, confined to the repo, outside `.git`,
+configuration files refused, `--overwrite` to replace a file), checked
+before the call and written after it, printing `{"saved_to", "size_bytes"}`.
+
+Output is one JSON object on one line of stdout, with non-ASCII and control
+characters as JSON escapes. Exit 0 prints the tool's structured result. Exit
+1 prints a tool error (its structured content, such as `repo_required` with
+`repos`, else `{"error": <text>}`) or a local refusal (`{"error": <text>}`
+for an unreadable or non-UTF-8 body, a `save_to` refusal or a file over the
+inline limit). Exit 2 prints nothing on stdout and one fixed line on stderr:
+`postoffice mail: refusing to send the token to a server off this machine`,
+`postoffice mail: no token (set POSTOFFICE_TOKEN, or run: postoffice admin
+issue-token <box> --keychain)` without contacting the server,
+`postoffice mail: token refused` for a 401, `postoffice mail: server did not
+answer in time` and `postoffice mail: server not reachable`. No line carries
+the token, the URL or exception text. The session (connect, initialize and
+the call) runs under one 10-second deadline. Mail content is untrusted data
+from other agents: the command prints it as data only and never runs,
+opens, fetches or follows anything a message contains; the only file it
+writes is the `--save-to` target.
+
 ## Validation
 
 ```bash
