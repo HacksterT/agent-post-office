@@ -8,9 +8,11 @@ post office window sends as `troy`. A result is printed as one JSON object on on
 stdout: the tool's structured result with exit 0, or a tool error or local
 refusal with exit 1. A connection failure prints one fixed
 `postoffice mail: ...` line on stderr and exits 2; it never names the token,
-the URL or an exception. The token goes only to a server on this machine:
-a URL whose host is not a loopback host is refused before the token is
-loaded. The session runs under one `DEADLINE_SECONDS` deadline. Mail content is printed as JSON data only: nothing it contains is
+the URL or an exception. The URL is the configured one, `$POSTOFFICE_URL`
+or the default; the agent does not choose it, and a `--server` naming any
+other URL is refused before anything else but the troy check. The token goes
+only to a server on this machine: a URL whose host is not a loopback host is
+refused before the token is loaded. The session runs under one `DEADLINE_SECONDS` deadline. Mail content is printed as JSON data only: nothing it contains is
 run, opened, fetched or followed, and the only file written is a
 `--save-to` target.
 """
@@ -170,8 +172,13 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if token.box_id() == "troy":
         raise Failed("refusing the troy box: only the post office window sends as troy")
     name = TOOLS[args.command]
-    url = args.server or os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
-    # The agent chooses --server, so the token never goes off this machine.
+    url = os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
+    # The agent does not choose the URL: --server must name the configured
+    # one, and the token never goes off this machine.
+    if args.server is not None and shim.strip_userinfo(
+        args.server
+    ) != shim.strip_userinfo(url):
+        raise Failed("refusing --server: it is not the configured server URL")
     if not loopback(url):
         raise Failed("refusing to send the token to a server off this machine")
     top, repo_headers = shim.detect_repo()

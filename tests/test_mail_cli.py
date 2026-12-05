@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from postoffice import auth, cli, client
+from postoffice import shim as shim_module
 from tests.helpers import (
     FAKE_SECURITY,
     POSTOFFICE,
@@ -164,9 +165,11 @@ def test_whoami(url, wired, plain_dir):
     assert ok(run) == run.json()
 
 
-def test_whoami_in_a_repo_with_server_option(url, shim, repo_a):
-    shim.env["POSTOFFICE_TOKEN"] = shim.token()
-    run = run_mail(shim, repo_a / "docs", "whoami", "--server", f"{url}/mcp")
+@pytest.mark.parametrize("userinfo", ["", "user:pw@"])
+def test_whoami_in_a_repo_with_server_option(url, wired, repo_a, userinfo):
+    """A --server naming the configured URL, userinfo aside, changes nothing."""
+    server = f"{url}/mcp".replace("http://", f"http://{userinfo}")
+    run = run_mail(wired, repo_a / "docs", "whoami", "--server", server)
     assert ok(run) == {"box_id": "claude_code", "current_repo": "repo-a"}
 
 
@@ -505,14 +508,15 @@ def silent_url() -> Iterator[str]:
 def test_server_never_answers(shim, plain_dir, silent_url):
     assert client.DEADLINE_SECONDS == 10.0
     shim.env["POSTOFFICE_TOKEN"] = shim.token()
-    line = failed(run_mail(shim, plain_dir, "whoami", "--server", silent_url))
+    shim.env["POSTOFFICE_URL"] = silent_url
+    line = failed(run_mail(shim, plain_dir, "whoami"))
     assert line == "postoffice mail: server did not answer in time"
 
 
 def test_server_userinfo_stays_out_of_stderr(shim, plain_dir):
     shim.env["POSTOFFICE_TOKEN"] = shim.token()
-    server = f"http://user:pw@127.0.0.1:{free_port()}/mcp"
-    run = run_mail(shim, plain_dir, "whoami", "--server", server)
+    shim.env["POSTOFFICE_URL"] = f"http://user:pw@127.0.0.1:{free_port()}/mcp"
+    run = run_mail(shim, plain_dir, "whoami")
     assert failed(run) == "postoffice mail: server not reachable"
     assert "user" not in run.stderr and "pw" not in run.stderr
 
@@ -534,11 +538,10 @@ def test_server_off_this_machine_is_refused(shim, plain_dir, where, host):
         sock.listen(16)
         sock.setblocking(False)
         server = f"http://{host}:{sock.getsockname()[1]}/mcp"
+        shim.env["POSTOFFICE_URL"] = server
         args = ["whoami"]
         if where == "--server":
             args += ["--server", server]
-        else:
-            shim.env["POSTOFFICE_URL"] = server
         line = failed(run_mail(shim, plain_dir, *args))
         with pytest.raises(BlockingIOError):
             sock.accept()
@@ -546,6 +549,70 @@ def test_server_off_this_machine_is_refused(shim, plain_dir, where, host):
         "postoffice mail: refusing to send the token to a server off this machine"
     )
     assert not marker.exists()
+
+
+SERVER_REFUSED = (
+    "postoffice mail: refusing --server: it is not the configured server URL"
+)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["whoami"],
+        ["check"],
+        ["read", "some-message"],
+        ["ack", "some-message"],
+        ["send", "--to", "troy", "--summary", "s", "--file", "-"],
+        ["get-file", "0" * 64],
+    ],
+    ids=lambda args: args[0],
+)
+def test_server_other_than_configured_is_refused(url, shim, plain_dir, args):
+    """--server at another loopback port: refused before the Keychain or a connection.
+
+    POSTOFFICE_URL names the running server; the second listener never sees a
+    connection and the store gets no audit row.
+    """
+    marker = plain_dir.parent / "keychain-read"
+    shim.fake_security(f"#!/bin/sh\ntouch {marker}\nexit 44\n")
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    before = audit_rows()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        server = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+        line = failed(run_mail(shim, plain_dir, *args, "--server", server, stdin=BODY))
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert line == SERVER_REFUSED
+    assert not marker.exists()
+    assert audit_rows() == before
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        "http://127.0.0.1:{other}/mcp",
+        "http://localhost:{port}/mcp",
+        "https://127.0.0.1:{port}/mcp",
+        "http://127.0.0.1:{port}/other",
+        None,
+    ],
+    ids=["port", "host", "scheme", "path", "default"],
+)
+def test_server_compared_exactly(shim, plain_dir, server):
+    """Any difference from the configured URL, or from the default, is refused."""
+    port = free_port()
+    other = port - 1
+    if server is None:
+        assert shim_module.DEFAULT_URL == "http://127.0.0.1:7311/mcp"
+        server = "http://127.0.0.1:{other}/mcp"
+    else:
+        shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{port}/mcp"
+    args = ["whoami", "--server", server.format(port=port, other=other)]
+    assert failed(run_mail(shim, plain_dir, *args)) == SERVER_REFUSED
 
 
 def test_loopback_hosts():

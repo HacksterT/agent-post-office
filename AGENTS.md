@@ -273,7 +273,7 @@ nothing. Setting up the Mac is in `docs/setup.md`, and the Phase 1 gate is
 `postoffice mail <command>` is the one-shot client for agents that have a
 shell but no MCP client (GrokBot, Ezra). Each command opens one Streamable
 HTTP MCP session, makes exactly one tool call and exits: no loop, retry,
-polling or `/events`. Every command takes `--server URL`:
+polling or `/events`:
 
 - `whoami`: calls `whoami`.
 - `check [--repo R] [--include-read] [--limit N]`: calls `check_box`.
@@ -282,12 +282,13 @@ polling or `/events`. Every command takes `--server URL`:
 - `send --to BOX [--to BOX ...] --summary S --file PATH [--kind K] [--repo R] [--thread ID] [--in-reply-to ID] [--response-expected]`: calls `send` with one text part.
 - `get-file <blob_id> [--save-to PATH] [--overwrite]`: calls `get_file`.
 
-Options are sent only when given. The URL, token and repo resolve as for the
-shim: `--server`, else `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`,
-with userinfo dropped. Because the agent chooses `--server`, a URL whose host
-is not `127.0.0.1`, `::1` or `localhost` is refused before the token is
-loaded or any connection is made, so the token never leaves this machine.
-The token is `$POSTOFFICE_TOKEN`, else the Keychain item for
+Options are sent only when given. The URL is the configured one,
+`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, with userinfo dropped;
+the agent does not choose it. Every command accepts `--server URL` only when
+it names that same URL (userinfo ignored, otherwise compared exactly); any
+other is refused before the token is loaded or any connection is made. A
+configured URL whose host is not `127.0.0.1`, `::1` or `localhost` is
+refused the same way, so the token never leaves this machine. The token is `$POSTOFFICE_TOKEN`, else the Keychain item for
 `$POSTOFFICE_BOX` (default `claude_code`); the repo headers of the working
 directory, with the same 0.5-second git and Keychain limits. It never reads
 `.env` or the data home. The `send` body comes only from `--file PATH`, or
@@ -307,7 +308,9 @@ inline limit). Exit 2 prints nothing on stdout and one fixed line on stderr:
 `postoffice mail: refusing the troy box: only the post office window sends
 as troy` when `$POSTOFFICE_BOX` is `troy`, for every command, before the
 Keychain is read, the body is read or any connection is made,
-`postoffice mail: refusing to send the token to a server off this machine`,
+`postoffice mail: refusing --server: it is not the configured server URL`
+when `--server` names another URL, before the token, the body or the repo is
+read, `postoffice mail: refusing to send the token to a server off this machine`,
 `postoffice mail: no token (set POSTOFFICE_TOKEN, or run: postoffice admin
 issue-token <box> --keychain)` without contacting the server,
 `postoffice mail: token refused` for a 401, `postoffice mail: server did not

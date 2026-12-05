@@ -444,8 +444,8 @@ def mail_server(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument(
         "--server",
         metavar="URL",
-        help=f"MCP endpoint of the post office on this machine: 127.0.0.1, ::1"
-        f" or localhost (default $POSTOFFICE_URL or {shim.DEFAULT_URL})",
+        help=f"must equal the configured MCP endpoint ($POSTOFFICE_URL, else"
+        f" {shim.DEFAULT_URL}); any other URL is refused",
     )
 
 

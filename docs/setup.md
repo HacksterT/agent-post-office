@@ -284,9 +284,9 @@ read the login Keychain. A follow-up story, F03-S47, is to add a token file
 for that case (`issue-token --token-file`, at
 `~/.config/postoffice/grok.token`, mode 0600). Until it lands the commands
 work for `grok` only from a shell that can read the Keychain. The commands
-send the token only to a server on this Mac: a `--server` or
-`$POSTOFFICE_URL` host other than `127.0.0.1`, `::1` or `localhost` is
-refused.
+use only `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, and refuse a
+`--server` naming any other URL. They send the token only to a server on this
+Mac: a host other than `127.0.0.1`, `::1` or `localhost` is refused.
 
 GrokBot runs these, each with `POSTOFFICE_BOX=grok` and the full path to
 `postoffice`:
