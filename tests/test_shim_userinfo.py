@@ -1,4 +1,4 @@
-"""The shim in-process: userinfo in its server URL never reaches httpx's log."""
+"""The shim in-process: userinfo in its server URL reaches no log record."""
 
 import logging
 
@@ -11,7 +11,7 @@ from tests.helpers import issue
 
 @pytest.mark.anyio
 async def test_tool_call_through_userinfo_url_drops_it(url, postoffice_home, caplog):
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)
     token_value = issue("claude_code")
     server_url = url.replace("http://", "http://po-owner:s3cret-pw@", 1) + "/mcp"
     async with anyio.create_task_group() as tasks:

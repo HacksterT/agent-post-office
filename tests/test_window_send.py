@@ -439,9 +439,7 @@ def test_server_down(keychain, postoffice_home, caplog, capsys):
 
 
 def test_server_down_strips_userinfo(keychain, postoffice_home, caplog, capsys):
-    # INFO, not DEBUG: the mcp client logs the URL it connects to at DEBUG,
-    # a level the window's uvicorn logging never emits.
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)
     keychain.token = issue("troy")
     port = free_port()
     server_url = f"http://po-owner:s3cret-pw@127.0.0.1:{port}/mcp"
@@ -468,7 +466,7 @@ def test_server_down_strips_userinfo(keychain, postoffice_home, caplog, capsys):
 def test_send_through_userinfo_url_drops_it(
     url, repos, keychain, postoffice_home, caplog, capsys
 ):
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)
     keychain.token = issue("troy")
     server_url = url.replace("http://", "http://po-owner:s3cret-pw@", 1) + "/mcp"
     with admitted(postoffice_home, server_url) as client:

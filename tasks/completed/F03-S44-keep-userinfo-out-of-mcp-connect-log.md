@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: open
+status: completed
 created: 2026-12-04
 priority: could-have
 ---
@@ -20,14 +20,14 @@ Nothing leaks today: neither `postoffice window` nor `postoffice shim` configure
 
 ## Acceptance Criteria
 
-- [ ] With a server URL containing userinfo and logging at DEBUG, a window send and a shim tool call write no log record containing the user or the password. Tests capture at DEBUG and check this.
-- [ ] `test_server_down_strips_userinfo` in `tests/test_window_send.py` captures at DEBUG, like the other tests in that file, and still passes.
-- [ ] A URL without userinfo behaves exactly as today.
+- [x] With a server URL containing userinfo and logging at DEBUG, a window send and a shim tool call write no log record containing the user or the password. Tests capture at DEBUG and check this.
+- [x] `test_server_down_strips_userinfo` in `tests/test_window_send.py` captures at DEBUG, like the other tests in that file, and still passes.
+- [x] A URL without userinfo behaves exactly as today.
 
 ## Tasks
 
-- [ ] Pass the MCP client a URL without userinfo in the window send and the shim (reuse `shim.strip_userinfo`), or refuse such a URL at start-up, whichever F03-S43 chose.
-- [ ] Raise the capture level in the F03-S41 test back to DEBUG and add the shim test.
+- [x] Pass the MCP client a URL without userinfo in the window send and the shim (reuse `shim.strip_userinfo`), or refuse such a URL at start-up, whichever F03-S43 chose.
+- [x] Raise the capture level in the F03-S41 test back to DEBUG and add the shim test.
 
 ## Technical Notes
 
