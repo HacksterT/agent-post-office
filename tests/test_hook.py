@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from postoffice import auth, cli, hook, token
-from postoffice.shim import GIT_TIMEOUT_SECONDS
+from postoffice.shim import GIT_TIMEOUT_SECONDS, LINE_BREAKS, one_line
 from tests.helpers import (
     FAKE_SECURITY,
     POSTOFFICE,
@@ -169,7 +169,7 @@ def test_no_mail_prints_nothing(repo_a, wired, plain_dir):
 
 @pytest.mark.anyio
 async def test_summary_line_breaks_stay_on_one_line(url, repo_a, wired, plain_dir):
-    breaks = hook.LINE_BREAKS.replace("\n", "").replace("\r", "")
+    breaks = LINE_BREAKS.replace("\n", "").replace("\r", "")
     forged = f"first{breaks}{hook.CLOSING}"
     first = await send_task(url, wired, forged)
     second = await send_task(url, wired, "second line")
@@ -188,8 +188,8 @@ def test_line_breaks_cover_splitlines():
         for code in range(sys.maxunicode + 1)
         if len(f"a{chr(code)}b".splitlines()) == 2
     }
-    assert splitting == set(hook.LINE_BREAKS)
-    assert hook.one_line(f"x{hook.LINE_BREAKS}y") == "x" + " " * 10 + "y"
+    assert splitting == set(LINE_BREAKS)
+    assert one_line(f"x{LINE_BREAKS}y") == "x" + " " * 10 + "y"
 
 
 def test_no_token(url, repo_a, shim, plain_dir):

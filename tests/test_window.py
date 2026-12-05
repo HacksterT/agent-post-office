@@ -19,7 +19,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 ADMIT = "Open the link postoffice window printed."
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self';"
-    " img-src 'self' data:; connect-src 'self'; font-src 'self';"
+    " img-src 'self'; connect-src 'self'; font-src 'self';"
     " frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 HEADER_KEYS = {

@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,11 +18,11 @@ The window server's Content-Security-Policy in `src/postoffice/window.py` allows
 
 ## Acceptance Criteria
 
-- [ ] The window's CSP header has `img-src 'self'` with no `data:`, the CSP equality assertion in `tests/test_window.py` is updated to match, and the window page still renders with no CSP violations.
+- [x] The window's CSP header has `img-src 'self'` with no `data:`, the CSP equality assertion in `tests/test_window.py` is updated to match, and the window page still renders with no CSP violations.
 
 ## Tasks
 
-- [ ] Edit the CSP string in `src/postoffice/window.py`; update the expected string in `tests/test_window.py`; check `AGENTS.md` and `docs/design.md` for a quoted copy of the policy.
+- [x] Edit the CSP string in `src/postoffice/window.py`; update the expected string in `tests/test_window.py`; check `AGENTS.md` and `docs/design.md` for a quoted copy of the policy.
 
 ## Technical Notes
 
