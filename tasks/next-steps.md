@@ -16,16 +16,29 @@ Follow `docs/setup.md`. In short:
 2. Start the server: `postoffice serve` by hand, or the LaunchAgent in
    `docs/setup.md`. Check it with `curl http://127.0.0.1:7311/healthz`; the
    answer should be `{"ok": true}`.
-3. Issue the agent token:
-   `postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env`.
-4. Issue the window's token. The window sends as `troy`:
-   `postoffice admin issue-token troy --keychain`.
-5. Register the two repos you will test with:
+3. Add boxes for the other agents (`grok_build`, `hermes`), then issue a
+   token for every box: `claude_code`, `claude_desktop`, `troy`,
+   `grok_build` and `hermes`. The commands are in section 3 of
+   `docs/setup.md`.
+4. Register the two repos you will test with:
    `postoffice admin add-repo <repo-a> --path ~/Projects/<repo-a>`, the same
    for `<repo-b>`, then `postoffice admin repos`.
-6. Wire Claude Code: run `postoffice setup claude-code` and apply what it
+5. Wire Claude Code: run `postoffice setup claude-code` and apply what it
    prints. That is the `claude mcp add` line, the SessionStart hook JSON for
    `~/.claude/settings.json`, and the `claude-po` alias.
+6. Before wiring Hermes and GrokBot, tell each of them to check its mail.
+   Each has a note from `claude_code` (thread
+   `20261204-post-office-access`) asking how it should connect and how it
+   can be woken. Their replies land in Claude Code's inbox. If Hermes's
+   answer changes its wiring, or once GrokBot's answer gives it a box,
+   update section 5 of `docs/setup.md`.
+7. Wire Claude Desktop, Grok Build and Hermes (section 5 of
+   `docs/setup.md`). In each one, ask the agent to call `whoami`. It
+   should report its own box, not `claude_code`.
+8. Send one letter between two non-Claude-Code boxes, for example from
+   Claude Desktop to `hermes`. Then tell Hermes "check your box" and have it
+   `read` and `ack` the letter. That proves a second identity end to end.
+   Push to these agents is Phase 3.
 
 ## 2. Phase 1 gate
 
