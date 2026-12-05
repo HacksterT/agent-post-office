@@ -1,7 +1,7 @@
 {
   "base_branch": "main",
   "merge_method": "squash",
-  "concurrency": 1,
+  "concurrency": 3,
   "ports": { "base": 6100, "step": 10 },
   "protected_paths": [
     "LICENSE",
