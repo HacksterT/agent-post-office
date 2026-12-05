@@ -4,12 +4,15 @@
 named box's Keychain item and ignores the env vars, for the window's `troy`.
 A token is never read from a `.env` file, never logged or printed, and never
 put into an exception or message, nor is the Keychain command's stderr.
+A Keychain command that runs longer than `KEYCHAIN_TIMEOUT_SECONDS` gives
+None.
 """
 
 import os
 import subprocess
 
 DEFAULT_BOX = "claude_code"
+KEYCHAIN_TIMEOUT_SECONDS = 0.5
 
 
 def box_id() -> str:
@@ -32,8 +35,9 @@ def load_token() -> str | None:
 def load_keychain_token(box: str) -> str | None:
     """Return the Keychain token of `box` (service postoffice), or None.
 
-    The item is read with `security`. A failed or unrunnable command, empty
-    output or output that isn't UTF-8 gives None.
+    The item is read with `security`. A failed or unrunnable command, one
+    that runs longer than `KEYCHAIN_TIMEOUT_SECONDS`, empty output or output
+    that isn't UTF-8 gives None.
     """
     try:
         result = subprocess.run(
@@ -41,8 +45,9 @@ def load_keychain_token(box: str) -> str | None:
             + ["-a", box, "-w"],
             capture_output=True,
             check=False,
+            timeout=KEYCHAIN_TIMEOUT_SECONDS,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None
