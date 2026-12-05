@@ -282,7 +282,10 @@ polling or `/events`. Every command takes `--server URL`:
 
 Options are sent only when given. The URL, token and repo resolve as for the
 shim: `--server`, else `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`,
-with userinfo dropped; `$POSTOFFICE_TOKEN`, else the Keychain item for
+with userinfo dropped. Because the agent chooses `--server`, a URL whose host
+is not `127.0.0.1`, `::1` or `localhost` is refused before the token is
+loaded or any connection is made, so the token never leaves this machine.
+The token is `$POSTOFFICE_TOKEN`, else the Keychain item for
 `$POSTOFFICE_BOX` (default `claude_code`); the repo headers of the working
 directory, with the same 0.5-second git and Keychain limits. It never reads
 `.env` or the data home. The `send` body comes only from `--file PATH`, or
@@ -299,6 +302,7 @@ characters as JSON escapes. Exit 0 prints the tool's structured result. Exit
 `repos`, else `{"error": <text>}`) or a local refusal (`{"error": <text>}`
 for an unreadable or non-UTF-8 body, a `save_to` refusal or a file over the
 inline limit). Exit 2 prints nothing on stdout and one fixed line on stderr:
+`postoffice mail: refusing to send the token to a server off this machine`,
 `postoffice mail: no token (set POSTOFFICE_TOKEN, or run: postoffice admin
 issue-token <box> --keychain)` without contacting the server,
 `postoffice mail: token refused` for a 401, `postoffice mail: server did not
