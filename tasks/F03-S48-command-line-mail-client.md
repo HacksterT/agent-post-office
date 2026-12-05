@@ -18,6 +18,8 @@ GrokBot runs on a cloud machine. Its MCP connectors are remote servers that its 
 
 The commands are `postoffice mail whoami`, `check`, `read <id>`, `ack <id>`, `send` and `get-file <blob_id>`. They are for any shell-only agent, but GrokBot comes first, with one box named `grok`. GrokBot routes the mail to its own specialists, so there is no box per specialist.
 
+Ezra is the second user. Ezra (`~/Projects/ezra-assistant`) is a LangGraph agent with no MCP client, and it already reaches its task board the same way: an argument list with no shell, free text over stdin, one JSON document on stdout and typed exit codes (`src/ezra/rounds.py`). Keep this command's output and exit codes as plain and stable as that, so an Ezra skill can wrap it without parsing prose. The Ezra skill itself belongs in the Ezra repo, not here.
+
 ## Acceptance Criteria
 
 - [ ] Each subcommand calls the server tool of the same name once (`check` calls `check_box`) over Streamable HTTP and prints the tool's structured result as one JSON object on stdout.
