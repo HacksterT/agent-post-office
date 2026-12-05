@@ -108,7 +108,11 @@ streams each new delivery as `send` commits, with a comment heartbeat every
 30 seconds. The first event sent for a delivery sets its `notified_at` and
 writes a `notify` audit row. Before each event and heartbeat the stream
 rechecks its credential, and it ends once the token is revoked or its box
-deactivated.
+deactivated. Each stream's queue holds at most 100 unwritten events; a stream
+whose queue overflows is ended without writing anything more, and its
+unwritten mail keeps `notified_at` NULL, so it is replayed on reconnect. A box
+may hold at most 16 concurrent streams; one more gets 429
+`{"error": "too many streams"}`.
 `GET /healthz` needs no token and
 returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 `127.0.0.1` (the default), `::1` or `localhost`, and the default port is 7311.
