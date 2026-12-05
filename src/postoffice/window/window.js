@@ -19,6 +19,7 @@
   let composeToken = 0;
   let sending = false;
   let started = false;
+  let sessionLoaded = false;
 
   function asText(value) {
     if (value == null) return "";
@@ -648,7 +649,14 @@
     syncPen();
   }
 
+  function retrySession() {
+    showStopped();
+    if (sessionLoaded) return;
+    setTimeout(loadSession, 5000);
+  }
+
   function loadSession() {
+    if (sessionLoaded) return;
     fetch("/api/session")
       .then(function (response) {
         if (response.status === 401) {
@@ -656,13 +664,16 @@
           return null;
         }
         if (!response.ok) {
-          showStopped();
+          retrySession();
           return null;
         }
-        return response.json().then(applySendState);
+        return response.json().then(function (state) {
+          applySendState(state);
+          sessionLoaded = true;
+        });
       })
       .catch(function () {
-        showStopped();
+        retrySession();
       });
   }
 

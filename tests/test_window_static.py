@@ -122,6 +122,37 @@ def test_window_js_first_load_starts_once():
     assert load.index("started") < load.index("fetch(")
 
 
+def test_window_js_retries_the_session_load():
+    javascript = _read("window.js")
+    assert javascript.count("setTimeout(loadSession, 5000)") == 1
+    assert len(re.findall(r"setTimeout\([^)]*loadSession", javascript)) == 1
+    assert javascript.count("setTimeout(") == 2
+
+
+def test_window_js_session_401_does_not_retry():
+    session = _function_body(_read("window.js"), "loadSession")
+    start = session.index("if (response.status === 401)")
+    branch = session[start : session.index("}", start) + 1]
+    assert "showSession()" in branch
+    assert "setTimeout" not in branch
+    assert "retrySession" not in branch
+
+
+def test_window_js_session_loads_once():
+    javascript = _read("window.js")
+    assert "let sessionLoaded = false;" in javascript
+    session = _function_body(javascript, "loadSession")
+    assert session.index("sessionLoaded") < session.index("fetch(")
+    assert session.index("applySendState") < session.index("sessionLoaded = true")
+
+
+def test_window_js_retry_session_schedules_one_attempt():
+    retry = _function_body(_read("window.js"), "retrySession")
+    assert "showStopped()" in retry
+    assert retry.index("sessionLoaded") < retry.index("setTimeout(")
+    assert "setTimeout(loadSession, 5000)" in retry
+
+
 def test_window_js_boot_defers_to_load_first():
     boot = _function_body(_read("window.js"), "boot")
     assert "loadFirst()" in boot
