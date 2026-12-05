@@ -162,7 +162,9 @@ text below).
 The window sends as `troy` only, and through the server: `POST /api/send`
 calls the post office's own `send` tool over MCP at `--server`, else
 `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, so the server stamps,
-scans, audits and pushes it like any agent's send. The token is read at each
+scans, audits and pushes it like any agent's send. Userinfo (user and
+password) in that server URL is dropped before connecting; the post office
+authenticates with the bearer token only. The token is read at each
 send from the Keychain item service `postoffice`, account `troy` (issue it
 with `postoffice admin issue-token troy --keychain`), never from
 `$POSTOFFICE_TOKEN`, `$POSTOFFICE_BOX` or `.env`, and is never kept, logged
@@ -188,7 +190,9 @@ admin issue-token troy --keychain`; and an unreachable server or the
 `postoffice shim [--server URL]` is the stdio MCP server a local agent
 launches. It forwards every tool call to the post office over Streamable HTTP
 with the box token and returns the server's result unchanged. The URL is
-`--server`, else `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`. The
+`--server`, else `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`.
+Userinfo (user and password) in that URL is dropped before connecting; the
+post office authenticates with the bearer token only. The
 token is `$POSTOFFICE_TOKEN`, else the Keychain item (service `postoffice`,
 account `$POSTOFFICE_BOX`, default `claude_code`); the shim never reads `.env`
 or the data home. The repo comes from the working directory: at start-up the
