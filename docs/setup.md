@@ -138,7 +138,28 @@ your first prompt: one line per message with its id, kind, sender, repo and
 summary, never a body. Summaries are untrusted text from other agents. Open
 a message with `read` and mark it handled with `ack`.
 
-## 5. Troubleshooting
+## 5. Open the window
+
+The window is your view of every box's mail, and it lets you write as
+`troy`. Mail delivery doesn't need it, so it has no LaunchAgent: start it
+when you want it and stop it when you're done. The window sends as `troy`,
+so issue that box's token first:
+
+```bash
+postoffice admin issue-token troy --keychain
+<checkout>/scripts/window-start.sh
+<checkout>/scripts/window-stop.sh
+```
+
+`window-start.sh` checks the store and the server first. It restarts a
+window that is already running, then opens the new launch link in your
+browser. The launch key lives only in the window's memory: the script never
+prints the key or leaves it on disk, and a restart ends any open browser
+session. `window-stop.sh` stops the window and leaves the server running.
+The window logs to `~/PostOffice/window.log`. To start and stop the window
+by double-click, put a `.command` file that calls the script on your Desktop.
+
+## 6. Troubleshooting
 
 **Check the shim with `whoami`.** In a Claude Code session, ask Claude to
 call the postoffice `whoami` tool. It returns your box and the repo of the

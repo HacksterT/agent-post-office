@@ -43,8 +43,12 @@ usual causes: no token, server down, wrong repo, channels not loaded.
 
 ## 3. Window checks
 
-Start the window with `postoffice window`. It prints one line,
-`Post office window: http://127.0.0.1:7312/?key=<key>`; open that link.
+Double-click **Post Office Window Start** in `~/Desktop/HacksterT Apps`, or
+run `scripts/window-start.sh`. It checks the store and the server, restarts
+the window if one is running, and opens the launch link in your browser.
+**Post Office Window Stop** (`scripts/window-stop.sh`) stops it and leaves
+the server running. The window has no LaunchAgent, because mail delivery
+does not need it.
 
 - [ ] **Page loads.** You see one column per active box, envelopes for
       waiting mail, and a letter opens when you click it. Opening a letter
@@ -52,12 +56,12 @@ Start the window with `postoffice window`. It prints one line,
 - [ ] **Send as troy.** "Write a letter" to `claude_code` with a repo. The
       `claude-po` session in that repo gets a channel push. "Reply" from a
       letter sends a reply in the same thread.
-- [ ] **No key on stderr.** The terminal running `postoffice window` shows
-      the launch line once and no request lines with `?key=`.
-- [ ] **Restart ends the session.** Stop `postoffice window` with the tab
-      open. The page shows the stopped banner. Start the window again: the
-      tab now shows the session-ended message, because the new process has a
-      new launch key. Open the newly printed link. That is the intended
+- [ ] **No key in the log.** After you have used the page for a while,
+      `grep -c 'key=' ~/PostOffice/window.log` prints 0.
+- [ ] **Restart ends the session.** Run Stop with the tab open. The page
+      shows the stopped banner. Run Start again: it opens a new tab, and the
+      old tab shows the session-ended message, because the new process has a
+      new launch key. That is the intended
       behaviour, not a bug.
 - [ ] **No troy token.** Delete the Keychain item
       (`security delete-generic-password -s postoffice -a troy`) and reload
@@ -88,8 +92,6 @@ the reviewers checked it in code.
   will never put credentials in that URL.
 - **`factory/policy.md` says `## UI: None`.** That is stale now that the
   window is a browser UI. The file is protected, so you need to edit it.
-- **`factory/config.json` has `concurrency` 3, uncommitted.** Commit it to
-  keep three jobs at a time, or revert it to 1.
 - **0.5 s Keychain timeout (from #78).** If the Keychain is locked or slow
   when a session starts, the shim runs without a token for that session. If
   that happens on the Mac mini, raise the limit with a new story.
