@@ -6,18 +6,32 @@ changes nothing and writes no row.
 """
 
 import argparse
+import contextlib
 import os
 import secrets
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
 
-from postoffice import audit, auth, client, config, db, hook, ids, server, shim, window
+from postoffice import (
+    audit,
+    auth,
+    client,
+    config,
+    db,
+    hook,
+    ids,
+    server,
+    shim,
+    token,
+    window,
+)
 
 PREFIX_LEN = auth.MIN_PREFIX_LEN
 LOOPBACK_HOSTS = client.LOOPBACK_HOSTS
@@ -168,12 +182,66 @@ def write_env_file(path: Path, key: str, token: str) -> None:
         file.truncate()
 
 
+def prepare_token_dir() -> Path:
+    """Make `~/.config/postoffice` ready for a token file, or refuse.
+
+    A missing folder is created at 0700, and a user-owned one with group or
+    other bits is tightened to 0700. A symlink, a non-directory or a folder
+    owned by another user is refused and left as it is.
+    """
+    folder = token.token_dir()
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        try:
+            folder.mkdir(mode=0o700, parents=True)
+        except OSError as exc:
+            raise Refused(f"cannot create {folder}: {exc.strerror}") from exc
+        return folder
+    except OSError as exc:
+        raise Refused(f"{folder} is not a directory owned by you") from exc
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            raise Refused(f"{folder} is not a directory owned by you")
+        if info.st_mode & 0o077:
+            os.fchmod(fd, 0o700)
+    except OSError as exc:
+        raise Refused(f"cannot prepare {folder}: {exc.strerror}") from exc
+    finally:
+        os.close(fd)
+    return folder
+
+
+def write_token_file(path: Path, token: str) -> bool:
+    """Write `token` and a newline to `path` at 0600 by atomic replace.
+
+    The token goes to a new temporary file in the same folder, which is then
+    moved onto `path`; on failure the temporary file is removed. Return
+    whether `path` existed before.
+    """
+    existed = os.path.lexists(path)
+    fd, temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(token + "\n")
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+    return existed
+
+
 def issue_token(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     box_id: str = args.box
     auth.check_box(conn, box_id)
     env_path = Path(args.env_file).resolve() if args.env_file else None
     if env_path is not None:
         check_env_file(env_path)
+    token_path = None
+    if args.token_file:
+        token_path = prepare_token_dir() / f"{box_id}.token"
 
     token = auth.issue_token(conn, box_id, args.label)
     token_hash = auth.hash_token(token)
@@ -190,6 +258,12 @@ def issue_token(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
             failure = f"cannot write {env_path}: {exc.strerror}"
         except UnicodeDecodeError:
             failure = f"cannot write {env_path}: not UTF-8 text"
+    replaced = False
+    if failure is None and token_path is not None:
+        try:
+            replaced = write_token_file(token_path, token)
+        except OSError as exc:
+            failure = f"cannot write {token_path}: {exc.strerror}"
     if failure is not None:
         auth.revoke(conn, token_hash)
         audit.record(
@@ -203,7 +277,16 @@ def issue_token(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         print(f"token for {box_id} stored in the Keychain (service postoffice)")
     if env_path is not None:
         print(f"token for {box_id} written to {env_path}")
-    if not args.keychain and env_path is None:
+    if token_path is not None:
+        print(f"token for {box_id} written to {token_path}")
+        if replaced:
+            print(
+                f"postoffice: {token_path} held an earlier token, which is still"
+                " live; find it with postoffice admin tokens and revoke it with"
+                " postoffice admin revoke <hash-prefix>",
+                file=sys.stderr,
+            )
+    if not args.keychain and env_path is None and token_path is None:
         print(token)
         print(
             "postoffice: this token is not shown again; store it now", file=sys.stderr
@@ -473,6 +556,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--env-file",
         metavar="PATH",
         help="write POSTOFFICE_TOKEN_<BOX>=<token> to this git-ignored file",
+    )
+    cmd.add_argument(
+        "--token-file",
+        action="store_true",
+        help="write ~/.config/postoffice/<box>.token at 0600, for a box whose"
+        " agent can't use the Keychain",
     )
     cmd.set_defaults(handler=issue_token)
 

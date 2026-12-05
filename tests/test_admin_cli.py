@@ -1,3 +1,4 @@
+import errno
 import os
 import re
 import stat
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 
 from postoffice import auth, cli, db, mail
+from postoffice import token as token_module
 
 TOKEN_PATTERN = re.compile(r"po_[A-Za-z0-9_-]{43}")
 REAL_RUN = subprocess.run
@@ -468,6 +470,203 @@ def test_keychain_and_env_file_both_written(tmp_path, capsys, monkeypatch):
     assert env.read_text() == f"POSTOFFICE_TOKEN_CLAUDE_CODE={token}\n"
     assert token not in out + err
     assert resolve(token) == "claude_code"
+
+
+# --- --token-file -----------------------------------------------------------
+
+
+@pytest.fixture
+def token_folder(user_home: Path) -> Path:
+    return user_home / ".config" / "postoffice"
+
+
+def file_token(path: Path) -> str:
+    match = re.fullmatch(r"(po_\S+)\n", path.read_text())
+    assert match
+    return match.group(1)
+
+
+def test_token_file_is_written_at_0600_in_a_new_0700_folder(
+    token_folder, capsys, monkeypatch
+):
+    assert not token_folder.parent.exists()
+    code, out, err = run(capsys, "admin", "issue-token", "claude_code", "--token-file")
+    assert code == 0
+    path = token_folder / "claude_code.token"
+    assert stat.S_IMODE(token_folder.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert os.listdir(token_folder) == ["claude_code.token"]
+    token = file_token(path)
+    assert TOKEN_PATTERN.fullmatch(token)
+    assert credentials() == [(auth.hash_token(token), "claude_code", None, None)]
+    assert out == f"token for claude_code written to {path}\n"
+    assert err == ""
+    assert token not in out + err
+    assert audit_rows() == [
+        (
+            None,
+            "admin_issue_token",
+            f"box=claude_code label= hash={auth.hash_token(token)[:8]}",
+        )
+    ]
+    monkeypatch.setattr(subprocess, "run", KeychainStub(returncode=44))
+    monkeypatch.delenv("POSTOFFICE_TOKEN", raising=False)
+    monkeypatch.delenv("POSTOFFICE_BOX", raising=False)
+    assert token_module.load_token() == token
+
+
+def test_token_file_keychain_and_env_file_all_get_the_token(
+    tmp_path, token_folder, capsys, monkeypatch
+):
+    env = tmp_path / ".env"
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    code, out, err = run(
+        capsys,
+        "admin",
+        "issue-token",
+        "claude_code",
+        "--keychain",
+        "--env-file",
+        str(env),
+        "--token-file",
+    )
+    assert code == 0
+    token = keychain_token(stub)
+    path = token_folder / "claude_code.token"
+    assert env.read_text() == f"POSTOFFICE_TOKEN_CLAUDE_CODE={token}\n"
+    assert file_token(path) == token
+    assert out == (
+        "token for claude_code stored in the Keychain (service postoffice)\n"
+        f"token for claude_code written to {env.resolve()}\n"
+        f"token for claude_code written to {path}\n"
+    )
+    assert token not in out + err
+    assert resolve(token) == "claude_code"
+
+
+def replace_fails(monkeypatch: pytest.MonkeyPatch, folder: Path) -> str:
+    def replace(src: Any, dst: Any) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(os, "replace", replace)
+    return "Permission denied"
+
+
+def target_is_a_directory(monkeypatch: pytest.MonkeyPatch, folder: Path) -> str:
+    (folder / "claude_code.token").mkdir(parents=True)
+    return os.strerror(errno.EISDIR)
+
+
+@pytest.mark.parametrize("break_write", [replace_fails, target_is_a_directory])
+def test_token_file_write_failure_revokes_the_credential(
+    token_folder, capsys, monkeypatch, break_write
+):
+    strerror = break_write(monkeypatch, token_folder)
+    before = sorted(os.listdir(token_folder)) if token_folder.exists() else []
+    code, out, err = run(capsys, "admin", "issue-token", "claude_code", "--token-file")
+    assert code == 1
+    assert out == ""
+    [(token_hash, box_id, _, revoked_at)] = credentials()
+    assert box_id == "claude_code"
+    assert revoked_at is not None
+    path = token_folder / "claude_code.token"
+    assert err == (
+        f"postoffice: cannot write {path}: {strerror};"
+        f" credential {token_hash[:8]} revoked\n"
+    )
+    assert not TOKEN_PATTERN.search(out + err)
+    assert sorted(os.listdir(token_folder)) == before
+    assert audit_rows() == [
+        (
+            None,
+            "admin_issue_token",
+            f"box=claude_code label= hash={token_hash[:8]} failed; revoked",
+        ),
+    ]
+
+
+def test_replacing_a_token_file_keeps_the_old_credential_live(token_folder, capsys):
+    argv = ("admin", "issue-token", "claude_code", "--token-file")
+    code, _, first_err = run(capsys, *argv)
+    assert code == 0
+    path = token_folder / "claude_code.token"
+    first = file_token(path)
+    code, out, second_err = run(capsys, *argv)
+    assert code == 0
+    second = file_token(path)
+    assert second != first
+    assert out == f"token for claude_code written to {path}\n"
+    assert first_err == ""
+    assert "postoffice admin tokens" in second_err
+    assert "postoffice admin revoke" in second_err
+    assert first not in second_err and second not in second_err
+    assert resolve(first) == resolve(second) == "claude_code"
+    assert os.listdir(token_folder) == ["claude_code.token"]
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o750, 0o777, 0o701])
+def test_token_file_tightens_a_loose_folder_to_0700(token_folder, capsys, mode):
+    token_folder.mkdir(parents=True)
+    token_folder.chmod(mode)
+    code, _, _ = run(capsys, "admin", "issue-token", "claude_code", "--token-file")
+    assert code == 0
+    assert stat.S_IMODE(token_folder.stat().st_mode) == 0o700
+    assert token_module.load_file_token("claude_code") == file_token(
+        token_folder / "claude_code.token"
+    )
+
+
+def folder_is_a_symlink(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
+    real = folder.parent / "real"
+    real.mkdir(parents=True, mode=0o700)
+    folder.symlink_to(real)
+    return real
+
+
+def folder_is_a_file(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
+    folder.parent.mkdir(parents=True)
+    folder.write_text("not a folder\n")
+    return folder
+
+
+def folder_has_another_owner(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
+    folder.mkdir(parents=True, mode=0o755)
+    folder.chmod(0o755)
+    uid = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: uid + 1)
+    return folder
+
+
+@pytest.mark.parametrize(
+    "make_folder", [folder_is_a_symlink, folder_is_a_file, folder_has_another_owner]
+)
+def test_token_file_refuses_a_folder_that_is_not_yours(
+    token_folder, capsys, monkeypatch, make_folder
+):
+    kept = make_folder(monkeypatch, token_folder)
+    before = (kept.lstat().st_mode, os.listdir(token_folder.parent))
+    code, out, err = run(capsys, "admin", "issue-token", "claude_code", "--token-file")
+    assert code == 1
+    assert out == ""
+    assert err == f"postoffice: {token_folder} is not a directory owned by you\n"
+    assert credentials() == []
+    assert audit_rows() == []
+    assert (kept.lstat().st_mode, os.listdir(token_folder.parent)) == before
+    if kept.is_dir():
+        assert os.listdir(kept) == []
+
+
+def test_token_file_help_names_the_path_and_mode(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["admin", "issue-token", "--help"])
+    assert exit_info.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--token-file" in out
+    assert (
+        "write ~/.config/postoffice/<box>.token at 0600, for a box whose agent"
+        " can't use the Keychain"
+    ) in out
 
 
 # --- revoke -----------------------------------------------------------------
