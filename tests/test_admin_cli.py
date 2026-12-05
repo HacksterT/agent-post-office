@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from postoffice import auth, cli, db
+from postoffice import auth, cli, db, mail
 
 TOKEN_PATTERN = re.compile(r"po_[A-Za-z0-9_-]{43}")
 REAL_RUN = subprocess.run
@@ -643,6 +643,63 @@ def test_add_repo_and_list(capsys):
         "example\t/tmp/example-repo\t\tDemo",
         "other\t/tmp/other-repo\thttps://example.com/other.git\t",
     ]
+
+
+def resolves_to(remote: str) -> str | None:
+    conn = db.connect()
+    try:
+        return mail.resolve_repo(conn, None, remote)
+    finally:
+        conn.close()
+
+
+def test_add_repo_strips_userinfo_from_remote(capsys):
+    code, out, err = run(
+        capsys,
+        "admin",
+        "add-repo",
+        "r",
+        "--path",
+        "/abs",
+        "--remote",
+        "https://user:secret@example.invalid/o/r.git",
+    )
+    assert code == 0
+    for text in (out, err, *(detail or "" for _, _, detail in audit_rows())):
+        assert "user" not in text
+        assert "secret" not in text
+    assert query("SELECT remote FROM repos WHERE repo_id = 'r'") == [
+        ("https://example.invalid/o/r.git",)
+    ]
+    code, out, _ = run(capsys, "admin", "repos")
+    assert code == 0
+    assert out.splitlines() == ["r\t/abs\thttps://example.invalid/o/r.git\t"]
+    assert "user" not in out
+    assert "secret" not in out
+    assert resolves_to("https://example.invalid/o/r.git") == "r"
+
+
+@pytest.mark.parametrize(
+    ("remote", "headers"),
+    [
+        ("https://example.invalid/o/r.git", ["https://example.invalid/o/r.git"]),
+        (
+            "git@example.invalid:o/r.git",
+            ["https://example.invalid/o/r.git", "git@example.invalid:o/r.git"],
+        ),
+    ],
+)
+def test_add_repo_keeps_remote_without_userinfo(capsys, remote, headers):
+    code, _, _ = run(
+        capsys, "admin", "add-repo", "r", "--path", "/abs", "--remote", remote
+    )
+    assert code == 0
+    assert query("SELECT remote FROM repos WHERE repo_id = 'r'") == [(remote,)]
+    code, out, _ = run(capsys, "admin", "repos")
+    assert code == 0
+    assert out.splitlines() == [f"r\t/abs\t{remote}\t"]
+    for header in headers:
+        assert resolves_to(header) == "r"
 
 
 @pytest.mark.parametrize(

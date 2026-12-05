@@ -259,9 +259,10 @@ def add_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     row = conn.execute("SELECT repo_id FROM repos WHERE path = ?", (path,)).fetchone()
     if row is not None:
         raise Refused(f"path {path} is already registered as {row[0]}")
+    remote = None if args.remote is None else shim.strip_userinfo(args.remote)
     conn.execute(
         "INSERT INTO repos (repo_id, path, remote, description) VALUES (?, ?, ?, ?)",
-        (repo_id, path, args.remote, args.description),
+        (repo_id, path, remote, args.description),
     )
     audit.record(conn, None, "admin_add_repo", detail=f"repo={repo_id}")
     print(f"added repo {repo_id} at {path}")
