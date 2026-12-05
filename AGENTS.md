@@ -304,6 +304,9 @@ characters as JSON escapes. Exit 0 prints the tool's structured result. Exit
 `repos`, else `{"error": <text>}`) or a local refusal (`{"error": <text>}`
 for an unreadable or non-UTF-8 body, a `save_to` refusal or a file over the
 inline limit). Exit 2 prints nothing on stdout and one fixed line on stderr:
+`postoffice mail: refusing the troy box: only the post office window sends
+as troy` when `$POSTOFFICE_BOX` is `troy`, for every command, before the
+Keychain is read, the body is read or any connection is made,
 `postoffice mail: refusing to send the token to a server off this machine`,
 `postoffice mail: no token (set POSTOFFICE_TOKEN, or run: postoffice admin
 issue-token <box> --keychain)` without contacting the server,
