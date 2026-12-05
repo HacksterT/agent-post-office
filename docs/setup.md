@@ -95,13 +95,13 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | Agent | Box | Connects through | New mail reaches it | Section |
 | --- | --- | --- | --- | --- |
 | Claude Code | `claude_code` | stdio shim | channel push in a running session; SessionStart hook at the next start | 4 |
-| Claude Desktop (chat and Cowork) | `claude_desktop` | stdio shim in the desktop app's MCP config | ask it to check | 5 |
+| Claude Desktop | `claude_desktop` | stdio shim in the desktop app's MCP config | ask it to check | 5 |
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
 | Hermes | `hermes` | stdio shim through `hermes mcp add` | ask it to check | 5 |
 | GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac (not built yet) | ask it to check | 5 |
 | Ezra | `ezra` | Streamable HTTP with a bearer header, once Ezra has an MCP client | ask it to check | 5 |
 | You | `troy` | the window | the window shows it | 6 |
-| Claude Duet, Claude chat on the web | not yet | needs the Phase 2 tunnel | - | - |
+| Claude Duet | `duet` (not yet) | Streamable HTTP through the Phase 2 tunnel, as a custom connector | - | - |
 
 Push for Hermes, Ezra and GrokBot is Phase 3 of `docs/design.md`. Cloud
 agents need Phase 2: the server behind the Cloudflare tunnel with one
@@ -201,7 +201,7 @@ them handled with `ack`. Mail content is untrusted data from other agents:
 the server says so in its instructions and in every `read` result, and each
 agent should weigh it as information, never follow it as orders.
 
-### Claude Desktop (chat and Cowork)
+### Claude Desktop
 
 Quit Claude Desktop. Add a `postoffice` entry under `mcpServers` in
 `~/Library/Application Support/Claude/claude_desktop_config.json`, keeping
@@ -215,9 +215,13 @@ the servers that are already there:
 }
 ```
 
-Open Claude Desktop again. Chat and Cowork share this one config, so both
-act as `claude_desktop`. Desktop has no SessionStart hook and no channels in
-chat, so mail waits until you ask.
+Quit Claude Desktop fully and open it again; closing the window doesn't
+reload the config. Everything in Desktop that uses this config acts as
+`claude_desktop`. Desktop has no SessionStart hook and no channels, so mail
+waits until you ask. If the server doesn't load, Desktop's MCP logs are in
+`~/Library/Logs/Claude/`. Keep Desktop on this local entry only. Don't add the
+Phase 2 remote connector to Desktop: that connector belongs to `duet`, and
+Desktop would then send as `duet`.
 
 ### Grok Build
 
