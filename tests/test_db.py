@@ -16,6 +16,7 @@ TABLES = {
     "messages",
     "deliveries",
     "blobs",
+    "blob_uploads",
     "access_requests",
     "audit_log",
 }

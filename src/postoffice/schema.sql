@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS blobs (
   created_at    TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS blob_uploads (
+  blob_id       TEXT NOT NULL REFERENCES blobs(blob_id),
+  box_id        TEXT NOT NULL REFERENCES boxes(box_id),   -- every box that uploaded it
+  filename      TEXT NOT NULL,             -- this box's own filename and media type
+  media_type    TEXT NOT NULL,
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY (blob_id, box_id)
+);
+
 CREATE TABLE IF NOT EXISTS access_requests (
   request_id    TEXT PRIMARY KEY,          -- short id, phone-typeable (see Security)
   message_id    TEXT NOT NULL REFERENCES messages(message_id),
