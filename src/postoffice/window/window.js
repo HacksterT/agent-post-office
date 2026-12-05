@@ -334,8 +334,12 @@
     const mailRows = await response.json();
     if (!isFull && seen !== epoch) return;
     clearBanner();
-    if (isFull) reconcile(mailRows);
-    else applySince(mailRows);
+    try {
+      if (isFull) reconcile(mailRows);
+      else applySince(mailRows);
+    } catch {
+      showBanner(NOT_DRAWN);
+    }
   }
 
   function finish() {
