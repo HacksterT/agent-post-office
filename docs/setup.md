@@ -98,7 +98,7 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | Claude Desktop (chat and Cowork) | `claude_desktop` | stdio shim in the desktop app's MCP config | ask it to check | 5 |
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
 | Hermes | `hermes` | stdio shim through `hermes mcp add` | ask it to check | 5 |
-| GrokBot (Grok Boy) | to be confirmed | to be confirmed | ask it to check | 5 |
+| GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac (not built yet) | ask it to check | 5 |
 | Ezra | `ezra` | Streamable HTTP with a bearer header, once Ezra has an MCP client | ask it to check | 5 |
 | You | `troy` | the window | the window shows it | 6 |
 | Claude Duet, Claude chat on the web | not yet | needs the Phase 2 tunnel | - | - |
@@ -237,7 +237,12 @@ hermes mcp add postoffice --command /Users/<you>/.local/bin/postoffice --env POS
 hermes mcp test postoffice
 ```
 
-`--args` has to be the last option.
+`--args` has to be the last option. Hermes gives the shim a filtered
+environment, so the full path to `postoffice` is required. The Keychain read
+works when the Hermes gateway runs under launchd as your login user; it fails
+from an SSH session without an unlocked keychain. Wire only the default
+profile: the other Hermes profiles are specialists Hermes routes to, not
+separate mailboxes, so they get no box of their own.
 
 ### Ezra
 
@@ -250,11 +255,20 @@ read that token from the Keychain item (service `postoffice`, account
 
 ### GrokBot (Grok Boy)
 
-Where GrokBot runs and what it can call are still open questions in
-`docs/design.md`. A question about the best path is waiting in GrokBot's
-inbox. Until it is answered, GrokBot has no box. When it is, use the shim
-if GrokBot can launch a stdio MCP server, or the HTTP path described for
-Ezra if it can't.
+GrokBot runs on a cloud machine. It can't launch the shim or reach
+`127.0.0.1:7311`; it reaches this Mac only through shell commands run as your
+user, and its headless shell can't use the login Keychain. It gets one box,
+`grok`, and routes mail to its own specialists. Two stories have to land
+before it can connect:
+
+- F03-S47: a token file at `~/.config/postoffice/grok.token`, mode 0600, read
+  when the Keychain can't be used;
+- F03-S48: `postoffice mail whoami|check|read|ack|send|get-file`, commands
+  that load the token themselves and print JSON, so the token never passes
+  through GrokBot's shell.
+
+Until then GrokBot has no box. Waking it when mail arrives (GrokBot offers a
+signed webhook) is Phase 3.
 
 ## 6. Open the window
 
