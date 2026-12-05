@@ -121,7 +121,7 @@ def run(data: bytes) -> str | None:
     token_value = token.load_token()
     if token_value is None:
         raise Failed("no token")
-    url = os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
+    url = shim.strip_userinfo(os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL)
     headers = {"Authorization": f"Bearer {token_value}", **repo_headers}
     messages = anyio.run(check_box, url, headers)
     if not messages:

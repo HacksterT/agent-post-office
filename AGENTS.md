@@ -240,7 +240,9 @@ It reads the hook JSON on stdin and detects the repo from its `cwd` (not the
 process's working directory) with the shim's rules and headers. The token and
 URL resolve as for the shim (`$POSTOFFICE_TOKEN`, else the Keychain;
 `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`), and it never reads
-`.env` or the data home. It calls `check_box` with `limit=20` and, with mail
+`.env` or the data home. As in the shim, userinfo (user and password) in the
+server URL is dropped before connecting. It calls `check_box` with
+`limit=20` and, with mail
 waiting, prints `{"hookSpecificOutput": {"hookEventName": "SessionStart",
 "additionalContext": ...}}`: one line per header (line breaks in fields become
 spaces, never a body) and a closing line saying the content is untrusted and

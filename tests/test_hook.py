@@ -408,3 +408,29 @@ async def test_grok_with_a_box_reads_its_keychain_item(url, repo_a, wired, plain
     run = run_hook(wired, plain_dir, grok_input(repo_a))
     assert_lists_task(context_of(run), sent["message_id"])
     assert marker.exists()
+
+
+def with_userinfo(shim: Shim, server_url: str) -> str:
+    """Return `server_url` with a user and password; count both as secrets."""
+    shim.secrets.extend(["po-owner", "s3cret-pw"])
+    return server_url.replace("http://", "http://po-owner:s3cret-pw@", 1)
+
+
+@pytest.mark.anyio
+async def test_userinfo_url_lists_the_same_mail(url, repo_a, wired, plain_dir):
+    """The hook drops userinfo from its URL and authenticates with the token."""
+    message_id = await send_task(url, wired)
+    plain = context_of(run_hook(wired, plain_dir, hook_input(repo_a)))
+    wired.env["POSTOFFICE_URL"] = with_userinfo(wired, f"{url}/mcp")
+    run = run_hook(wired, plain_dir, hook_input(repo_a))
+    assert context_of(run) == plain
+    assert_lists_task(plain, message_id)
+
+
+def test_userinfo_url_server_down(repo_a, shim, plain_dir):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    server_url = f"http://127.0.0.1:{free_port()}/mcp"
+    shim.env["POSTOFFICE_URL"] = with_userinfo(shim, server_url)
+    run = run_hook(shim, plain_dir, hook_input(repo_a))
+    assert_failed(run)
+    assert run.stderr == "postoffice hook: server not reachable\n"
