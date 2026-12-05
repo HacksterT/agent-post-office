@@ -90,6 +90,44 @@ def test_window_js_handles_repo_required():
     assert 'getElementById("compose-repo").focus()' in javascript
 
 
+def _function_body(javascript: str, name: str) -> str:
+    start = javascript.index(f"  function {name}(")
+    end = javascript.index("\n  }\n", start)
+    return javascript[start:end]
+
+
+def test_window_js_retries_the_first_load():
+    javascript = _read("window.js")
+    assert javascript.count("setTimeout(loadFirst, 5000)") == 1
+    assert len(re.findall(r"setTimeout\([^)]*loadFirst", javascript)) == 1
+    assert javascript.count("setInterval(") == 2
+    assert javascript.count("setInterval(tickSince, 5000)") == 1
+    assert javascript.count("setInterval(tickFull, 60000)") == 1
+
+
+def test_window_js_first_load_401_does_not_retry():
+    first = _function_body(_read("window.js"), "paintFirst")
+    start = first.index("if (isDenied(")
+    branch = first[start : first.index("}", start) + 1]
+    assert "showSession()" in branch
+    assert "setTimeout" not in branch
+
+
+def test_window_js_first_load_starts_once():
+    javascript = _read("window.js")
+    assert "let started = false;" in javascript
+    first = _function_body(javascript, "paintFirst")
+    assert first.index("started = true") < first.index("buildColumns(")
+    load = _function_body(javascript, "loadFirst")
+    assert load.index("started") < load.index("fetch(")
+
+
+def test_window_js_boot_defers_to_load_first():
+    boot = _function_body(_read("window.js"), "boot")
+    assert "loadFirst()" in boot
+    assert 'fetch("/api/boxes")' not in boot
+
+
 def test_window_js_has_the_page_strings():
     javascript = _read("window.js")
     for text in JS_STRINGS:
