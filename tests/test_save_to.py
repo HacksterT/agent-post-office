@@ -251,6 +251,27 @@ def test_nested_instruction_files_are_refused(repo):
     assert snapshot(repo.parent) == before
 
 
+@pytest.mark.parametrize("save_to", ["sub/.envrc", "sub/dir/.envrc", "docs/.ENVRC"])
+def test_nested_envrc_is_refused(repo, save_to):
+    (repo / "sub" / "dir").mkdir(parents=True)
+    before = snapshot(repo.parent)
+    with pytest.raises(SaveError, match="protected"):
+        save(repo, save_to, b"payload")
+    assert snapshot(repo.parent) == before
+
+
+def test_nested_envrc_is_refused_with_overwrite(repo):
+    (repo / "sub").mkdir()
+    envrc = repo / "sub" / ".envrc"
+    envrc.write_bytes(b"export A=1\n")
+    before = snapshot(repo.parent)
+    for save_to in (".envrc", "sub/.envrc", "docs/.ENVRC"):
+        with pytest.raises(SaveError, match=r"protected \(.*\.envrc, .* at any depth"):
+            save(repo, save_to, b"payload", overwrite=True)
+    assert snapshot(repo.parent) == before
+    assert envrc.read_bytes() == b"export A=1\n"
+
+
 def test_symlink_into_a_protected_directory_is_refused(repo):
     (repo / ".claude").mkdir()
     (repo / "cfg").symlink_to(repo / ".claude")
@@ -271,6 +292,7 @@ def test_ordinary_paths_next_to_protected_ones_save(repo):
         "docs/git",
         "docs/x.git",
         "docs/.git.md",
+        "docs/my.envrc.bak",
     ):
         assert save(repo, save_to, b"saved").read_bytes() == b"saved"
 
@@ -288,8 +310,12 @@ def test_get_file_description_lists_the_protected_paths():
         "AGENTS.md",
     ):
         assert path in get_file.description
-    assert "`.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth" in " ".join(
-        get_file.description.split()
+    description = " ".join(get_file.description.split())
+    assert "`.mcp.json`, `.husky/` and `.github/workflows/` at the top level" in (
+        description
+    )
+    assert "`.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth" in (
+        description
     )
 
 

@@ -158,10 +158,10 @@ keeps running and each tool returns an error; the next call reconnects.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
 the repo and outside any `.git` directory, at any depth, and refused, with or
 without `overwrite`, for agent and tool configuration files: `.mcp.json`,
-`.envrc`, `.husky/` and
-`.github/workflows/` at the top level, and `.claude/`, `CLAUDE.md` and
-`AGENTS.md` at any depth) and `overwrite` (default false); without `save_to`,
-files over 64 KB (65536 bytes) are refused inline. `overwrite` replaces an
+`.husky/` and `.github/workflows/` at the top level, and `.envrc`,
+`.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth) and `overwrite`
+(default false); without `save_to`, files over 64 KB (65536 bytes) are
+refused inline. `overwrite` replaces an
 existing file's content and drops its execute, setuid, setgid and sticky bits
 (its mode is masked with 0o644), while new files get the usual mode. It
 refuses a file with more than one hard link, leaving it unchanged. A task
