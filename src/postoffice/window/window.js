@@ -18,6 +18,7 @@
   let composeOpener = null;
   let composeToken = 0;
   let sending = false;
+  let started = false;
 
   function asText(value) {
     if (value == null) return "";
@@ -914,12 +915,13 @@
       return null;
     }
     if (!isOk(boxesResponse) || !isOk(mailResponse)) {
-      showStopped();
+      retryFirst();
       return null;
     }
     return boxesResponse.json().then(function (boxList) {
       return mailResponse.json().then(function (mailRows) {
         clearBanner();
+        started = true;
         buildColumns(boxList);
         reconcile(mailRows);
         setInterval(tickSince, 5000);
@@ -936,19 +938,28 @@
     return null;
   }
 
-  function boot() {
-    bindDialog();
-    bindCompose();
-    loadSession();
+  function retryFirst() {
+    showStopped();
+    if (started) return;
+    setTimeout(loadFirst, 5000);
+  }
+
+  function loadFirst() {
+    if (started) return;
     const boxesRequest = fetch("/api/boxes").then(identity, failed);
     const mailRequest = fetch("/api/mail").then(identity, failed);
     Promise.all([boxesRequest, mailRequest])
       .then(function (pair) {
         return paintFirst(pair[0], pair[1]);
       })
-      .catch(function () {
-        showStopped();
-      });
+      .catch(retryFirst);
+  }
+
+  function boot() {
+    bindDialog();
+    bindCompose();
+    loadSession();
+    loadFirst();
   }
 
   boot();
