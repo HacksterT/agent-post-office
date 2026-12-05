@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,12 +18,12 @@ In `paintFirst` and `retryFirst` in `src/postoffice/window/window.js`, `started`
 
 ## Acceptance Criteria
 
-- [ ] When `buildColumns` or `reconcile` throws on the first load, the page does not show the "server stopped answering" text, and the failure is not reported as a server outage.
-- [ ] The first load still never builds columns twice or starts the intervals twice.
+- [x] When `buildColumns` or `reconcile` throws on the first load, the page does not show the "server stopped answering" text, and the failure is not reported as a server outage.
+- [x] The first load still never builds columns twice or starts the intervals twice.
 
 ## Tasks
 
-- [ ] Decide the behavior for a throw after `started` is set (a distinct banner or still starting the polls), skip `showStopped()` when `started` is true, and add a static test in `tests/test_window_static.py`.
+- [x] Decide the behavior for a throw after `started` is set (a distinct banner or still starting the polls), skip `showStopped()` when `started` is true, and add a static test in `tests/test_window_static.py`.
 
 ## Technical Notes
 
