@@ -299,13 +299,15 @@ def serve(args: argparse.Namespace) -> int:
 
 
 def run_window(args: argparse.Namespace) -> int:
-    """Run the read-only window on a loopback host, against an existing store.
+    """Run the window on a loopback host, against an existing store.
 
     The launch key lives in memory only; the one `window_open` audit row
-    records the port, never the key.
+    records the port, never the key. Troy's sends go to `--server`,
+    `$POSTOFFICE_URL` or the default.
     """
     host: str = args.host
     port: int = args.port
+    url: str = args.server or os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
     if not loopback_only(host):
         return 1
     home = config.data_home()
@@ -325,7 +327,8 @@ def run_window(args: argparse.Namespace) -> int:
         conn.close()
     link_host = f"[{host}]" if ":" in host else host
     print(f"Post office window: http://{link_host}:{port}/?key={key}", flush=True)
-    uvicorn.run(window.build_window_app(home, key, port), host=host, port=port)
+    app = window.build_window_app(home, key, port, server_url=url)
+    uvicorn.run(app, host=host, port=port)
     return 0
 
 
@@ -399,7 +402,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("--port", type=int, default=7311, help="port to bind")
 
     cmd = groups.add_parser(
-        "window", help="run the read-only mail window for a browser on localhost"
+        "window", help="run the mail window for a browser on localhost"
     )
     cmd.add_argument(
         "--host",
@@ -409,6 +412,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cmd.add_argument(
         "--port", type=int, default=7312, help="port to bind (default 7312)"
+    )
+    cmd.add_argument(
+        "--server",
+        metavar="URL",
+        help=f"MCP endpoint of the post office troy sends through"
+        f" (default $POSTOFFICE_URL or {shim.DEFAULT_URL})",
     )
 
     cmd = groups.add_parser(

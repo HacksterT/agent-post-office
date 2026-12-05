@@ -647,6 +647,10 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
 
         def fetched(conn: sqlite3.Connection) -> mail.FileEnvelope:
             meta, data = blobs.get(conn, home, caller, blob_id)
+            try:
+                content = data.decode("utf-8")
+            except UnicodeDecodeError:
+                raise mail.MailError(blobs.STORE_UNAVAILABLE) from None
             return mail.FileEnvelope(
                 untrusted_content=True,
                 notice=mail.NOTICE,
@@ -654,7 +658,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
                 filename=meta["filename"],
                 media_type=meta["media_type"],
                 size_bytes=meta["size_bytes"],
-                content=data.decode("utf-8"),
+                content=content,
             )
 
         return call("get_file", fetched, detail=f"blob={blob_id}")

@@ -34,7 +34,8 @@ The store lives in the data home: `$POSTOFFICE_HOME` if set, otherwise
 `~/PostOffice`. It holds `postoffice.db` and `blobs/`, the files handed
 over with `put_file`: one file per blob, named by the sha256 of its content.
 `blobs.put` makes `blobs/` 0700 and each blob file 0600. A filesystem
-error in the blob store reaches the caller only as `file store unavailable`;
+error in the blob store reaches the caller only as `file store unavailable`,
+as does a blob file that is not valid UTF-8 for the `get_file` caller;
 a missing blob file still gives `message not found`. Tests must
 always use a temporary home, never the real one: the autouse fixture in
 `tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`.
@@ -121,11 +122,12 @@ listening on that port.
 
 ## Window
 
-`postoffice window [--host H] [--port P]` serves the owner's view of every
-box's mail to a browser. It is a separate process from `serve` and is never
-exposed over MCP. `--host` defaults to `127.0.0.1` and `--port` to `7312`.
-It binds to loopback only, with the same host rule as `serve`: `127.0.0.1`,
-`::1` or `localhost`. Any other host is refused with the same message
+`postoffice window [--host H] [--port P] [--server URL]` serves the owner's
+view of every box's mail to a browser, and lets the owner write as `troy`.
+It is a separate process from `serve` and is never exposed over MCP.
+`--host` defaults to `127.0.0.1` and `--port` to `7312`. It binds to
+loopback only, with the same host rule as `serve`: `127.0.0.1`, `::1` or
+`localhost`. Any other host is refused with the same message
 `serve` prints.
 
 It refuses to start when the data home has no `postoffice.db`, printing
@@ -136,12 +138,40 @@ one `window_open` audit row (no box, detail `port=<port>`). The launch key
 stays in memory and is never written to the audit log. Opening that link
 admits the browser: the right key sets an `HttpOnly`, `SameSite=Strict`
 session cookie and redirects to `/`, and every later request presents the
-cookie. After that one audit row the window only reads the store, on a
-read-only SQLite connection, so viewing mail never changes a delivery.
+cookie. After that one audit row the window never writes the store itself:
+it reads it on a read-only SQLite connection, so viewing mail never changes a
+delivery.
 
-The page at / is a read-only brass-and-wood counter: one column per active
-box, an envelope per delivery, and a letter modal, refreshing from
-/api/boxes, /api/mail and /api/messages/<id>.
+The page at / is a brass-and-wood counter: one column per active box, an
+envelope per delivery, and a letter modal, refreshing from /api/boxes,
+/api/mail and /api/messages/<id>. A "Write a letter" button on the plate and
+a "Reply" button in the letter modal open a compose modal (To, Repo, Kind,
+Summary of at most 200 characters, Body), filled from /api/boxes and
+`GET /api/repos` (registered repos by id). `GET /api/session` returns
+`{"csrf", "can_send", "reason"}`; with `can_send` false both buttons are
+disabled and show the reason (`The troy box is not active.` or the no-token
+text below).
+
+The window sends as `troy` only, and through the server: `POST /api/send`
+calls the post office's own `send` tool over MCP at `--server`, else
+`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, so the server stamps,
+scans, audits and pushes it like any agent's send. The token is read at each
+send from the Keychain item service `postoffice`, account `troy` (issue it
+with `postoffice admin issue-token troy --keychain`), never from
+`$POSTOFFICE_TOKEN`, `$POSTOFFICE_BOX` or `.env`, and is never kept, logged
+or returned. Besides the session cookie (401 without it, as for every
+route), the request must carry `X-Window-CSRF` equal to the in-memory CSRF
+value from `/api/session`, `Origin` exactly `http://` plus its `Host`, and a
+JSON `Content-Type`; otherwise it gets 403 `Refused.` before the body or the
+Keychain is read. The body is `{to, kind, summary, text}` plus optional
+`repo` and `in_reply_to`; a malformed body or a server tool error gives 400
+`{"error"}` (with `repos` for `repo_required`), success 200
+`{"message_id"}`. No Keychain token gives 503 `No token for troy in the
+Keychain. Run: postoffice admin issue-token troy --keychain`; a server 401
+gives 503 `The post office server refused the troy token. Run: postoffice
+admin issue-token troy --keychain`; and an unreachable server or the
+10-second deadline gives 503 `The post office server isn't answering at
+<url>.`
 
 ## Shim
 
