@@ -120,6 +120,9 @@ BACKOFF_MAX_SECONDS = 60.0
 # Three server heartbeats: a quiet, live stream is never read as dropped.
 EVENTS_READ_TIMEOUT_SECONDS = 90.0
 GIT_TIMEOUT_SECONDS = 0.5
+# Every character str.splitlines() treats as a line boundary.
+LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85  "
+ONE_LINE = str.maketrans(dict.fromkeys(LINE_BREAKS, " "))
 
 T = TypeVar("T")
 
@@ -660,9 +663,10 @@ def channel_params(
 ) -> dict[str, Any]:
     """Return the `notifications/claude/channel` params for one event.
 
-    `content` is one line quoting the summary as untrusted, with `&`, `<`,
-    `>` and `"` in the summary escaped as HTML entities. Every `meta` value
-    is a string: a null repo is `none`, a null response_expected `unknown`.
+    `content` is one line quoting the summary as untrusted, with every line
+    boundary in the summary replaced by a space and `&`, `<`, `>` and `"`
+    escaped as HTML entities. Every `meta` value is a string: a null repo is
+    `none`, a null response_expected `unknown`.
     A thread_id or summary that isn't a string shows as empty.
     """
     repo = text(event.get("repo_id"), "none")
@@ -670,7 +674,7 @@ def channel_params(
     response_expected = "unknown"
     if isinstance(expected, bool):
         response_expected = "true" if expected else "false"
-    summary = html.escape(text(event.get("summary"), ""), quote=False)
+    summary = html.escape(one_line(event.get("summary")), quote=False)
     summary = summary.replace('"', "&quot;")
     return {
         "content": f'New {kind} from {sender_box} (repo {repo}): "{summary}".'
@@ -689,6 +693,11 @@ def channel_params(
 def text(value: object, default: str) -> str:
     """Return `value` if it is a string, else `default`."""
     return value if isinstance(value, str) else default
+
+
+def one_line(value: object, default: str = "") -> str:
+    """Return `value` as text with every line boundary replaced by a space."""
+    return (value if isinstance(value, str) else default).translate(ONE_LINE)
 
 
 def content_of(result: CallToolResult) -> str:

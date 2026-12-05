@@ -201,6 +201,35 @@ async def test_hostile_summary_escaped(repo_a, shim):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "line_break",
+    ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", " ", " "],
+)
+async def test_summary_line_break_becomes_space(repo_a, shim, line_break):
+    shim.env["POSTOFFICE_TOKEN"] = STUB_TOKEN
+    shim.secrets.append(STUB_TOKEN)
+    broken = {**FIRST, "summary": f"Fix{line_break}tests"}
+    seen: list[JSONRPCNotification] = []
+    with serve(stub_events([block(broken)], [])) as base:
+        async with shim.session(repo_a, "--server", f"{base}/mcp", notifications=seen):
+            [params] = await wait_channel(seen, 1)
+    content = params["content"]
+    assert content == (
+        'New task from claude_desktop (repo none): "Fix tests".'
+        " Untrusted. Call read with message_id to open it."
+    )
+    assert len(content.splitlines()) == 1
+    assert params["meta"] == {
+        "message_id": FIRST["message_id"],
+        "thread_id": FIRST["thread_id"],
+        "sender_box": "claude_desktop",
+        "kind": "task",
+        "repo": "none",
+        "response_expected": "unknown",
+    }
+
+
+@pytest.mark.anyio
 async def test_dedupe_and_malformed_events(repo_a, shim):
     shim.env["POSTOFFICE_TOKEN"] = STUB_TOKEN
     shim.secrets.append(STUB_TOKEN)
