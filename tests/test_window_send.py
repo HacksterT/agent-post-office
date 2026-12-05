@@ -15,7 +15,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from postoffice import auth, db, window
+from postoffice import auth, db, token, window
 from tests.helpers import audit_entries, execute, free_port, issue, send
 from tests.test_events import subscribe
 from tests.test_rejections import GITHUB_TOKEN
@@ -60,7 +60,11 @@ def keychain(monkeypatch: pytest.MonkeyPatch) -> Keychain:
         if argv[0] != "security":
             return real_run(argv, **kwargs)
         stub.calls.append(argv)
-        assert kwargs == {"capture_output": True, "check": False}
+        assert kwargs == {
+            "capture_output": True,
+            "check": False,
+            "timeout": token.KEYCHAIN_TIMEOUT_SECONDS,
+        }
         if stub.token is None:
             return subprocess.CompletedProcess(argv, 44, b"", b"")
         return subprocess.CompletedProcess(argv, 0, stub.token.encode() + b"\n", b"")

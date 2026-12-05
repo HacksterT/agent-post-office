@@ -19,7 +19,8 @@ from pathlib import Path
 
 import pytest
 
-from postoffice import auth, cli, hook
+from postoffice import auth, cli, hook, token
+from postoffice.shim import GIT_TIMEOUT_SECONDS
 from tests.helpers import (
     FAKE_SECURITY,
     POSTOFFICE,
@@ -194,6 +195,24 @@ def test_line_breaks_cover_splitlines():
 def test_no_token(url, repo_a, shim, plain_dir):
     shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
     assert_failed(run_hook(shim, plain_dir, hook_input(repo_a)))
+
+
+def test_sleeping_git_and_keychain_end_in_time(repo_a, shim, plain_dir):
+    """A git and a `security` that hang time out; the hook reports no token."""
+    for name in ("git", "security"):
+        path = shim.bin / name
+        path.write_text("#!/bin/sh\nexec sleep 10\n")
+        path.chmod(0o755)
+    run = run_hook(shim, plain_dir, hook_input(repo_a))
+    assert_failed(run)
+    assert run.stderr == "postoffice hook: no token\n"
+
+
+def test_lookups_fit_the_deadline():
+    """Two git calls, one Keychain read and the network leave 0.5 s to start."""
+    assert hook.DEADLINE_SECONDS == 3.0
+    lookups = 2 * GIT_TIMEOUT_SECONDS + token.KEYCHAIN_TIMEOUT_SECONDS
+    assert lookups + hook.DEADLINE_SECONDS <= 4.5
 
 
 def test_server_down(repo_a, shim, plain_dir):
