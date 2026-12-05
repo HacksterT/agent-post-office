@@ -181,7 +181,7 @@ Keychain. Run: postoffice admin issue-token troy --keychain`; a server 401
 gives 503 `The post office server refused the troy token. Run: postoffice
 admin issue-token troy --keychain`; and an unreachable server or the
 10-second deadline gives 503 `The post office server isn't answering at
-<url>.`
+<url>.`, with the `<url>` shown without its userinfo (user and password).
 
 ## Shim
 

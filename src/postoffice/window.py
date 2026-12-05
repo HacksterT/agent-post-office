@@ -306,7 +306,8 @@ async def call_send(
             return result
         if 401 in statuses:
             return TOKEN_REFUSED
-        return f"The post office server isn't answering at {url}."
+        shown = shim.strip_userinfo(url)
+        return f"The post office server isn't answering at {shown}."
     return result
 
 
