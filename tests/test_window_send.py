@@ -465,6 +465,30 @@ def test_server_down_strips_userinfo(keychain, postoffice_home, caplog, capsys):
         assert secret not in captured.err
 
 
+def test_send_through_userinfo_url_drops_it(
+    url, repos, keychain, postoffice_home, caplog, capsys
+):
+    caplog.set_level(logging.INFO)
+    keychain.token = issue("troy")
+    server_url = url.replace("http://", "http://po-owner:s3cret-pw@", 1) + "/mcp"
+    with admitted(postoffice_home, server_url) as client:
+        response = post_send(client, NOTE)
+    assert response.status_code == 200
+    message_id = response.json()["message_id"]
+    [stored] = messages()
+    assert stored[:2] == (message_id, "troy")
+    formatter = logging.Formatter()
+    captured = capsys.readouterr()
+    for secret in ("po-owner", "s3cret-pw", keychain.token):
+        assert secret not in response.text
+        assert secret not in str(response.headers)
+        for record in caplog.records:
+            assert secret not in formatter.format(record)
+        assert secret not in caplog.text
+        assert secret not in captured.out
+        assert secret not in captured.err
+
+
 def test_no_token(url, keychain, postoffice_home, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     troy = issue("troy")

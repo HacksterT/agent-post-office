@@ -463,6 +463,7 @@ class Shim:
         headers: dict[str, str],
         tasks: TaskGroup,
     ) -> None:
+        url = strip_userinfo(url)
         self.url = url
         self.token = token_value
         self.top = top
