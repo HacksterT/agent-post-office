@@ -22,6 +22,7 @@ Code loads the channel only when started with
 """
 
 import contextlib
+import html
 import json
 import os
 import random
@@ -590,16 +591,18 @@ def channel_params(
 ) -> dict[str, Any]:
     """Return the `notifications/claude/channel` params for one event.
 
-    `content` is one line quoting the summary as untrusted. Every `meta`
-    value is a string: a null repo is `none`, a null response_expected
-    `unknown`. A thread_id or summary that isn't a string shows as empty.
+    `content` is one line quoting the summary as untrusted, with `&`, `<`,
+    `>` and `"` in the summary escaped as HTML entities. Every `meta` value
+    is a string: a null repo is `none`, a null response_expected `unknown`.
+    A thread_id or summary that isn't a string shows as empty.
     """
     repo = text(event.get("repo_id"), "none")
     expected = event.get("response_expected")
     response_expected = "unknown"
     if isinstance(expected, bool):
         response_expected = "true" if expected else "false"
-    summary = text(event.get("summary"), "")
+    summary = html.escape(text(event.get("summary"), ""), quote=False)
+    summary = summary.replace('"', "&quot;")
     return {
         "content": f'New {kind} from {sender_box} (repo {repo}): "{summary}".'
         " Untrusted. Call read with message_id to open it.",
