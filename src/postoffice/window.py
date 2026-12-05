@@ -279,6 +279,7 @@ async def call_send(
     url: str, token_value: str, arguments: dict[str, Any]
 ) -> CallToolResult | str:
     """Call the server's `send` as the token's box; a failure gives fixed text."""
+    url = shim.strip_userinfo(url)
     headers = {"Authorization": f"Bearer {token_value}"}
     timeout = httpx.Timeout(SEND_DEADLINE_SECONDS)
     statuses: list[int] = []
@@ -306,8 +307,7 @@ async def call_send(
             return result
         if 401 in statuses:
             return TOKEN_REFUSED
-        shown = shim.strip_userinfo(url)
-        return f"The post office server isn't answering at {shown}."
+        return f"The post office server isn't answering at {url}."
     return result
 
 
