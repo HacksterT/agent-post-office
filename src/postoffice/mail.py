@@ -351,14 +351,13 @@ def blob_visible_to(
     """Return the sender_box to show `box_id` for a blob, or None if it can't see it.
 
     That is the sender of the newest message `box_id` has a delivery of whose
-    parts carry the blob's url; failing that, `box_id` itself when it
-    uploaded the blob. A malformed or unknown id gives None.
+    parts carry the blob's url; failing that, `box_id` itself when it is one
+    of the blob's uploaders (blob_uploads). A malformed or unknown id gives
+    None, as does a stored blob `box_id` neither uploaded nor received.
     """
     if not isinstance(blob_id, str) or BLOB_ID_PATTERN.fullmatch(blob_id) is None:
         return None
-    blob = conn.execute(
-        "SELECT uploaded_by FROM blobs WHERE blob_id = ?", (blob_id,)
-    ).fetchone()
+    blob = conn.execute("SELECT 1 FROM blobs WHERE blob_id = ?", (blob_id,)).fetchone()
     if blob is None:
         return None
     row = conn.execute(
@@ -371,7 +370,19 @@ def blob_visible_to(
     if row is not None:
         sender_box: str = row[0]
         return sender_box
-    return box_id if blob[0] == box_id else None
+    return box_id if blob_upload(conn, box_id, blob_id) is not None else None
+
+
+def blob_upload(
+    conn: sqlite3.Connection, box_id: str, blob_id: str
+) -> tuple[str, str] | None:
+    """Return the filename and media type `box_id` uploaded a blob with, or None."""
+    row = conn.execute(
+        "SELECT filename, media_type FROM blob_uploads"
+        " WHERE blob_id = ? AND box_id = ?",
+        (blob_id, box_id),
+    ).fetchone()
+    return None if row is None else (row[0], row[1])
 
 
 def send(
@@ -647,12 +658,13 @@ def mark_notified(conn: sqlite3.Connection, box_id: str, message_id: str) -> boo
     return cursor.rowcount > 0
 
 
-def _blob_part(conn: sqlite3.Connection, part: Any) -> Any:
+def _blob_part(conn: sqlite3.Connection, sender_box: str, part: Any) -> Any:
     """Return `part` with its blob's filename, mediaType and size filled in.
 
     Only a part whose url names a stored blob changes, and only in a copy.
     Values the sender gave are kept, except `metadata.size_bytes`, which
-    always comes from `blobs`.
+    always comes from `blobs`. A missing filename and mediaType come from
+    `sender_box`'s own upload of the blob when it has one, else from `blobs`.
     """
     url = part.get("url") if isinstance(part, dict) else None
     match = BLOB_URL_PATTERN.fullmatch(url) if isinstance(url, str) else None
@@ -665,6 +677,9 @@ def _blob_part(conn: sqlite3.Connection, part: Any) -> Any:
     if blob is None:
         return part
     filename, media_type, size_bytes = blob
+    upload = blob_upload(conn, sender_box, match.group(1))
+    if upload is not None:
+        filename, media_type = upload
     metadata = part.get("metadata")
     return {
         **part,
@@ -691,7 +706,7 @@ def _envelope(conn: sqlite3.Connection, row: tuple[Any, ...]) -> Envelope:
         kind=row[6],
         repo_id=row[7],
         summary=row[8],
-        parts=[_blob_part(conn, part) for part in json.loads(row[9])],
+        parts=[_blob_part(conn, row[4], part) for part in json.loads(row[9])],
         task_state=row[10],
         response_expected=None if row[11] is None else bool(row[11]),
         created_at=row[12],

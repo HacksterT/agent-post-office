@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from postoffice import blobs, ids, mail
+from postoffice import blobs, db, ids, mail
 from tests.helpers import send
 
 TOKEN = "gh" + "p_" + "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAbcde"
@@ -48,6 +48,12 @@ def get(
 def rows(conn: sqlite3.Connection) -> list[Any]:
     return conn.execute(
         "SELECT blob_id, filename, media_type, size_bytes, uploaded_by FROM blobs"
+    ).fetchall()
+
+
+def uploads(conn: sqlite3.Connection) -> list[Any]:
+    return conn.execute(
+        "SELECT blob_id, box_id, filename, media_type FROM blob_uploads ORDER BY box_id"
     ).fetchall()
 
 
@@ -92,7 +98,7 @@ def test_new_blobs_dir_is_0700(conn, postoffice_home):
     assert stat.S_IMODE((directory / blob_id).stat().st_mode) == 0o600
 
 
-def test_dedupe_keeps_one_file_one_row_and_the_first_uploader(conn, postoffice_home):
+def test_dedupe_keeps_one_file_one_row_and_every_uploader(conn, postoffice_home):
     first = put(conn, postoffice_home, box="troy")
     second = put(
         conn,
@@ -104,6 +110,125 @@ def test_dedupe_keeps_one_file_one_row_and_the_first_uploader(conn, postoffice_h
     assert first == second
     assert stored_files(postoffice_home) == [first]
     assert rows(conn) == [(first, "notes.md", "text/markdown", len(NOTES), "troy")]
+    assert uploads(conn) == [
+        (first, "claude_desktop", "other.txt", "text/plain"),
+        (first, "troy", "notes.md", "text/markdown"),
+    ]
+
+
+def put_twice(conn: sqlite3.Connection, home: Path) -> str:
+    """Upload NOTES as troy, then the same bytes as claude_desktop."""
+    put(conn, home, box="troy")
+    return put(
+        conn, home, box="claude_desktop", filename="other.txt", media_type="text/plain"
+    )
+
+
+def test_every_uploader_can_send_and_get_its_own_metadata(conn, postoffice_home):
+    blob_id = put_twice(conn, postoffice_home)
+    own = {
+        "troy": ("notes.md", "text/markdown"),
+        "claude_desktop": ("other.txt", "text/plain"),
+    }
+    for box, (filename, media_type) in own.items():
+        assert mail.blob_visible_to(conn, box, blob_id) == box
+        meta, data = get(conn, postoffice_home, box, blob_id)
+        assert data == NOTES
+        assert meta == {
+            "filename": filename,
+            "media_type": media_type,
+            "size_bytes": len(NOTES),
+            "sender_box": box,
+        }
+        send(conn, box, to="claude_code", parts=attach(blob_id))
+    assert mail.blob_visible_to(conn, "claude_code", blob_id) == "claude_desktop"
+
+
+def test_outsider_errors_match_a_random_id(conn, postoffice_home):
+    blob_id = put_twice(conn, postoffice_home)
+    random_id = hashlib.sha256(ids.new_ulid().encode()).hexdigest()
+    for value in (blob_id, random_id):
+        assert mail.blob_visible_to(conn, "claude_code", value) is None
+        with pytest.raises(mail.MailError) as got:
+            get(conn, postoffice_home, "claude_code", value)
+        assert str(got.value) == mail.NOT_FOUND
+        with pytest.raises(mail.MailError) as sent:
+            send(conn, "claude_code", to="troy", parts=attach(value))
+        assert str(sent.value) == "part 1: unknown blob"
+
+
+def test_recipient_sees_the_sending_uploaders_metadata(conn, postoffice_home):
+    blob_id = put_twice(conn, postoffice_home)
+    sent = send(conn, "claude_desktop", to="claude_code", parts=attach(blob_id))
+    meta, _ = get(conn, postoffice_home, "claude_code", blob_id)
+    assert meta == {
+        "filename": "other.txt",
+        "media_type": "text/plain",
+        "size_bytes": len(NOTES),
+        "sender_box": "claude_desktop",
+    }
+    with conn:
+        envelope = mail.read(conn, "claude_code", sent["message_id"])
+    assert envelope["parts"] == [
+        {
+            "url": f"blob:sha256:{blob_id}",
+            "filename": "other.txt",
+            "mediaType": "text/plain",
+            "metadata": {"size_bytes": len(NOTES)},
+        }
+    ]
+
+
+def test_repeat_upload_replaces_only_that_boxs_metadata(conn, postoffice_home):
+    blob_id = put_twice(conn, postoffice_home)
+    put(
+        conn, postoffice_home, box="troy", filename="renamed.txt", media_type="text/csv"
+    )
+    assert rows(conn) == [(blob_id, "notes.md", "text/markdown", len(NOTES), "troy")]
+    assert uploads(conn) == [
+        (blob_id, "claude_desktop", "other.txt", "text/plain"),
+        (blob_id, "troy", "renamed.txt", "text/csv"),
+    ]
+    assert get(conn, postoffice_home, "troy", blob_id)[0]["filename"] == "renamed.txt"
+
+
+def test_a_version_1_store_gets_an_upload_record_per_blob(postoffice_home):
+    blob_id = hashlib.sha256(NOTES).hexdigest()
+    conn = db.connect(postoffice_home)
+    with conn:
+        conn.execute("DROP TABLE blob_uploads")
+        conn.execute(
+            "INSERT INTO blobs (blob_id, filename, media_type, size_bytes,"
+            " uploaded_by, created_at) VALUES (?, 'notes.md', 'text/markdown', ?,"
+            " 'troy', '2026-01-01T00:00:00.000Z')",
+            (blob_id, len(NOTES)),
+        )
+        conn.execute("PRAGMA user_version = 1")
+    conn.close()
+    (postoffice_home / "blobs").mkdir(mode=0o700)
+    (postoffice_home / "blobs" / blob_id).write_bytes(NOTES)
+    expected = [
+        (blob_id, "troy", "notes.md", "text/markdown", "2026-01-01T00:00:00.000Z")
+    ]
+
+    def records(conn: sqlite3.Connection) -> list[Any]:
+        return conn.execute(
+            "SELECT blob_id, box_id, filename, media_type, created_at FROM blob_uploads"
+        ).fetchall()
+
+    conn = db.connect(postoffice_home)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert records(conn) == expected
+        assert get(conn, postoffice_home, "troy", blob_id)[1] == NOTES
+        send(conn, "troy", to="claude_code", parts=attach(blob_id))
+    finally:
+        conn.close()
+    conn = db.connect(postoffice_home)
+    try:
+        assert records(conn) == expected
+    finally:
+        conn.close()
 
 
 def test_failed_rename_leaves_no_file(conn, postoffice_home, monkeypatch):

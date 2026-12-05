@@ -488,6 +488,7 @@ def test_missing_blob_row_falls_back_to_the_part(
         parts=[{"url": f"blob:sha256:{seeded.blob_id}"}],
     )
     with conn:
+        conn.execute("DELETE FROM blob_uploads WHERE blob_id = ?", (seeded.blob_id,))
         conn.execute("DELETE FROM blobs WHERE blob_id = ?", (seeded.blob_id,))
     kept = authed.get(f"/api/messages/{seeded.file_id}").json()
     assert kept["parts"] == [

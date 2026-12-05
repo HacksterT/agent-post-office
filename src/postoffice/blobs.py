@@ -122,7 +122,9 @@ def put(
     The input is checked before anything under blobs/ is touched: at most
     FILE_MAX_BYTES, an allowed media type, a usable base name, strict UTF-8,
     and no secret pattern in the text or the base name. Identical content is
-    stored once; its first uploader, filename and media type are kept.
+    stored once, but every box that uploads it is recorded in blob_uploads
+    with its own filename and media type; a repeat upload by the same box
+    replaces that box's filename and media type with the latest.
     A filesystem failure raises MailError(STORE_UNAVAILABLE). Doesn't commit
     or audit.
     """
@@ -158,6 +160,13 @@ def put(
         " uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (blob_id, name, media_type, len(data), box, db.utc_now()),
     )
+    conn.execute(
+        "INSERT INTO blob_uploads (blob_id, box_id, filename, media_type,"
+        " created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (blob_id, box_id)"
+        " DO UPDATE SET filename = excluded.filename,"
+        " media_type = excluded.media_type",
+        (blob_id, box, name, media_type, db.utc_now()),
+    )
     return blob_id
 
 
@@ -169,7 +178,9 @@ def get(
 ) -> tuple[FileMeta, bytes]:
     """Return a blob `box` may see, with its stored metadata and bytes.
 
-    Raises MailError(NOT_FOUND) for a malformed, unknown or invisible id and
+    The filename and media type are `box`'s own when it uploaded the blob,
+    else those of the sender shown when that sender uploaded it, else the
+    blobs row's. Raises MailError(NOT_FOUND) for a malformed, unknown or invisible id and
     for a blob whose file is missing, and MailError(STORE_UNAVAILABLE) for
     any other filesystem failure reading it. Doesn't commit or audit.
     """
@@ -180,6 +191,11 @@ def get(
         "SELECT filename, media_type, size_bytes FROM blobs WHERE blob_id = ?",
         (blob_id,),
     ).fetchone()
+    upload = mail.blob_upload(conn, box, blob_id) or mail.blob_upload(
+        conn, sender_box, blob_id
+    )
+    if upload is not None:
+        filename, media_type = upload
     try:
         data = (blob_dir(home) / blob_id).read_bytes()
     except FileNotFoundError:
