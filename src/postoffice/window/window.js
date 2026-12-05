@@ -47,6 +47,7 @@
 
   const SESSION_ENDED = "Session ended: open the link postoffice window printed.";
   const STOPPED = "The window server stopped answering.";
+  const NOT_DRAWN = "The page could not draw the mail. Reload to try again.";
   const SUMMARY_MAX = 200;
 
   function showSession() {
@@ -933,8 +934,12 @@
       return mailResponse.json().then(function (mailRows) {
         clearBanner();
         started = true;
-        buildColumns(boxList);
-        reconcile(mailRows);
+        try {
+          buildColumns(boxList);
+          reconcile(mailRows);
+        } catch {
+          showBanner(NOT_DRAWN);
+        }
         setInterval(tickSince, 5000);
         setInterval(tickFull, 60000);
       });
@@ -950,8 +955,8 @@
   }
 
   function retryFirst() {
-    showStopped();
     if (started) return;
+    showStopped();
     setTimeout(loadFirst, 5000);
   }
 
