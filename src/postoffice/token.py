@@ -1,9 +1,9 @@
 """Box tokens: `$POSTOFFICE_TOKEN`, else the macOS Keychain, else a token file.
 
-`load_token` serves the shim and the hook. It takes, in order, a non-empty
-`$POSTOFFICE_TOKEN`; the Keychain item of `box_id()`; and, only when both
-gave nothing, `~/.config/postoffice/<box>.token`, for a box whose agent runs
-headless and can't use the login Keychain. The file counts only when it and
+`load_token` serves the shim, the hook and `postoffice mail`. It takes, in
+order, a non-empty `$POSTOFFICE_TOKEN`; the Keychain item of `box_id()`;
+and, only when both gave nothing, `~/.config/postoffice/<box>.token`, for a
+box whose agent runs headless and can't use the login Keychain. The file counts only when it and
 its folder are private to the current user (`load_file_token`). It is
 weaker than the Keychain: any process running as the user can read it.
 `load_keychain_token` reads one named box's Keychain item and ignores the env
