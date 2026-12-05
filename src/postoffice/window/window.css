@@ -137,6 +137,7 @@ body {
   color: var(--ink);
   border: 1px solid var(--ink);
   font-family: var(--font);
+  font-size: 1rem;
   cursor: pointer;
 }
 
@@ -272,6 +273,7 @@ body {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font);
+  font-size: 1rem;
 }
 
 [id="letter-body"] {
@@ -280,13 +282,18 @@ body {
 
 .field {
   display: grid;
-  grid-template-columns: 8.5rem 1fr;
+  grid-template-columns: 8.5rem minmax(0, 1fr);
   gap: 0.15rem 0.75rem;
   margin: 0.2rem 0;
 }
 
 .field-label {
   font-weight: bold;
+}
+
+.field-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 [id="letter"] pre {
@@ -324,6 +331,7 @@ body {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font);
+  font-size: 1rem;
 }
 
 .thread-item[aria-current="true"] {
