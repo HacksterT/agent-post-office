@@ -229,7 +229,9 @@ def write_file(target: Path, data: bytes, overwrite: bool) -> None:
     Without `overwrite` the file is created exclusively, so one that appeared
     since `resolve_save_to` is refused. With `overwrite` an existing file's
     mode is masked with 0o644 before it is truncated, so received content is
-    never left executable; a new file gets the usual mode either way.
+    never left executable; a new file gets the usual mode either way. With
+    `overwrite` an existing file with more than one hard link is refused
+    before anything is changed, since another of its names may be protected.
     """
     flags = os.O_WRONLY | os.O_NOFOLLOW
     try:
@@ -240,7 +242,11 @@ def write_file(target: Path, data: bytes, overwrite: bool) -> None:
                 raise
             fd = os.open(target, flags)
             try:
-                os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) & 0o644)
+                existing = os.fstat(fd)
+                if existing.st_nlink > 1:
+                    os.close(fd)
+                    raise SaveError("save_to has more than one hard link; refused")
+                os.fchmod(fd, stat.S_IMODE(existing.st_mode) & 0o644)
                 os.ftruncate(fd, 0)
             except OSError:
                 os.close(fd)

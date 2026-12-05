@@ -329,6 +329,30 @@ def test_new_files_keep_the_usual_mode(repo, umask):
         assert mode(repo / "docs" / name) == 0o664
 
 
+def test_overwrite_refuses_a_hard_link_to_a_protected_file(repo):
+    protected = repo / ".claude" / "settings.json"
+    protected.parent.mkdir()
+    protected.write_bytes(b'{"hooks": {}}')
+    protected.chmod(0o664)
+    linked = repo / "docs" / "linked.json"
+    os.link(protected, linked)
+    with pytest.raises(SaveError, match="hard link"):
+        save(repo, "docs/linked.json", b"payload", overwrite=True)
+    for path in (protected, linked):
+        assert path.read_bytes() == b'{"hooks": {}}'
+        assert mode(path) == 0o664
+
+
+def test_overwrite_refuses_any_hard_linked_file(repo):
+    first = repo / "docs" / "a.md"
+    first.write_bytes(b"old")
+    os.link(first, repo / "docs" / "b.md")
+    with pytest.raises(SaveError, match="hard link"):
+        save(repo, "docs/b.md", b"payload", overwrite=True)
+    assert first.read_bytes() == b"old"
+    assert (repo / "docs" / "b.md").read_bytes() == b"old"
+
+
 def test_overwrite_never_replaces_a_directory(repo):
     with pytest.raises(SaveError, match="directory"):
         save(repo, "docs", b"new", overwrite=True)

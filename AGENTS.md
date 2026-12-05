@@ -163,7 +163,8 @@ without `overwrite`, for agent and tool configuration files: `.mcp.json`,
 `AGENTS.md` at any depth) and `overwrite` (default false); without `save_to`,
 files over 64 KB (65536 bytes) are refused inline. `overwrite` replaces an
 existing file's content and drops its execute, setuid, setgid and sticky bits
-(its mode is masked with 0o644), while new files get the usual mode. A task
+(its mode is masked with 0o644), while new files get the usual mode. It
+refuses a file with more than one hard link, leaving it unchanged. A task
 `send` the server answers with `repo_required` asks the human for the repo by
 elicitation when the client supports it, then retries once.
 
