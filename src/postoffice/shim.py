@@ -30,6 +30,7 @@ import stat
 import subprocess
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
 from urllib.parse import urljoin
@@ -130,6 +131,19 @@ class SaveError(Exception):
     """A `save_to` refused. The message is returned to the agent as is."""
 
 
+@dataclass(frozen=True)
+class SaveTarget:
+    """Where a checked `save_to` writes: `relative` under the real top level `root`."""
+
+    root: Path
+    relative: PurePath
+
+    @property
+    def path(self) -> Path:
+        """The real path the file is written to."""
+        return self.root / self.relative
+
+
 def git(*args: str, cwd: str | None = None) -> str | None:
     """Run git in `cwd` (default: the working directory); return stdout or None."""
     try:
@@ -202,8 +216,8 @@ def is_protected(relative: str) -> bool:
     return parts[-1] in PROTECTED_NAMES
 
 
-def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
-    """Return the real path `save_to` writes to, or raise SaveError.
+def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> SaveTarget:
+    """Return where `save_to` writes, or raise SaveError.
 
     `save_to` is relative to the repo top level `top`. Its real path, with
     every symlink resolved, must lie inside the real top level; neither it
@@ -212,7 +226,8 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
     (`.mcp.json`, `.husky/` and `.github/workflows/` at the top level;
     `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth), its parent
     directory must exist, it must not be a directory, and it must not exist
-    unless `overwrite` is true.
+    unless `overwrite` is true. The result holds the real top level and the
+    checked path relative to it, taken from the real path, not `save_to`.
     """
     if top is None:
         raise SaveError("save_to needs a git repo: the shim is not running in one")
@@ -238,12 +253,15 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> Path:
         raise SaveError(f"save_to {save_to} is a directory")
     if os.path.lexists(target) and not overwrite:
         raise SaveError(f"save_to {save_to} exists; pass overwrite: true to replace it")
-    return Path(target)
+    return SaveTarget(Path(root), PurePath(relative))
 
 
-def write_file(target: Path, data: bytes, overwrite: bool) -> None:
+def write_file(target: SaveTarget, data: bytes, overwrite: bool) -> None:
     """Write `data` to `target`, never through a symlink.
 
+    The path is walked from the real top level one directory at a time, and
+    no component of `target.relative` is followed if it is a symlink, so a
+    directory swapped since `resolve_save_to` can't redirect the write.
     Without `overwrite` the file is created exclusively, so one that appeared
     since `resolve_save_to` is refused. With `overwrite` an existing file's
     mode is masked with 0o644 before it is truncated, so received content is
@@ -252,23 +270,34 @@ def write_file(target: Path, data: bytes, overwrite: bool) -> None:
     before anything is changed, since another of its names may be protected.
     """
     flags = os.O_WRONLY | os.O_NOFOLLOW
+    *parents, name = target.relative.parts
     try:
-        try:
-            fd = os.open(target, flags | os.O_CREAT | os.O_EXCL, 0o666)
-        except FileExistsError:
-            if not overwrite:
-                raise
-            fd = os.open(target, flags)
+        with contextlib.ExitStack() as walk:
+            parent = os.open(target.root, os.O_RDONLY | os.O_DIRECTORY)
+            walk.callback(os.close, parent)
+            for part in parents:
+                parent = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=parent,
+                )
+                walk.callback(os.close, parent)
             try:
-                existing = os.fstat(fd)
-                if existing.st_nlink > 1:
+                fd = os.open(name, flags | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=parent)
+            except FileExistsError:
+                if not overwrite:
+                    raise
+                fd = os.open(name, flags, dir_fd=parent)
+                try:
+                    existing = os.fstat(fd)
+                    if existing.st_nlink > 1:
+                        os.close(fd)
+                        raise SaveError("save_to has more than one hard link; refused")
+                    os.fchmod(fd, stat.S_IMODE(existing.st_mode) & 0o644)
+                    os.ftruncate(fd, 0)
+                except OSError:
                     os.close(fd)
-                    raise SaveError("save_to has more than one hard link; refused")
-                os.fchmod(fd, stat.S_IMODE(existing.st_mode) & 0o644)
-                os.ftruncate(fd, 0)
-            except OSError:
-                os.close(fd)
-                raise
+                    raise
     except FileExistsError as exc:
         raise SaveError("save_to exists; pass overwrite: true to replace it") from exc
     except OSError as exc:
@@ -582,9 +611,9 @@ class Shim:
             write_file(target, data, overwrite)
         except SaveError as refused:
             return error(str(refused))
-        assert self.top is not None
-        saved_to = PurePath(os.path.relpath(target, os.path.realpath(self.top)))
-        return structured({"saved_to": saved_to.as_posix(), "size_bytes": len(data)})
+        return structured(
+            {"saved_to": target.relative.as_posix(), "size_bytes": len(data)}
+        )
 
     async def send(self, arguments: dict[str, Any]) -> CallToolResult:
         result = await self.call("send", arguments)

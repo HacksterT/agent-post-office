@@ -62,7 +62,7 @@ def snapshot(*roots: Path) -> dict[str, bytes | None]:
 def save(top: Path | None, save_to: str, data: bytes, overwrite: bool = False) -> Path:
     target = resolve_save_to(None if top is None else str(top), save_to, overwrite)
     write_file(target, data, overwrite)
-    return target
+    return target.path
 
 
 def test_writes_a_new_file(repo):
@@ -387,18 +387,88 @@ def test_overwrite_never_replaces_a_directory(repo):
 
 def test_file_appearing_after_the_check_is_refused(repo):
     target = resolve_save_to(str(repo), "docs/race.md", False)
-    target.write_bytes(b"raced")
+    target.path.write_bytes(b"raced")
     with pytest.raises(SaveError, match="exists"):
         write_file(target, b"new", False)
-    assert target.read_bytes() == b"raced"
+    assert target.path.read_bytes() == b"raced"
 
 
 def test_symlink_appearing_after_the_check_is_not_followed(repo, outside):
     target = resolve_save_to(str(repo), "docs/race.md", True)
-    os.symlink(outside / "target.md", target)
+    os.symlink(outside / "target.md", target.path)
     with pytest.raises(SaveError):
         write_file(target, b"new", True)
     assert (outside / "target.md").read_bytes() == b"outside\n"
+
+
+def swap_for_symlink(directory: Path, target: Path) -> None:
+    """Move `directory` aside and put a symlink to `target` in its place."""
+    directory.rename(directory.with_name(directory.name + ".moved"))
+    directory.symlink_to(target)
+
+
+def test_race_intermediate_symlink_new_file_is_refused(repo, outside):
+    target = resolve_save_to(str(repo), "docs/race.md", False)
+    swap_for_symlink(repo / "docs", outside)
+    before = snapshot(outside)
+    with pytest.raises(SaveError, match="cannot write save_to"):
+        write_file(target, b"new", False)
+    assert not (outside / "race.md").exists()
+    assert snapshot(outside) == before
+
+
+def test_race_intermediate_symlink_overwrite_is_refused(repo, outside):
+    (repo / "docs" / "target.md").write_bytes(b"inside\n")
+    target = resolve_save_to(str(repo), "docs/target.md", True)
+    before_mode = mode(outside / "target.md")
+    swap_for_symlink(repo / "docs", outside)
+    before = snapshot(outside)
+    with pytest.raises(SaveError, match="cannot write save_to"):
+        write_file(target, b"new", True)
+    assert (outside / "target.md").read_bytes() == b"outside\n"
+    assert mode(outside / "target.md") == before_mode
+    assert snapshot(outside) == before
+
+
+def test_race_intermediate_symlink_into_git_is_refused(repo):
+    (repo / "docs" / "sub").mkdir()
+    hooks = repo / ".git" / "hooks"
+    target = resolve_save_to(str(repo), "docs/sub/pre-commit", True)
+    swap_for_symlink(repo / "docs" / "sub", hooks)
+    before = snapshot(hooks)
+    with pytest.raises(SaveError, match="cannot write save_to"):
+        write_file(target, b"#!/bin/sh\n", True)
+    assert not (hooks / "pre-commit").exists()
+    assert snapshot(hooks) == before
+
+
+def test_in_repo_symlinked_directory_saves_at_the_resolved_path(repo):
+    (repo / "link").symlink_to(repo / "docs")
+    assert save(repo, "link/new.md", b"new") == repo / "docs" / "new.md"
+    assert (repo / "docs" / "new.md").read_bytes() == b"new"
+    assert (repo / "link").is_symlink()
+
+
+def open_descriptors() -> int:
+    return len(os.listdir("/dev/fd"))
+
+
+def test_write_file_closes_every_descriptor(repo, outside):
+    (repo / "docs" / "deep").mkdir()
+    before = open_descriptors()
+    save(repo, "docs/deep/ok.md", b"ok")
+    assert open_descriptors() == before
+    target = resolve_save_to(str(repo), "docs/deep/race.md", False)
+    swap_for_symlink(repo / "docs" / "deep", outside)
+    with pytest.raises(SaveError, match="cannot write save_to"):
+        write_file(target, b"new", False)
+    assert open_descriptors() == before
+    first = repo / "docs" / "a.md"
+    first.write_bytes(b"old")
+    os.link(first, repo / "docs" / "b.md")
+    with pytest.raises(SaveError, match="hard link"):
+        save(repo, "docs/b.md", b"new", overwrite=True)
+    assert open_descriptors() == before
 
 
 def test_outside_a_git_repo_is_an_error(tmp_path):
