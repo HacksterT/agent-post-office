@@ -143,10 +143,28 @@ def git(*args: str, cwd: str | None = None) -> str | None:
     return result.stdout.strip() or None
 
 
+def strip_userinfo(remote: str) -> str:
+    """Remove the userinfo from a `scheme://` remote; return any other as is.
+
+    The userinfo is the authority up to and including its last `@`, so a
+    password holding a literal `@` goes too. Everything else is kept byte for
+    byte, and a remote without userinfo comes back unchanged.
+    """
+    scheme, sep, rest = remote.partition("://")
+    if not sep:
+        return remote
+    end = min((i for i in map(rest.find, "/?#") if i != -1), default=len(rest))
+    at = rest.rfind("@", 0, end)
+    if at == -1:
+        return remote
+    return scheme + sep + rest[at + 1 :]
+
+
 def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
     """Return the git top level and the repo headers for it.
 
-    Git runs in `cwd`, by default the working directory.
+    Git runs in `cwd`, by default the working directory. The `origin` URL is
+    sent with its userinfo removed (`strip_userinfo`).
     """
     top = git("rev-parse", "--show-toplevel", cwd=cwd)
     if top is None:
@@ -154,7 +172,7 @@ def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
     headers = {REPO_PATH_HEADER: top}
     remote = git("remote", "get-url", "origin", cwd=cwd)
     if remote is not None:
-        headers[REPO_REMOTE_HEADER] = remote
+        headers[REPO_REMOTE_HEADER] = strip_userinfo(remote)
     return top, headers
 
 

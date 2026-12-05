@@ -153,7 +153,9 @@ token is `$POSTOFFICE_TOKEN`, else the Keychain item (service `postoffice`,
 account `$POSTOFFICE_BOX`, default `claude_code`); the shim never reads `.env`
 or the data home. The repo comes from the working directory: at start-up the
 shim sends its `git rev-parse --show-toplevel` and `origin` URL as repo
-headers, and none outside a git repo. With no token or the server down it
+headers, and none outside a git repo. The `origin` URL is sent with any
+userinfo (user and password in a `scheme://` URL) removed; an scp-style
+`user@host:` remote is sent as is. With no token or the server down it
 keeps running and each tool returns an error; the next call reconnects.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
 the repo and outside any `.git` directory, at any depth, and refused, with or
