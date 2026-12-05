@@ -8,7 +8,7 @@ not do: in the SDK's stateful mode a tool runs in the session's task, which
 keeps the contextvars of the session's first request.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from mcp.server.lowlevel.server import request_ctx
 from starlette.types import Scope
@@ -21,12 +21,13 @@ class Identity:
     """Who is calling, from the request's token, and the checkout it works in.
 
     `token_hash` is the sha256 of the request's token, never the token, so a
-    long-lived request can check the credential is still live.
+    long-lived request can check the credential is still live. It is left out
+    of the repr.
     """
 
     box_id: str
     repo_id: str | None
-    token_hash: str
+    token_hash: str = field(repr=False)
 
 
 def bind(scope: Scope, identity: Identity) -> Scope:
