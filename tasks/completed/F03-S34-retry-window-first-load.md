@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-04
 priority: should-have
 ---
@@ -18,11 +18,11 @@ If the first `GET /api/boxes` or `GET /api/mail` fails (server not yet up, brief
 
 ## Acceptance Criteria
 
-- [ ] With the server unreachable at page load and then started, the page clears the banner and shows the columns and mail within about 60 seconds without a manual reload. A 401 still shows the session-ended message and does not retry.
+- [x] With the server unreachable at page load and then started, the page clears the banner and shows the columns and mail within about 60 seconds without a manual reload. A 401 still shows the session-ended message and does not retry.
 
 ## Tasks
 
-- [ ] Retry the first load on a timer after a non-401 failure, stopping on success or 401; add a test in `tests/test_window_static.py` or equivalent covering the retry path.
+- [x] Retry the first load on a timer after a non-401 failure, stopping on success or 401; add a test in `tests/test_window_static.py` or equivalent covering the retry path.
 
 ## Technical Notes
 
