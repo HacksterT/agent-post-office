@@ -1,10 +1,14 @@
 """Admin changes shared by the command line and the window.
 
 Each function validates and updates only: it neither commits nor writes an
-audit row, so the caller does both in its own transaction.
+audit row, so the caller does both in its own transaction. The exceptions
+are `release_certified` and `reject_certified`, which decide a Certified
+letter in their own transaction with its audit row, since a release first
+commits the PIN check's count through `pin.verify`.
 """
 
 import contextlib
+import json
 import os
 import re
 import sqlite3
@@ -13,7 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from postoffice import auth, ids, shim, token
+from postoffice import audit, auth, db, ids, pin, shim, token
 
 NOT_REPO_CHARACTER = re.compile(r"[^a-z0-9_-]")
 # Long enough for the owner to answer a macOS Keychain unlock or access prompt.
@@ -22,6 +26,21 @@ KEYCHAIN_WRITE_TIMEOUT_SECONDS = 30
 
 class Refused(Exception):
     """A refused command. The message is printed as `postoffice: <message>`."""
+
+
+class WrongPin(Refused):
+    """A release with a wrong PIN; `pin.verify` has counted it."""
+
+    def __init__(self) -> None:
+        super().__init__("wrong PIN")
+
+
+class PinLocked(Refused):
+    """A release while PIN entry is locked, until `until`."""
+
+    def __init__(self, until: str) -> None:
+        self.until = until
+        super().__init__(f"PIN entry is locked until {until}")
 
 
 def add_box(conn: sqlite3.Connection, box_id: str, display_name: str) -> None:
@@ -443,3 +462,118 @@ def issue_token(
         token_path,
         earlier_live,
     )
+
+
+@dataclass(frozen=True)
+class CertifiedLetter:
+    """A Certified letter's headers, its summary and the postmaster's verdict."""
+
+    message_id: str
+    sender: str
+    recipients: list[str]
+    kind: str
+    repo: str | None
+    summary: str
+    rules: list[str]
+    reason: str | None
+    created_at: str
+
+
+def list_certified(conn: sqlite3.Connection) -> list[CertifiedLetter]:
+    """Every Certified letter, oldest first, with recipients as `box` or `box@repo`."""
+    rows = conn.execute(
+        "SELECT m.message_id, m.sender_box, m.kind, m.repo_id, m.summary, s.rules,"
+        " s.reason, m.created_at FROM screenings s"
+        " JOIN messages m ON m.message_id = s.message_id"
+        " WHERE s.status = 'certified' ORDER BY m.message_id"
+    ).fetchall()
+    letters = []
+    for message_id, sender, kind, repo, summary, rules, reason, created_at in rows:
+        recipients = sorted(
+            box if box_repo is None else f"{box}@{box_repo}"
+            for box, box_repo in conn.execute(
+                "SELECT recipient_box, recipient_repo FROM deliveries"
+                " WHERE message_id = ?",
+                (message_id,),
+            )
+        )
+        letters.append(
+            CertifiedLetter(
+                message_id,
+                sender,
+                recipients,
+                kind,
+                repo,
+                summary,
+                [] if rules is None else json.loads(rules),
+                reason,
+                created_at,
+            )
+        )
+    return letters
+
+
+def check_certified(conn: sqlite3.Connection, message_id: str) -> None:
+    """Refuse unless `message_id` is a letter whose screening is `certified`."""
+    row = conn.execute(
+        "SELECT 1 FROM screenings WHERE message_id = ? AND status = 'certified'",
+        (message_id,),
+    ).fetchone()
+    if row is None:
+        raise Refused(f"no Certified letter {message_id}")
+
+
+def _decision(via: str | None) -> str:
+    return "decided_by=troy" if via is None else f"decided_by=troy via={via}"
+
+
+def release_certified(
+    conn: sqlite3.Connection, message_id: str, pin_text: str, *, via: str | None = None
+) -> None:
+    """Release a Certified letter with the PIN, in its own transaction.
+
+    Checks, in order, that the letter is Certified (before the PIN is
+    consulted, so a wrong id counts no failure), that a PIN is set, and the
+    PIN with `pin.verify`, which commits its own count, so `conn` must have
+    no transaction open. A wrong PIN raises WrongPin, or PinLocked when that
+    check (the fifth wrong one) or an earlier one locked entry. The release
+    clears the hold only: it writes no event, and the deliveries keep
+    `notified_at` NULL so `/events` replays the letter once. `via` is added
+    to the `postmaster_release` row's detail.
+    """
+    check_certified(conn, message_id)
+    if not pin.status(conn).is_set:
+        raise Refused(pin.NOT_SET)
+    if not pin.verify(conn, pin_text):
+        locked = pin.status(conn).locked_until
+        if locked is not None:
+            raise PinLocked(locked)
+        raise WrongPin
+    with conn:
+        changed = conn.execute(
+            "UPDATE screenings SET status = 'released', decided_by = 'troy',"
+            " decided_at = ? WHERE message_id = ? AND status = 'certified'",
+            (db.utc_now(), message_id),
+        ).rowcount
+        if not changed:
+            raise Refused(f"no Certified letter {message_id}")
+        audit.record(conn, None, "postmaster_release", message_id, _decision(via))
+
+
+def reject_certified(
+    conn: sqlite3.Connection, message_id: str, *, via: str | None = None
+) -> None:
+    """Reject a Certified letter for good, in its own transaction.
+
+    A rejected letter stays stored but is never delivered. `via` is added to
+    the `postmaster_reject` row's detail.
+    """
+    with conn:
+        changed = conn.execute(
+            "UPDATE screenings SET status = 'rejected', decided_by = 'troy',"
+            " decided_at = ? WHERE message_id = ? AND status = 'certified'",
+            (db.utc_now(), message_id),
+        ).rowcount
+        if not changed:
+            raise Refused(f"no Certified letter {message_id}")
+        audit.record(conn, None, "postmaster_reject", message_id, _decision(via))

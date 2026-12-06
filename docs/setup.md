@@ -157,7 +157,7 @@ a `postmaster_alert_failed` row.
 
 ### Set your release PIN
 
-Certified letters will wait for your 4-digit release PIN. Set it yourself in
+Certified letters wait for your 4-digit release PIN. Set it yourself in
 Terminal; the command refuses to run without a terminal, so an agent can't
 type it for you, and nothing echoes while you type:
 
@@ -175,10 +175,11 @@ postoffice admin pin-status
 which prints `set` or `not set`, and `locked until <time>` while it is
 locked. Five wrong PINs in a row lock PIN entry for 15 minutes and raise a
 PIN locked alert. The lockout is always recorded in the audit log as a
-`postmaster_alert` row. A lockout at `postoffice admin set-pin` (and later
-`release`) runs the alert command itself, once, right after it is recorded,
-but only when `POSTOFFICE_ALERT_COMMAND` is also set in the shell that runs
-the command: the LaunchAgent's setting reaches only the server. Export it in
+`postmaster_alert` row. A lockout at `postoffice admin set-pin` or
+`release`, or at a release in the window, runs the alert command itself,
+once, right after it is recorded, but only when `POSTOFFICE_ALERT_COMMAND`
+is also set in the shell that runs the command or the window: the
+LaunchAgent's setting reaches only the server. Export it in
 your shell profile (for example `~/.zshrc`):
 
 ```bash
@@ -198,6 +199,36 @@ postoffice admin set-pin
 ```
 
 Then start the server again with `launchctl bootstrap` as above.
+
+### Release or reject Certified letters
+
+Mail from or to a tunnel box (such as `duet`) is screened before delivery,
+except your own letters as `troy`, which go straight through. A letter the
+postmaster flags, could not screen (the model down or the postmaster off) or
+that is over the tunnel volume limits becomes Certified: it is stored, but no
+recipient sees it until you release it, and a Certified alert reaches you.
+
+In the window, the plate shows `Certified <n>` and the Certified tray above
+the columns lists each held letter: sender, recipients, kind, repo, summary,
+rules, the postmaster's reason and the message id. Release asks for your PIN
+in the page; Reject asks you to confirm, and a rejected letter is never
+delivered.
+
+In Terminal:
+
+```bash
+postoffice admin certified
+postoffice admin release <message_id>
+postoffice admin reject <message_id>
+```
+
+`certified` prints one JSON line per held letter. `release` asks for the PIN
+at the terminal only, and a wrong PIN counts toward the lockout. `reject`
+asks you to type `yes`.
+
+A released letter is not pushed at once: the release runs outside the
+server. `check_box` and the SessionStart hook list it straight away, and a
+running session's `/events` stream gets it when it next reconnects.
 
 ## 3. Boxes, tokens and repos
 

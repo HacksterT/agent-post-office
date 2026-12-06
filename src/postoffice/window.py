@@ -23,7 +23,10 @@ transaction. A refusal rolls back and writes no row. `GET /api/admin/tokens`
 also writes the store: it lists the credentials on a `db.connect` and writes
 the CLI's `admin_tokens` row in the same transaction. The token routes never
 return a token: an issued token goes only to the Keychain and/or the box's
-token file, and responses carry its 8-character hash prefix.
+token file, and responses carry its 8-character hash prefix. The Certified
+routes list held letters on the read-only connection, and release (with the
+PIN from the POST body, never kept) or reject one through `admin`, whose
+functions write their own transaction and audit row.
 """
 
 import hmac
@@ -107,6 +110,8 @@ TROY_REVOKED = (
     "The window can't send as troy until you issue a new troy token to the Keychain."
 )
 TOKEN_DESTINATIONS = ("keychain", "token_file")
+WRONG_PIN = "Wrong PIN."
+PIN_STRING = "pin must be a string."
 OPTIONAL_SEND_FIELDS = ("repo", "in_reply_to")
 SECURITY_HEADERS = {
     "content-security-policy": (
@@ -158,6 +163,7 @@ THREAD_KEYS = ("message_id", "sender_box", "summary", "created_at")
 # Per active box: every unacked delivery, plus the ACKED_PER_BOX deliveries
 # with the latest acked_at. The ranking runs before the `since` filter. Each
 # row ends with parts_json and the letter's screening status and rules.
+# Certified and rejected letters are left out by mail.NOT_HELD.
 MAIL_SQL = f"""
 WITH ranked AS (
   SELECT d.*, ROW_NUMBER() OVER (
@@ -175,6 +181,7 @@ LEFT JOIN screenings s ON s.message_id = d.message_id
 JOIN boxes b ON b.box_id = d.recipient_box AND b.active = 1
 WHERE (d.acked_at IS NULL OR d.acked_rank <= {ACKED_PER_BOX})
   AND d.message_id > ?
+  AND {mail.NOT_HELD}
 ORDER BY d.message_id DESC, d.recipient_box
 """
 
@@ -811,6 +818,74 @@ def build_window_app(
 
         return await admin_result(run)
 
+    def admin_certified(request: Request) -> Response:
+        with closing(read_only(home)) as conn:
+            letters = admin.list_certified(conn)
+        return JSONResponse(
+            [
+                {
+                    "message_id": letter.message_id,
+                    "sender": letter.sender,
+                    "recipients": letter.recipients,
+                    "kind": letter.kind,
+                    "repo": letter.repo,
+                    "summary": letter.summary,
+                    "rules": letter.rules,
+                    "reason": letter.reason,
+                    "created_at": letter.created_at,
+                }
+                for letter in letters
+            ]
+        )
+
+    def decide(decision: Callable[[sqlite3.Connection], None]) -> None:
+        """Run an `admin` decision on its own connection, in a worker thread."""
+        conn = db.connect(home)
+        try:
+            decision(conn)
+        finally:
+            conn.close()
+
+    async def admin_release(request: Request) -> Response:
+        """Release a Certified letter with `{pin}`; the PIN is never echoed."""
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        pin_text = fields.get("pin")
+        if not isinstance(pin_text, str):
+            return JSONResponse({"error": PIN_STRING}, 400)
+        message_id: str = request.path_params["message_id"]
+
+        def run() -> dict[str, Any]:
+            try:
+                decide(
+                    lambda conn: admin.release_certified(
+                        conn, message_id, pin_text, via="window"
+                    )
+                )
+            except admin.WrongPin:
+                raise admin.Refused(WRONG_PIN) from None
+            except admin.PinLocked as locked:
+                raise admin.Refused(
+                    f"The PIN is locked until {locked.until}."
+                ) from None
+            return {"message_id": message_id, "status": "released"}
+
+        return await admin_result(run)
+
+    async def admin_reject(request: Request) -> Response:
+        """Reject a Certified letter; the body's fields are ignored."""
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        message_id: str = request.path_params["message_id"]
+
+        def run() -> dict[str, Any]:
+            decide(lambda conn: admin.reject_certified(conn, message_id, via="window"))
+            return {"message_id": message_id, "status": "rejected"}
+
+        return await admin_result(run)
+
     app = Starlette(
         routes=[
             Route("/", index, methods=["GET"]),
@@ -852,6 +927,17 @@ def build_window_app(
             Route(
                 "/api/admin/tokens/{hash_prefix}/revoke",
                 admin_revoke_token,
+                methods=["POST"],
+            ),
+            Route("/api/admin/certified", admin_certified, methods=["GET"]),
+            Route(
+                "/api/admin/certified/{message_id}/release",
+                admin_release,
+                methods=["POST"],
+            ),
+            Route(
+                "/api/admin/certified/{message_id}/reject",
+                admin_reject,
                 methods=["POST"],
             ),
             Mount("/static", StaticFiles(directory=STATIC_DIR)),

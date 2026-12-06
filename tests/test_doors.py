@@ -19,6 +19,7 @@ import pytest
 from mcp import ClientSession
 
 from postoffice import auth, cli, db, events, ids, mail, server
+from tests import test_postmaster
 from tests.helpers import (
     FakeClock,
     audit_entries,
@@ -44,6 +45,10 @@ MCP_HEADERS = {
     "Content-Type": "application/json",
 }
 UNAUTHORIZED = {"error": "unauthorized"}
+
+# The stub model and the rules file, as fixtures here too.
+model = test_postmaster.model
+rules = test_postmaster.rules
 MiB = 1048576
 
 
@@ -503,30 +508,75 @@ async def send_letters(url: str, box: str, count: int, to: str) -> list[str]:
         return [await sent(session, to=to, parts=[{"text": "x"}]) for _ in range(count)]
 
 
+def screening(message_id: str) -> tuple[str, str, str | None] | None:
+    conn = db.connect()
+    try:
+        row: tuple[str, str, str | None] | None = conn.execute(
+            "SELECT status, rules, reason FROM screenings WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        return row
+    finally:
+        conn.close()
+
+
+OVER_LIMIT = ("certified", "[]", "over the tunnel volume limit")
+
+
 @pytest.mark.anyio
-async def test_the_21st_letter_in_an_hour_is_marked_and_delivered(doors):
+async def test_the_21st_letter_in_an_hour_is_marked_and_certified(doors, model, rules):
     seed("duet", 19, timedelta(minutes=30))
     seed("duet", 5, timedelta(hours=3))
     twentieth, twenty_first = await send_letters(doors.tunnel, "duet", 2, "claude_code")
     assert over_limit_rows() == [
         ("duet", "tunnel_over_limit", twenty_first, "hour=21 day=26")
     ]
+    assert rows("postmaster_certified") == [
+        (None, "postmaster_certified", twenty_first, "cause=over_limit rules=")
+    ]
+    assert rows("postmaster_alert") == [
+        (None, "postmaster_alert", twenty_first, "event=certified rules=")
+    ]
+    # Only the 20th reached the model; the 21st was held without a request.
+    assert len(model.requests) == 1
+    cleared = screening(twentieth)
+    assert cleared is not None and cleared[0] == "clear"
+    assert screening(twenty_first) == OVER_LIMIT
+    # Still stored with its deliveries, but hidden from the recipient.
     assert delivered_to(twentieth) == delivered_to(twenty_first) == ["claude_code"]
     sends = [row[2] for row in rows("send")]
     assert sends == [twentieth, twenty_first]
     async with mcp_session(doors.internal, issue("claude_code")) as (session, _):
         listed = await call(session, "check_box", {"repo": "*"})
-    assert twenty_first in [header["message_id"] for header in listed["messages"]]
+    found = [header["message_id"] for header in listed["messages"]]
+    assert twentieth in found
+    assert twenty_first not in found
 
 
 @pytest.mark.anyio
-async def test_the_101st_letter_in_a_day_is_marked_and_delivered(doors):
+async def test_the_101st_letter_in_a_day_is_marked_and_certified(doors):
     seed("duet", 99, timedelta(hours=2))
-    hundredth, hundred_first = await send_letters(
-        doors.tunnel, "duet", 2, "claude_code"
-    )
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        results = [
+            await call(
+                session,
+                "send",
+                {"to": "claude_code", "summary": "s", "parts": [{"text": "x"}]},
+            )
+            for _ in range(2)
+        ]
+    hundredth, hundred_first = (result["message_id"] for result in results)
+    assert all(result["certified"] is True for result in results)
     assert over_limit_rows() == [
         ("duet", "tunnel_over_limit", hundred_first, "hour=2 day=101")
+    ]
+    # The postmaster is off: the 100th is held as unscreened, the 101st as
+    # over the limit.
+    assert screening(hundredth) == ("certified", "[]", "postmaster off")
+    assert screening(hundred_first) == OVER_LIMIT
+    assert [row[3] for row in rows("postmaster_certified")] == [
+        "cause=unscreened rules=",
+        "cause=over_limit rules=",
     ]
     assert delivered_to(hundredth) == delivered_to(hundred_first) == ["claude_code"]
 

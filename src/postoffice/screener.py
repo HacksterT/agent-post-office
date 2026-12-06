@@ -18,8 +18,17 @@ is off nothing is screened and queued rows stay queued. A row whose
 screening raises is rolled back, then, if still `queued`, settled
 `unscreened` with the fixed reason `SCREEN_FAILED` and one
 `postmaster_screen` audit row in its own transaction; only when that settle
-write fails is it skipped for the rest of the server run. Nothing here logs
-or prints.
+write fails is it skipped for the rest of the server run.
+
+A held send (`held`: from or to a tunnel box, never from troy) is screened
+before delivery instead. Its send's transaction writes a `certified` hold
+row (`hold`), which hides the letter from its recipients through
+`mail.NOT_HELD`; an over-limit letter is Certified there and then. The
+server then runs `screen_held` in a worker thread before `send` returns: a
+`clear` verdict lets the letter through, and anything else leaves it
+Certified, with one `postmaster_certified` audit row and one certified
+alert row (`certify`) for each letter that becomes Certified. Nothing here
+logs or prints.
 """
 
 import contextlib
@@ -28,7 +37,7 @@ from pathlib import Path
 
 import anyio
 
-from postoffice import alerts, audit, db, postmaster
+from postoffice import alerts, audit, auth, db, mail, postmaster
 
 QUEUED_SQL = (
     "SELECT message_id FROM screenings WHERE status = 'queued' ORDER BY message_id"
@@ -37,6 +46,22 @@ QUEUED_SQL = (
 SCREEN_FAILED = "screening failed"
 # The worker writes a verdict only over a row still in one of these.
 WORKER_REPLACEABLE = ("queued",)
+# The sender whose letters are never held, even to a tunnel box.
+OWNER = "troy"
+# The fixed reasons on a held letter Certified without a model verdict.
+OVER_LIMIT = "over the tunnel volume limit"
+POSTMASTER_OFF = "postmaster off"
+# A held letter's verdict is written only over its own hold row.
+HELD_REPLACEABLE = ("certified",)
+HOLD_SQL = (
+    "INSERT INTO screenings (message_id, status, rules, reason)"
+    " VALUES (?, 'certified', '[]', ?)"
+)
+# A reason goes only on a hold row no verdict or decision has touched.
+HOLD_REASON_SQL = (
+    "UPDATE screenings SET reason = ?"
+    " WHERE message_id = ? AND status = 'certified' AND reason IS NULL"
+)
 SETTLE_SQL = (
     "UPDATE screenings SET status = 'unscreened', rules = '[]', reason = ?,"
     " rules_sha256 = NULL, model = NULL, screened_at = ?"
@@ -62,6 +87,137 @@ def settle_failed(conn: sqlite3.Connection, message_id: str) -> None:
                 message_id,
                 "status=unscreened rules= latency_ms=0 rules_sha256=none",
             )
+
+
+def held(conn: sqlite3.Connection, message_id: str) -> bool:
+    """Return whether a just-sent letter is held for screening before delivery.
+
+    It is when its sender's door or any recipient's door is `tunnel`, read
+    in the caller's transaction, except that OWNER's letters are never held.
+    """
+    (sender,) = conn.execute(
+        "SELECT sender_box FROM messages WHERE message_id = ?", (message_id,)
+    ).fetchone()
+    if sender == OWNER:
+        return False
+    boxes = [sender] + [
+        row[0]
+        for row in conn.execute(
+            "SELECT recipient_box FROM deliveries WHERE message_id = ?", (message_id,)
+        )
+    ]
+    return any(auth.box_door(conn, box) == "tunnel" for box in boxes)
+
+
+def certify(
+    conn: sqlite3.Connection, message_id: str, cause: str, rules: list[str]
+) -> alerts.Alert:
+    """Record that a letter became Certified; return its alert for `hand_in`.
+
+    Writes one `postmaster_certified` audit row (no box, never the reason or
+    content) and the certified `postmaster_alert` row in the caller's
+    transaction. `cause` is `flagged`, `unscreened` or `over_limit`.
+    """
+    audit.record(
+        conn,
+        None,
+        "postmaster_certified",
+        message_id,
+        f"cause={cause} rules={','.join(rules)}",
+    )
+    alert = alerts.letter_event(conn, "certified", message_id, rules)
+    alerts.record_alert(conn, alert)
+    return alert
+
+
+def hold(
+    conn: sqlite3.Connection, message_id: str, over_limit: bool
+) -> alerts.Alert | None:
+    """Write a held letter's `certified` hold row in its send's transaction.
+
+    An over-limit letter is Certified now, with reason OVER_LIMIT and its
+    alert returned for `hand_in` after the commit; any other gets no reason
+    and is screened by `screen_held`.
+    """
+    conn.execute(HOLD_SQL, (message_id, OVER_LIMIT if over_limit else None))
+    if over_limit:
+        return certify(conn, message_id, "over_limit", [])
+    return None
+
+
+def certify_unscreened(home: Path, message_id: str, reason: str) -> None:
+    """Give a hold row still without a reason `reason`, and certify it.
+
+    Runs in its own transaction; the alert is handed in after the commit. A
+    row already screened or decided is left alone.
+    """
+    conn = db.connect(home)
+    try:
+        alert: alerts.Alert | None = None
+        with conn:
+            changed = conn.execute(HOLD_REASON_SQL, (reason, message_id)).rowcount
+            if changed:
+                alert = certify(conn, message_id, "unscreened", [])
+    finally:
+        conn.close()
+    if alert is not None:
+        with contextlib.suppress(Exception):
+            alerts.hand_in(alert)
+
+
+def screen_held(home: Path, message_id: str) -> list[mail.DeliveryEvent] | None:
+    """Screen a held letter before delivery; its events when clear, else None.
+
+    Runs in a worker thread, on its own store connection. A `clear` verdict
+    commits and the letter becomes visible; the caller publishes the events
+    returned. A `flagged` or `unscreened` verdict puts the row back to
+    `certified` in the verdict's transaction and certifies it. With the
+    postmaster off (or its configuration refused) the letter is certified
+    with reason POSTMASTER_OFF and no request. A screening Troy settled
+    during the call writes nothing more. Any other failure rolls back, then
+    certifies the letter with reason SCREEN_FAILED; if that fails too, the
+    letter stays held with no reason. Only None means it is not delivered.
+    """
+    try:
+        postmaster.settings()
+    except postmaster.Refused:
+        with contextlib.suppress(Exception):
+            certify_unscreened(home, message_id, POSTMASTER_OFF)
+        return None
+    alert: alerts.Alert | None = None
+    events: list[mail.DeliveryEvent] | None = None
+    try:
+        conn = db.connect(home)
+        try:
+            with conn:
+                verdict = postmaster.screen(
+                    conn, message_id, home, replaceable=HELD_REPLACEABLE
+                )
+                if verdict.status == "clear":
+                    events = mail.message_events(conn, message_id)
+                else:
+                    conn.execute(
+                        "UPDATE screenings SET status = 'certified'"
+                        " WHERE message_id = ?",
+                        (message_id,),
+                    )
+                    cause = "flagged" if verdict.status == "flagged" else "unscreened"
+                    alert = certify(conn, message_id, cause, verdict.rules)
+        finally:
+            conn.close()
+    except postmaster.Refused as refused:
+        if str(refused) != postmaster.SETTLED:
+            with contextlib.suppress(Exception):
+                certify_unscreened(home, message_id, SCREEN_FAILED)
+        return None
+    except Exception:  # noqa: BLE001
+        with contextlib.suppress(Exception):
+            certify_unscreened(home, message_id, SCREEN_FAILED)
+        return None
+    if alert is not None:
+        with contextlib.suppress(Exception):
+            alerts.hand_in(alert)
+    return events
 
 
 class Screener:

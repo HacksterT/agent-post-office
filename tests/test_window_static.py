@@ -681,3 +681,70 @@ def test_static_routes_send_the_csp(tmp_path: Path):
         admin = client.get("/admin")
         assert admin.headers["content-type"].startswith("text/html")
         assert admin.content == client.get("/").content
+
+
+def test_index_html_has_the_certified_tray_and_release_dialog():
+    html = _read("index.html")
+    plate = re.search(r'<header id="plate">.*?</header>', html, re.DOTALL)
+    assert plate is not None
+    assert '<p id="certified-count" role="status">Certified 0</p>' in plate[0]
+    tray = html.index('<section id="tray"')
+    assert tray < html.index('<div id="columns"')
+    for text in (
+        'id="certified-title"',
+        'id="certified-message"',
+        '<p id="certified-empty" hidden>No Certified letters.</p>',
+        'id="certified-list"',
+    ):
+        assert text in html
+    dialog = re.search(r'<dialog id="release".*?</dialog>', html, re.DOTALL)
+    assert dialog is not None
+    field = re.search(r'<input [^>]*id="release-pin"[^>]*>', dialog[0])
+    assert field is not None
+    for attribute in (
+        'type="password"',
+        'inputmode="numeric"',
+        'autocomplete="off"',
+        'maxlength="4"',
+        'pattern="[0-9]{4}"',
+        "required",
+    ):
+        assert attribute in field[0]
+    for text in ('id="release-message"', 'id="release-yes"', 'id="release-cancel"'):
+        assert text in dialog[0]
+
+
+def test_window_js_has_the_certified_tray():
+    javascript = _read("window.js")
+    assert javascript.count('"/api/admin/certified"') == 1
+    entry = _function_body(javascript, "certifiedEntry")
+    assert "innerHTML" not in entry
+    for label in ("Rules:", "Reason:", "Message id:"):
+        assert f'addField(item, "{label}"' in entry
+    assert 'askConfirm(\n        reject,\n        "certified"' in entry
+    load = _function_body(javascript, "loadCertified")
+    assert '"Certified " + list.length' in load
+    assert "certified-empty" in load
+    assert "loadCertified()" in _function_body(javascript, "tickFull")
+    boot = _function_body(javascript, "boot")
+    assert boot.index("showAdmin()") < boot.index("loadCertified()")
+    show = _function_body(javascript, "showAdmin")
+    assert 'getElementById("tray").hidden = true' in show
+    assert "loadCertified" not in show
+
+
+def test_window_js_release_dialog_clears_the_pin():
+    javascript = _read("window.js")
+    release = _function_body(javascript, "releaseLetter")
+    assert "adminPost(" in release
+    assert "{ pin: field.value }" in release
+    assert release.index("adminPost(") < release.index('field.value = "";')
+    assert release.index('field.value = "";') < release.index("if (answer === null)")
+    assert "loadCertified()" in release and "tickFull()" in release
+    bind = _function_body(javascript, "bindRelease")
+    close = bind[bind.index('dialog.addEventListener("close"') :]
+    assert 'getElementById("release-pin").value = "";' in close
+    assert javascript.count("release-pin") == 3
+    reject = _function_body(javascript, "rejectLetter")
+    assert 'adminPost("certified", button, path, {})' in reject
+    assert "loadCertified()" in reject

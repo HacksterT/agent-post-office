@@ -93,6 +93,49 @@ body {
   font-size: 0.9rem;
 }
 
+[id="certified-count"] {
+  margin: 0;
+  font-size: 1rem;
+}
+
+[id="certified-count"][hidden],
+[id="tray"][hidden] {
+  display: none;
+}
+
+[id="tray"] {
+  margin: 1rem 1rem 0;
+}
+
+[id="tray"] [id="certified-message"] {
+  margin: 0 0 0.75rem;
+}
+
+[id="certified-empty"] {
+  margin: 0;
+}
+
+[id="certified-list"] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.certified-letter {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--ink);
+}
+
+.certified-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+}
+
 [id="banner"] {
   background: var(--stamp-red);
   color: var(--paper);
@@ -725,6 +768,73 @@ body {
   color: var(--ink);
   font-family: var(--font);
   font-size: 1rem;
+}
+
+[id="release"] {
+  width: min(32rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 1.25rem 1.4rem 1.25rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+[id="release"]::backdrop {
+  background: var(--ink);
+}
+
+[id="release-title"] {
+  margin: 0 0 0.75rem;
+  font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+
+[id="release-form"] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+[id="release-pin"] {
+  width: 6rem;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1.1rem;
+  letter-spacing: 0.3em;
+}
+
+[id="release-message"] {
+  margin: 0.25rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border: 2px solid var(--stamp-red);
+  overflow-wrap: anywhere;
+}
+
+[id="release-actions"] {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+}
+
+[id="release-yes"],
+[id="release-cancel"] {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+[id="release-yes"]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 @media (max-width: 40rem) {

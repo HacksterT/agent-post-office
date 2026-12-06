@@ -12,7 +12,11 @@ headers are published to the app's `events.Hub`, which pushes them to the
 matching `/events` streams. A send also queues its letter for the
 postmaster, when it is on, in the same transaction, and wakes the app's
 `screener.Screener`, which the app's lifespan runs in the background beside
-the `alerts.Alerter` that sends the postmaster's alerts.
+the `alerts.Alerter` that sends the postmaster's alerts. A held send (from or
+to a tunnel box, never from troy) is instead stored hidden and screened
+before `send` returns, in a worker thread so the loop keeps serving; it is
+published only when its verdict is `clear`, and otherwise stays Certified
+for Troy and returns `certified: true`.
 
 Each app listens on one door, `internal` or `tunnel`: a token works only on
 the listener whose door its box's stored door names. Each app keeps its own
@@ -20,14 +24,17 @@ hub, so a send through one listener is pushed live only to that listener's
 streams; the other's streams get it by replay when they reconnect.
 """
 
+import contextlib
 import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
-from typing import Any, TypedDict, TypeVar
+from typing import Annotated, Any, TypedDict, TypeVar
 
 import anyio
+import pydantic_core
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -133,6 +140,21 @@ class ThreadResult(TypedDict):
 class PutFileResult(TypedDict):
     blob_id: str
     size_bytes: int
+
+
+def send_result(result: mail.SendResult, certified: bool) -> CallToolResult:
+    """Return a send's tool result: `result`, plus `certified: true` when held.
+
+    Built as FastMCP builds a returned SendResult, so every other send's
+    result is unchanged and only a Certified letter's has the key.
+    """
+    structured: dict[str, Any] = dict(result)
+    if certified:
+        structured["certified"] = True
+    text = pydantic_core.to_json(structured, fallback=str, indent=2).decode()
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)], structuredContent=structured
+    )
 
 
 class PostOfficeMCP(FastMCP):
@@ -502,7 +524,7 @@ def create_app(
         return call("list_repos", lambda conn: RepoList(repos=mail.list_repos(conn)))
 
     @server.tool(annotations=SEND_HINTS)
-    def send(
+    async def send(
         to: str | list[str],
         summary: str,
         parts: list[dict[str, Any]],
@@ -513,7 +535,7 @@ def create_app(
         task_id: str | None = None,
         response_expected: bool | None = None,
         task_state: str | None = None,
-    ) -> mail.SendResult:
+    ) -> Annotated[CallToolResult, mail.SendResult]:
         """Send a message. You are the sender: the server stamps it from your token.
 
         `to` is a box id, `box@repo`, or a list of those (see list_boxes and
@@ -533,11 +555,15 @@ def create_app(
         matching a secret pattern is rejected. At most 64 KB of summary plus
         parts. A box on the tunnel door may write only to its allowed
         recipients, only notes and tasks, at most 32 KiB of text, and files
-        only of `text/*` or `application/json` up to 1 MiB each.
+        only of `text/*` or `application/json` up to 1 MiB each. Mail from or
+        to a tunnel box is screened before delivery; one held for the owner
+        returns `certified: true` and reaches no recipient until released.
         """
         caller = context.current_caller()
         published: list[mail.DeliveryEvent] = []
         queued: list[bool] = []
+        # A held send's hold, with its alert when it was Certified at once.
+        holds: list[alerts.Alert | None] = []
 
         def deliver(conn: sqlite3.Connection) -> mail.SendResult:
             result = mail.send(
@@ -564,6 +590,9 @@ def create_app(
                     message_id=message_id,
                     detail=f"hour={counts[0]} day={counts[1]}",
                 )
+            if screener.held(conn, message_id):
+                holds.append(screener.hold(conn, message_id, counts is not None))
+                return result
             queued.append(postmaster.queue(conn, message_id))
             published.extend(mail.message_events(conn, message_id))
             return result
@@ -576,11 +605,25 @@ def create_app(
         except mail.TunnelRefused as refused:
             record_rejection("send_rejected", "rule", refused.rule)
             raise
+        if holds:
+            # Over the limit: Certified in the send's transaction, no model call.
+            alert = holds[0]
+            if alert is not None:
+                with contextlib.suppress(Exception):
+                    alerts.hand_in(alert)
+                return send_result(result, certified=True)
+            clear = await anyio.to_thread.run_sync(
+                partial(screener.screen_held, home, result["message_id"]),
+                abandon_on_cancel=True,
+            )
+            if clear is None:
+                return send_result(result, certified=True)
+            published.extend(clear)
         # Only after the commit: a stream never sees a send that rolled back.
         hub.publish(published)
         if any(queued):
             worker.wake()
-        return result
+        return send_result(result, certified=False)
 
     @server.tool(annotations=READ_ONLY)
     def check_box(
