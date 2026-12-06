@@ -5,18 +5,21 @@
 `wake` is called after a send that queued a letter; its first pass, at
 start, catches up on rows a stopped server left queued. Each screening runs
 in a worker thread on its own store connection, abandoned on cancel so
-shutdown never waits for the model. A `flagged` verdict also raises an alert
-with `alerts.raise_alert`, writing one `postmaster_alert` audit row in the
-verdict's transaction. The verdict is written only over a row still `queued`
-(`WORKER_REPLACEABLE`), checked in the write itself, so a screening that
-loses the race to another worker, a restarted server or `postoffice
-postmaster check` writes nothing and raises no alert; a thread abandoned at
-shutdown can write only over a row still `queued`. While the postmaster is
-off nothing is screened and queued rows stay queued. A row whose screening
-raises is rolled back, then, if still `queued`, settled `unscreened` with the
-fixed reason `SCREEN_FAILED` and one `postmaster_screen` audit row in its own
-transaction; only when that settle write fails is it skipped for the rest of
-the server run. Nothing here logs or prints.
+shutdown never waits for the model. A `flagged` verdict also writes one
+`postmaster_alert` audit row in the verdict's transaction with
+`alerts.record_alert`, and the alert is handed to the alerter with
+`alerts.hand_in` only after that transaction commits; a verdict whose commit
+fails hands nothing in. The verdict is written only over a row still
+`queued` (`WORKER_REPLACEABLE`), checked in the write itself, so a screening
+that loses the race to another worker, a restarted server or `postoffice
+postmaster check` writes nothing and hands in no alert; a thread abandoned
+at shutdown can write only over a row still `queued`. While the postmaster
+is off nothing is screened and queued rows stay queued. A row whose
+screening raises is rolled back, then, if still `queued`, settled
+`unscreened` with the fixed reason `SCREEN_FAILED` and one
+`postmaster_screen` audit row in its own transaction; only when that settle
+write fails is it skipped for the rest of the server run. Nothing here logs
+or prints.
 """
 
 import contextlib
@@ -105,23 +108,28 @@ class Screener:
             message_id = next((m for m in queued if m not in self.skipped), None)
             if message_id is None:
                 return False
+            alert: alerts.Alert | None = None
             try:
                 with conn:
                     verdict = postmaster.screen(
                         conn, message_id, self.home, replaceable=WORKER_REPLACEABLE
                     )
                     if verdict.status == "flagged":
-                        alerts.raise_alert(
-                            conn,
-                            alerts.letter_event(
-                                conn, "flagged", message_id, verdict.rules
-                            ),
+                        alert = alerts.letter_event(
+                            conn, "flagged", message_id, verdict.rules
                         )
+                        alerts.record_alert(conn, alert)
             except Exception:  # noqa: BLE001
                 try:
                     settle_failed(conn, message_id)
                 except Exception:  # noqa: BLE001
                     self.skipped.add(message_id)
+            else:
+                # Only a committed verdict's alert goes out; a failed hand-in
+                # never undoes the verdict.
+                if alert is not None:
+                    with contextlib.suppress(Exception):
+                        alerts.hand_in(alert)
             return True
         finally:
             conn.close()
