@@ -431,7 +431,7 @@
         "box " +
         asText(delivery.recipient_box) +
         ", repo " +
-        asText(delivery.recipient_repo) +
+        (delivery.recipient_repo == null ? "none" : asText(delivery.recipient_repo)) +
         ", read " +
         absoluteTime(delivery.read_at) +
         ", acked " +

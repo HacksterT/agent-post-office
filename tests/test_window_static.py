@@ -214,6 +214,19 @@ def test_window_js_shows_admin_mail():
         " : asText(message.kind))"
     ) in letter
     assert ".admin-stamp {" in _read("window.css")
+    lines = _function_body(javascript, "toLines")
+    assert (
+        'delivery.recipient_repo == null ? "none" : asText(delivery.recipient_repo)'
+    ) in lines
+
+
+def test_window_css_dims_a_disabled_compose_select():
+    css = _read("window.css")
+    start = css.index('[id="compose-open"]:disabled,')
+    rule = css[start : css.index("}", start)]
+    assert '[id="compose-form"] select:disabled,' in rule
+    assert "opacity: 0.55;" in rule
+    assert "cursor: not-allowed;" in rule
 
 
 def test_window_js_retries_the_first_load():
