@@ -9,12 +9,17 @@ shutdown never waits for the model. A `flagged` verdict also writes one
 `postmaster_alert` audit row in the verdict's transaction with
 `alerts.record_alert`, and the alert is handed to the alerter with
 `alerts.hand_in` only after that transaction commits; a verdict whose commit
-fails hands nothing in. While the postmaster is off nothing is screened and
-queued rows stay queued. A row whose screening raises is rolled back, then
-settled `unscreened` with the fixed reason `SCREEN_FAILED` and one
+fails hands nothing in. The verdict is written only over a row still
+`queued` (`WORKER_REPLACEABLE`), checked in the write itself, so a screening
+that loses the race to another worker, a restarted server or `postoffice
+postmaster check` writes nothing and hands in no alert; a thread abandoned
+at shutdown can write only over a row still `queued`. While the postmaster
+is off nothing is screened and queued rows stay queued. A row whose
+screening raises is rolled back, then, if still `queued`, settled
+`unscreened` with the fixed reason `SCREEN_FAILED` and one
 `postmaster_screen` audit row in its own transaction; only when that settle
-write fails is it skipped for the rest of the server run. Nothing here logs or
-prints.
+write fails is it skipped for the rest of the server run. Nothing here logs
+or prints.
 """
 
 import contextlib
@@ -30,6 +35,8 @@ QUEUED_SQL = (
 )
 # The fixed reason on a letter whose screening raised; never the error's text.
 SCREEN_FAILED = "screening failed"
+# The worker writes a verdict only over a row still in one of these.
+WORKER_REPLACEABLE = ("queued",)
 SETTLE_SQL = (
     "UPDATE screenings SET status = 'unscreened', rules = '[]', reason = ?,"
     " rules_sha256 = NULL, model = NULL, screened_at = ?"
@@ -104,7 +111,9 @@ class Screener:
             alert: alerts.Alert | None = None
             try:
                 with conn:
-                    verdict = postmaster.screen(conn, message_id, self.home)
+                    verdict = postmaster.screen(
+                        conn, message_id, self.home, replaceable=WORKER_REPLACEABLE
+                    )
                     if verdict.status == "flagged":
                         alert = alerts.letter_event(
                             conn, "flagged", message_id, verdict.rules
