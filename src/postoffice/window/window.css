@@ -358,10 +358,11 @@ body {
 }
 
 .stub {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  column-gap: 0.4rem;
+  gap: 0.15rem 0.4rem;
   width: 100%;
   padding: 0.3rem 0.45rem;
   text-align: left;
@@ -374,7 +375,8 @@ body {
 }
 
 .stub .sender {
-  max-width: 6rem;
+  min-width: 0;
+  max-width: 100%;
   margin-right: 0;
   overflow: hidden;
   white-space: nowrap;
@@ -382,6 +384,8 @@ body {
 }
 
 .stub .summary {
+  flex-basis: 100%;
+  order: 1;
   margin: 0;
 }
 
