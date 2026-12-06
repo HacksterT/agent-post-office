@@ -586,12 +586,17 @@ transaction, committed before it returns (it raises `RuntimeError` on a
 connection with a transaction open), so counts persist through the caller's
 rollback. Each failure writes `pin_fail` (`failures=<n>`); the fifth in a row
 locks every check for 15 minutes without hashing, writes `pin_lockout`
-(`until=<time>`) and raises one `pin_lockout` alert through
-`alerts.raise_alert`. Checks during a lock write nothing. When the lock ends
+(`until=<time>`) and writes its `postmaster_alert` row
+(`event=pin_lockout rules=`) through `alerts.record_alert`, both in
+`verify`'s transaction. Only after that commit does `verify` deliver the one
+`pin_lockout` alert through `alerts.deliver`, to the store behind its
+connection (the folder of the connection's main database file), whatever
+process made the check: the CLI's `set-pin` alerts as the server does. A
+lockout whose transaction fails delivers nothing, and a failed delivery
+never changes `verify`'s result or the lock. Checks during a lock write
+nothing. When the lock ends
 the count starts again from zero, a success clears the count, and `set-pin`
-clears both. `pin_set` (`kind=new` or `kind=changed`) records a set. From the
-CLI a lockout writes its `postmaster_alert` row but reaches Telegram only when
-an `Alerter` runs in that process, which today means only the server. The
+clears both. `pin_set` (`kind=new` or `kind=changed`) records a set. The
 PIN, its hash and its salt never appear in output, an audit row or an
 exception. `pin.NOT_SET` (`Set a release PIN first: postoffice admin
 set-pin`) is the refusal for a release with no PIN set. Nothing releases mail
@@ -744,24 +749,35 @@ unchanged.
 an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
 `ValueError`) and headers only: message id, sender, recipients (sorted,
 `box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
-the letter's headers, never its summary, parts or files. Only `flagged` has
-a caller today (the screening worker); `certified` and `pin_lockout` are
-ready for later stories. `record_alert(conn, alert)` writes one
+the letter's headers, never its summary, parts or files. `flagged` has the
+screening worker as its caller and `pin_lockout` has `pin.verify`;
+`certified` is ready for a later story. `record_alert(conn, alert)` writes one
 `postmaster_alert` audit row with no box and the alert's message id in the
 caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
 rules=<ids>` otherwise) and never commits, runs anything or hands the alert
 in. The caller calls `hand_in(alert)` after its commit: it hands the alert to
 the running alerter, never touches the store, and does nothing when
 `$POSTOFFICE_ALERT_COMMAND` is unset or empty or no alerter is running.
-`raise_alert(conn, alert)` is the two combined, `record_alert` then
-`hand_in`, so it hands the alert in before the caller commits and an alert
-can go out for a write that later rolls back.
+`deliver(alert, home)`, also called after the caller's commit, delivers from
+any process: with `$POSTOFFICE_ALERT_COMMAND` unset or empty it does
+nothing; when an alerter runs in the process it hands the alert to it
+exactly as `hand_in` does, and never also runs the command; otherwise it
+runs the command once, directly and synchronously in the caller's thread,
+with `count` 1, through a one-shot `Alerter(home)` (`hand_in` then
+`dispatch`), so the command rules, stdin keys and `postmaster_alert_failed`
+details below are the same, but without the 5-minute collapse and with any
+failure row written to the store in `home`. It never raises, logs or prints.
+`raise_alert(conn, alert)` is `record_alert` then `hand_in` combined, so it
+hands the alert in before the caller commits and an alert can go out for a
+write that later rolls back.
 
-The alert command runs only from `postoffice serve`'s background alerter
+In `postoffice serve` the alert command runs from the background alerter
 (`alerts.Alerter`, started in the server app's lifespan beside the
 screener), in a worker thread, never on the send path and never with a write
 transaction open; shutdown cancels it without waiting for a command, and
-alerts not yet sent are dropped (their rows already exist). The alerter
+alerts not yet sent are dropped (their rows already exist). Outside a
+process with a running alerter, `deliver` runs it directly as above, after
+the commit, and the caller waits for it, at most 10 seconds. The alerter
 reads `$POSTOFFICE_ALERT_COMMAND` again when it runs and runs it with no
 shell and no arguments, its stdout and stderr discarded, the environment
 inherited, and a 10-second limit (`COMMAND_TIMEOUT_SECONDS`) after which the

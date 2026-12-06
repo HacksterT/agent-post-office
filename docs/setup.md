@@ -174,9 +174,19 @@ postoffice admin pin-status
 
 which prints `set` or `not set`, and `locked until <time>` while it is
 locked. Five wrong PINs in a row lock PIN entry for 15 minutes and raise a
-PIN locked alert. Only the server sends alerts, so a lockout at `set-pin`
-is recorded in the audit log as a `postmaster_alert` row but does not reach
-Telegram. Only a salted hash of the PIN is stored.
+PIN locked alert. The lockout is always recorded in the audit log as a
+`postmaster_alert` row. A lockout at `postoffice admin set-pin` (and later
+`release`) runs the alert command itself, once, right after it is recorded,
+but only when `POSTOFFICE_ALERT_COMMAND` is also set in the shell that runs
+the command: the LaunchAgent's setting reaches only the server. Export it in
+your shell profile (for example `~/.zshrc`):
+
+```bash
+export POSTOFFICE_ALERT_COMMAND=/Users/<you>/<checkout>/scripts/telegram-alert.sh
+```
+
+Without it, a lockout at `set-pin` is only in the audit log. Only a salted
+hash of the PIN is stored.
 
 If you forget it, stop the server, delete the stored hash, then set a new
 one:
