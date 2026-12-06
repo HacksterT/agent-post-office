@@ -369,6 +369,17 @@ def test_window_js_hides_an_empty_task_state():
     assert kind < guard < call < close < thread
 
 
+def test_window_js_hides_an_empty_in_reply_to():
+    letter = _function_body(_read("window.js"), "renderLetter")
+    assert letter.count('"In reply to"') == 1
+    thread = letter.index('addField(fields, "Thread",')
+    guard = letter.index("if (message.in_reply_to != null) {")
+    call = letter.index('addField(fields, "In reply to", asText(message.in_reply_to));')
+    close = letter.index("\n    }\n", guard)
+    sent = letter.index('addField(fields, "Sent",')
+    assert thread < guard < call < close < sent
+
+
 def test_window_css_dims_a_disabled_compose_select():
     css = _read("window.css")
     start = css.index('[id="compose-open"]:disabled,')
