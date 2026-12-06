@@ -236,12 +236,17 @@ send's transaction writes the letter, its deliveries and the `send` row as
 usual, but instead of queueing it writes a `certified` screenings row
 (`rules` `[]`, no reason) that hides the letter from its recipients at once;
 it publishes nothing and wakes no worker. The server then screens it before
-`send` returns (see Postmaster). A held send that ends Certified returns the
+`send` returns (see Postmaster). Each server app screens at most 4 held sends
+at once (`screener.HELD_SCREENING_THREADS`), in its own thread limiter,
+separate from the default limiter other thread work uses; a held send beyond
+that waits for a slot, hidden behind its hold row, and is then screened as
+usual. A held send that ends Certified returns the
 usual result plus `"certified": true`; a clear held send and every other
 send return exactly the usual result, with no `certified` key. Because the
-model call can take up to 60 seconds, a 10-second client (the window's
-`/api/send`, `postoffice mail`) may report its timeout while the server
-still stores, screens and holds or delivers the letter.
+wait for a slot and the model call (up to 60 seconds) both count, a
+10-second client (the window's `/api/send`, `postoffice mail`) may report
+its timeout while the server still stores, screens and holds or delivers the
+letter.
 
 A tunnel box's `put_file` is refused once the box already has 20 successful
 `put_file` calls in the past hour, or 100 in the past day, counted from its
@@ -904,8 +909,9 @@ if the letter did not exist (`message not found`). The sender still sees its
 own letter. A released letter is visible as usual.
 
 A held send (see Dev server) is screened before delivery by
-`screener.screen_held`, in a worker thread (`anyio.to_thread.run_sync`,
-abandoned on cancel) on its own `db.connect` transaction, so the server
+`screener.screen_held`, in a worker thread from the app's held-screening
+limiter (`anyio.to_thread.run_sync` with `limiter=`, abandoned on cancel) on
+its own `db.connect` transaction, so the server
 keeps serving during the model call. It runs `postmaster.screen` with
 `replaceable=("certified",)`. A `clear` verdict leaves the row `clear`, and
 the letter's events are published after the commit. A `flagged` or
