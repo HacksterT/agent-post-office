@@ -94,6 +94,9 @@ FILE_REPLACED = (
     "The token file held an earlier token, which is still live."
     " Find it in the token list and revoke it."
 )
+TROY_EARLIER_LIVE = (
+    "An earlier troy credential is still live. Find it in the token list and revoke it."
+)
 WRITE_FAILED = {
     "keychain": "The Keychain write failed. The new credential was revoked.",
     "token_file": "The token file write failed. The new credential was revoked.",
@@ -748,6 +751,8 @@ def build_window_app(
             }
             if issued.replaced_file:
                 result["warning"] = FILE_REPLACED
+            if box_id == SENDER and keychain and issued.earlier_live:
+                result["warning"] = TROY_EARLIER_LIVE
             return result
 
         return await admin_result(run)

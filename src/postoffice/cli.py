@@ -184,6 +184,13 @@ def issue_token(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
                 " with postoffice admin revoke <hash-prefix>",
                 file=sys.stderr,
             )
+    if box_id == window.SENDER and args.keychain and issued.earlier_live:
+        print(
+            "postoffice: an earlier troy credential is still live; find it with"
+            " postoffice admin tokens and revoke it with postoffice admin revoke"
+            " <hash-prefix>",
+            file=sys.stderr,
+        )
     return 0
 
 

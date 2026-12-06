@@ -323,6 +323,7 @@ class Issued:
     `failed` names the destination that failed (`keychain`, `env_file` or
     `token_file`) and `failure` says why, as the CLI prints it; the
     credential is then revoked. `token_path` is the token file, when chosen.
+    `earlier_live` counts the box's unrevoked credentials before this one.
     """
 
     box_id: str
@@ -331,6 +332,7 @@ class Issued:
     failure: str | None
     replaced_file: bool
     token_path: Path | None
+    earlier_live: int
 
 
 def issue_token(
@@ -351,6 +353,10 @@ def issue_token(
     """
     auth.check_box(conn, box_id)
     token_path = prepare_token_dir() / f"{box_id}.token" if token_file else None
+    (earlier_live,) = conn.execute(
+        "SELECT COUNT(*) FROM credentials WHERE box_id = ? AND revoked_at IS NULL",
+        (box_id,),
+    ).fetchone()
     raw_token = auth.issue_token(conn, box_id, label)
     token_hash = auth.hash_token(raw_token)
     failed: str | None = None
@@ -379,4 +385,5 @@ def issue_token(
         failure,
         replaced,
         token_path,
+        earlier_live,
     )

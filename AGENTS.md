@@ -102,6 +102,11 @@ token is still live and to revoke it with `postoffice admin tokens` and
 Keychain, since any process running as the user can read it: use it only for
 a box whose agent runs headless and can't use the login Keychain, never for
 `troy`.
+Issuing a `troy` token to the Keychain likewise never revokes an earlier
+live troy credential: when the issue succeeds and troy had one before it,
+stderr says `postoffice: an earlier troy credential is still live; find it
+with postoffice admin tokens and revoke it with postoffice admin revoke
+<hash-prefix>`, after the token-file notice when both apply.
 If a destination fails, the new credential is revoked. The Keychain write
 (`security -i`) is limited to 30 seconds; one that runs longer counts as a
 failed Keychain write, so the credential is revoked and the usual Keychain
@@ -286,7 +291,10 @@ with the CLI's text and writes nothing. Success commits the credential and
 200 `{"box_id", "hash_prefix", "destinations", "replaced_file"}`, with
 `destinations` in the order `["keychain", "token_file"]`; when the token file
 replaced an earlier one it adds `"warning": "The token file held an earlier
-token, which is still live. Find it in the token list and revoke it."`. A
+token, which is still live. Find it in the token list and revoke it."`, and
+when a `troy` Keychain issue leaves an earlier live troy credential it adds
+`"warning": "An earlier troy credential is still live. Find it in the token
+list and revoke it."`; otherwise the body has no `warning`. A
 failed destination write still commits: the new credential is revoked, the
 row is `box=<b> label=<l> hash=<p8> failed; revoked via=window`, and the
 route gives 500 `{"error": "The Keychain write failed. The new credential

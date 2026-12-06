@@ -21,6 +21,7 @@ from tests.test_admin_cli import (
     keychain_token,
     replace_fails,
     resolve,
+    stub_tokens,
     target_is_a_directory,
 )
 from tests.test_window import snapshot
@@ -42,6 +43,9 @@ TOKEN_FILE_FAILED = {
 }
 TROY_REVOKED = (
     "The window can't send as troy until you issue a new troy token to the Keychain."
+)
+TROY_EARLIER_LIVE = (
+    "An earlier troy credential is still live. Find it in the token list and revoke it."
 )
 PASTED = "po_Q7kZ2mXv9TfR4bLw8NcY1hJd6GpS3aUe5VoK0iEq_Hn"
 
@@ -158,6 +162,79 @@ def test_troy_may_have_a_keychain_token(client, security):
     assert response.status_code == 200
     assert response.json()["destinations"] == ["keychain"]
     assert resolve(keychain_token(security)) == "troy"
+
+
+def test_a_second_troy_keychain_token_warns_the_first_is_live(client, security):
+    first = issue_token(client, box_id="troy", keychain=True)
+    assert first.status_code == 200
+    second = issue_token(client, box_id="troy", keychain=True)
+    assert second.status_code == 200
+    first_value, second_value = stub_tokens(security)
+    assert first.json() == {
+        "box_id": "troy",
+        "hash_prefix": auth.hash_token(first_value)[:8],
+        "destinations": ["keychain"],
+        "replaced_file": False,
+    }
+    assert second.json() == {
+        "box_id": "troy",
+        "hash_prefix": auth.hash_token(second_value)[:8],
+        "destinations": ["keychain"],
+        "replaced_file": False,
+        "warning": TROY_EARLIER_LIVE,
+    }
+    assert resolve(first_value) == resolve(second_value) == "troy"
+    for value in (first_value, second_value):
+        assert value not in TROY_EARLIER_LIVE
+        assert value not in first.text + second.text
+    assert audit_rows() == [
+        (
+            None,
+            "admin_issue_token",
+            f"box=troy label= hash={auth.hash_token(value)[:8]} via=window",
+        )
+        for value in (first_value, second_value)
+    ]
+
+
+def test_a_troy_keychain_token_after_a_revoke_does_not_warn(client, security):
+    assert issue_token(client, box_id="troy", keychain=True).status_code == 200
+    [first_value] = stub_tokens(security)
+    assert revoke(client, auth.hash_token(first_value)[:8]).status_code == 200
+    response = issue_token(client, box_id="troy", keychain=True)
+    assert response.status_code == 200
+    second_value = stub_tokens(security)[1]
+    assert response.json() == {
+        "box_id": "troy",
+        "hash_prefix": auth.hash_token(second_value)[:8],
+        "destinations": ["keychain"],
+        "replaced_file": False,
+    }
+
+
+def test_a_second_keychain_token_for_another_box_does_not_warn(client):
+    assert issue_token(client, box_id="claude_code", keychain=True).status_code == 200
+    response = issue_token(client, box_id="claude_code", keychain=True)
+    assert response.status_code == 200
+    assert "warning" not in response.json()
+
+
+def test_a_failed_troy_keychain_write_does_not_warn(client, security):
+    assert issue_token(client, box_id="troy", keychain=True).status_code == 200
+    security.returncode = 1
+    response = issue_token(client, box_id="troy", keychain=True)
+    assert response.status_code == 500
+    assert response.json() == KEYCHAIN_FAILED
+    first_value, second_value = stub_tokens(security)
+    assert first_value not in response.text and second_value not in response.text
+    assert resolve(first_value) == "troy"
+    assert resolve(second_value) is None
+    prefix = auth.hash_token(second_value)[:8]
+    assert audit_rows()[-1] == (
+        None,
+        "admin_issue_token",
+        f"box=troy label= hash={prefix} failed; revoked via=window",
+    )
 
 
 # --- refusals before anything is touched ----------------------------------------
