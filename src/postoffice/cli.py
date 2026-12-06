@@ -16,6 +16,7 @@ import subprocess
 import sys
 import warnings
 from collections.abc import Sequence
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -31,6 +32,7 @@ from postoffice import (
     hook,
     pin,
     postmaster,
+    screening_log,
     server,
     shim,
     window,
@@ -661,6 +663,93 @@ def postmaster_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def postmaster_log(args: argparse.Namespace) -> int:
+    """Print one line per screened letter, newest first; writes nothing."""
+    conn = db.connect()
+    try:
+        found = screening_log.entries(conn)
+    finally:
+        conn.close()
+    for entry in screening_log.select(
+        found,
+        since=args.since,
+        status=args.status,
+        rule=args.rule,
+        door=args.door,
+        limit=args.limit,
+    ):
+        if args.json:
+            print(screening_log.json_line(entry.fields()))
+        else:
+            print(screening_log.log_line(entry))
+    return 0
+
+
+def postmaster_review(args: argparse.Namespace) -> int:
+    """Mark one screened letter's verdict; the note-length check opens no store."""
+    if args.note is not None and len(args.note) > screening_log.NOTE_MAX:
+        print(
+            f"postoffice: the note is over {screening_log.NOTE_MAX} characters",
+            file=sys.stderr,
+        )
+        return 1
+    conn = db.connect()
+    try:
+        with conn:
+            screening_log.review(conn, args.message_id, args.mark, args.note)
+    except screening_log.Refused as exc:
+        print(f"postoffice: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    print(f"reviewed {args.message_id} {args.mark}")
+    return 0
+
+
+def postmaster_stats(args: argparse.Namespace) -> int:
+    """Print one line per rules-file version and door; writes nothing."""
+    conn = db.connect()
+    try:
+        found = screening_log.entries(conn)
+    finally:
+        conn.close()
+    for line in screening_log.stats(screening_log.select(found, since=args.since)):
+        if args.json:
+            print(screening_log.json_line(line))
+        else:
+            print(screening_log.stats_line(line))
+    return 0
+
+
+POSTMASTER_COMMANDS = {
+    "check": postmaster_check,
+    "log": postmaster_log,
+    "review": postmaster_review,
+    "stats": postmaster_stats,
+}
+
+
+def utc_date(value: str) -> str:
+    """Accept exactly `YYYY-MM-DD`, a real date."""
+    try:
+        if len(value) != 10:
+            raise ValueError
+        date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {value!r}") from None
+    return value
+
+
+def positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or more: {value!r}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="postoffice", description="Agent Post Office."
@@ -860,11 +949,57 @@ def build_parser() -> argparse.ArgumentParser:
     add_mail(groups)
 
     cmd = groups.add_parser(
-        "postmaster", help="try the postal rules on the local model"
+        "postmaster", help="screen letters and review the postmaster's verdicts"
     )
     commands = cmd.add_subparsers(dest="command", required=True)
     cmd = commands.add_parser("check", help="screen one letter and print the verdict")
     cmd.add_argument("message_id")
+    cmd = commands.add_parser(
+        "log", help="list screened letters, newest first; writes nothing"
+    )
+    cmd.add_argument(
+        "--since",
+        type=utc_date,
+        metavar="YYYY-MM-DD",
+        help="only letters screened on or after this UTC date",
+    )
+    cmd.add_argument(
+        "--status", choices=screening_log.STATUSES, help="only this screening status"
+    )
+    cmd.add_argument("--rule", metavar="Rn", help="only letters whose rules list it")
+    cmd.add_argument(
+        "--door",
+        choices=screening_log.DOORS,
+        help="only letters from or to a box on this door now",
+    )
+    cmd.add_argument(
+        "--limit", type=positive_int, metavar="N", help="only the newest N letters"
+    )
+    cmd.add_argument(
+        "--json", action="store_true", help="one compact ASCII JSON object per line"
+    )
+    cmd = commands.add_parser(
+        "review", help="mark a verdict agree, too-strict or too-lenient"
+    )
+    cmd.add_argument("message_id")
+    cmd.add_argument("mark", choices=screening_log.MARKS)
+    cmd.add_argument(
+        "--note",
+        metavar="TEXT",
+        help=f"your own words, at most {screening_log.NOTE_MAX} characters",
+    )
+    cmd = commands.add_parser(
+        "stats", help="totals per rules-file version and door; writes nothing"
+    )
+    cmd.add_argument(
+        "--since",
+        type=utc_date,
+        metavar="YYYY-MM-DD",
+        help="only letters screened on or after this UTC date",
+    )
+    cmd.add_argument(
+        "--json", action="store_true", help="one compact ASCII JSON object per line"
+    )
     return parser
 
 
@@ -887,7 +1022,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.group == "mail":
         return client.main(args)
     if args.group == "postmaster":
-        return postmaster_check(args)
+        return POSTMASTER_COMMANDS[args.command](args)
     conn = db.connect()
     try:
         with conn:
