@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from postoffice import auth, cli, db, hook, token
-from postoffice.shim import GIT_TIMEOUT_SECONDS, LINE_BREAKS, one_line
+from postoffice.shim import GIT_TIMEOUT_SECONDS, LINE_BREAKS, LOOPBACK_HOSTS, one_line
 from tests.helpers import (
     FAKE_SECURITY,
     POSTOFFICE,
@@ -36,6 +36,9 @@ BODY = "the body never reaches the hook"
 TROY_REFUSED = (
     "postoffice hook: refusing the troy box:"
     " only the post office window sends as troy\n"
+)
+OFF_MACHINE = (
+    "postoffice hook: refusing to send the token to a server off this machine\n"
 )
 
 
@@ -464,6 +467,69 @@ def test_troy_box_is_refused(repo_a, shim, plain_dir, caller, with_token):
     assert (run.code, run.stdout, run.stderr) == (0, "", TROY_REFUSED)
     assert not marker.exists()
     assert not git_marker.exists()
+
+
+def recording_git(shim: Shim) -> Path:
+    """Put a git that leaves a marker first on PATH; return the marker."""
+    git_marker = shim.tmp_path / "git-called"
+    git = shim.bin / "git"
+    git.write_text(f'#!/bin/sh\n: > "{git_marker}"\nexit 128\n')
+    git.chmod(0o755)
+    return git_marker
+
+
+@pytest.mark.parametrize("with_token", [False, True])
+@pytest.mark.parametrize("form", ["remote", "unparseable", "no-host"])
+@pytest.mark.parametrize("caller", ["claude-code", "troy", "silent"])
+def test_off_machine_url_is_refused(repo_a, shim, plain_dir, form, with_token, caller):
+    """A host outside LOOPBACK_HOSTS: no token, git or network, one fixed line.
+
+    127.1 is not a loopback host string but connects to 127.0.0.1, so a leaked
+    connection reaches the listening socket. The troy refusal and the silent
+    non-Claude-Code return both come first.
+    """
+    box_id = "troy" if caller == "troy" else "claude_code"
+    marker = recording_keychain(shim, box_id)
+    git_marker = recording_git(shim)
+    if caller == "troy":
+        shim.env["POSTOFFICE_BOX"] = "troy"
+    if with_token:
+        shim.env["POSTOFFICE_TOKEN"] = shim.token(box_id)
+    if caller == "silent":
+        shim.env.update(GROK_ENV, GROK_WORKSPACE_ROOT=str(repo_a))
+        stdin = grok_input(repo_a)
+    else:
+        stdin = claude_code_input(repo_a)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        port = sock.getsockname()[1]
+        server_url = {
+            "remote": f"http://127.1:{port}/mcp",
+            "unparseable": f"http://[::1:{port}/mcp",
+            "no-host": "http:///mcp",
+        }[form]
+        assert "127.1" not in LOOPBACK_HOSTS
+        shim.env["POSTOFFICE_URL"] = server_url
+        run = run_hook(shim, plain_dir, stdin)
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    expected = {"claude-code": OFF_MACHINE, "troy": TROY_REFUSED, "silent": ""}
+    if caller == "silent" and with_token:
+        expected["silent"] = OFF_MACHINE
+    assert (run.code, run.stdout, run.stderr) == (0, "", expected[caller])
+    assert not marker.exists()
+    assert not git_marker.exists()
+
+
+@pytest.mark.anyio
+async def test_localhost_url_lists_mail(url, repo_a, wired, plain_dir):
+    """A loopback host name, not only 127.0.0.1, reaches the server as before."""
+    message_id = await send_task(url, wired)
+    wired.env["POSTOFFICE_URL"] = url.replace("127.0.0.1", "localhost", 1) + "/mcp"
+    run = run_hook(wired, plain_dir, hook_input(repo_a))
+    assert_lists_task(context_of(run), message_id)
 
 
 def with_userinfo(shim: Shim, server_url: str) -> str:

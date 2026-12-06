@@ -540,6 +540,11 @@ the Keychain or the token file), makes no connection (no `/events` either)
 and every tool returns `postoffice: refusing the troy box: only the post
 office window sends as troy`, even with `POSTOFFICE_TOKEN` set: only the
 window sends as `troy`.
+When the server URL's host is not `127.0.0.1`, `::1` or `localhost` (or the
+URL cannot be parsed), the shim reads no token, makes no connection (no
+`/events` either), keeps running and every tool returns `postoffice:
+refusing to send the token to a server off this machine`; the troy refusal
+comes first.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
 the repo and outside any `.git` directory, at any depth, and refused, with or
 without `overwrite`, for agent and tool configuration files: `.mcp.json`,
@@ -606,6 +611,11 @@ the caller is and even with `POSTOFFICE_TOKEN` set: it reads no token, makes
 no git or network call, prints nothing on stdout and `postoffice hook:
 refusing the troy box: only the post office window sends as troy` on stderr,
 and exits 0.
+After that refusal, the input check and the silent return for another tool, a
+`$POSTOFFICE_URL` whose host is not `127.0.0.1`, `::1` or `localhost` (or
+that cannot be parsed) is refused before any git, Keychain or network call:
+it exits 0 with empty stdout and `postoffice hook:
+refusing to send the token to a server off this machine` on stderr.
 
 `postoffice setup claude-code` only prints the one-time user-scope wiring
 (the `issue-token` command, `claude mcp add`, the hook JSON for
