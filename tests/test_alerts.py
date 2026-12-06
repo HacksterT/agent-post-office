@@ -402,11 +402,23 @@ def header(**fields: Any) -> dict[str, Any]:
 
 
 def run_script(
-    api: BotApi, env: Path, line: str, path: str | None = None
+    api: BotApi,
+    env: Path,
+    line: str,
+    path: str | None = None,
+    base: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    """Run the script against `api`, or against `base` when given.
+
+    `base=""` leaves TELEGRAM_API_BASE unset, so the script uses its default.
+    """
     environ = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
     environ["POSTOFFICE_ALERT_ENV_FILE"] = str(env)
-    environ["TELEGRAM_API_BASE"] = api.base
+    environ.pop("TELEGRAM_API_BASE", None)
+    if base is None:
+        environ["TELEGRAM_API_BASE"] = api.base
+    elif base:
+        environ["TELEGRAM_API_BASE"] = base
     if path is not None:
         environ["PATH"] = path
     return subprocess.run(
@@ -574,6 +586,80 @@ def test_no_secret_reaches_an_argument_list(bot_api, env_file, tmp_path):
     assert "--config" in logged
     assert TOKEN not in logged
     assert CHAT_ID not in logged
+
+
+BASE_REFUSAL = (
+    "telegram-alert: refusing TELEGRAM_API_BASE: it must be https://,"
+    " or http:// to 127.0.0.1, ::1 or localhost"
+)
+
+
+def stub_curl(directory: Path) -> tuple[str, Path]:
+    """Put a `curl` first on PATH that logs its argv and fails without a request."""
+    wrappers = directory / "bin"
+    wrappers.mkdir()
+    log = directory / "curl.log"
+    curl = wrappers / "curl"
+    curl.write_text(f'#!/bin/sh\nprintf "%s\\n" "--- curl" "$@" >> "{log}"\nexit 7\n')
+    curl.chmod(0o755)
+    return f"{wrappers}{os.pathsep}{os.environ['PATH']}", log
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://example.com",
+        "http://127.0.0.1@example.com",
+        "http://localhost.example.com",
+        "http://127.0.0.1.example.com",
+        "api.telegram.org",
+        "ftp://127.0.0.1",
+        "HTTP://127.0.0.1",
+        "http://user@127.0.0.1",
+        "http://127.0.0.1:",
+        "http://127.0.0.1:80@example.com",
+    ],
+)
+def test_the_script_refuses_a_base_off_https_or_loopback(
+    bot_api, env_file, tmp_path, base
+):
+    path, curl_log = stub_curl(tmp_path)
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n", path, base)
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [BASE_REFUSAL]
+    assert base not in result.stderr
+    assert_quiet(result)
+    assert not curl_log.exists()
+    assert bot_api.requests == []
+
+
+def test_the_script_sends_through_a_localhost_base(bot_api, env_file):
+    base = bot_api.base.replace("127.0.0.1", "localhost")
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n", base=base)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert_quiet(result)
+    assert sent_text(bot_api).startswith("Post office: flagged 20261205T000000Z-abc")
+
+
+@pytest.mark.parametrize(
+    "base",
+    ["http://[::1]:{port}", "https://bot-api.invalid", ""],
+    ids=["ipv6-loopback", "https", "default"],
+)
+def test_the_script_takes_an_allowed_base_to_curl(bot_api, env_file, tmp_path, base):
+    path, curl_log = stub_curl(tmp_path)
+    port = bot_api.base.rsplit(":", 1)[1]
+    line = json.dumps(header()) + "\n"
+    result = run_script(bot_api, env_file, line, path, base.format(port=port))
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == ["telegram-alert: the Telegram request failed"]
+    assert_quiet(result)
+    logged = curl_log.read_text()
+    assert logged.splitlines().count("--- curl") == 1
+    assert TOKEN not in logged
+    assert CHAT_ID not in logged
+    assert bot_api.requests == []
 
 
 def test_the_script_is_executable():

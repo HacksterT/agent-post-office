@@ -698,7 +698,12 @@ line with `jq` and takes the first `TELEGRAM_BOT_TOKEN=` and
 quotes is removed), never sourcing the file. It posts one plain-text
 `sendMessage` to `${TELEGRAM_API_BASE:-<the Bot API>}` with curl
 (`--max-time 8`), giving curl its URL and body through pipes so neither the
-token nor the chat id is in any argument list, file or output. The text is
+token nor the chat id is in any argument list, file or output. The base must
+be the default, any `https://` base, or `http://` to exactly `127.0.0.1`,
+`[::1]` or `localhost` with an optional `:<port>`; anything else, userinfo
+included, exits 1 with `telegram-alert: refusing TELEGRAM_API_BASE: it must
+be https://, or http:// to 127.0.0.1, ::1 or localhost` before the env file
+is read and before any request. The text is
 `Post office: <flagged|Certified|PIN locked> <message_id> from <sender> to
 <recipients> kind <kind> repo <repo> rules <ids>` (`none` for a null field
 or an empty list), plus `Open the post office window and enter your PIN to
