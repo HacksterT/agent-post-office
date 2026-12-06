@@ -607,6 +607,59 @@ def test_window_js_has_the_page_strings():
     assert "prefers-reduced-motion" not in javascript
 
 
+def _css_rule(css: str, selector: str) -> str:
+    start = css.index(f"\n{selector} {{") + 1
+    return css[start : css.index("}", start)]
+
+
+def test_window_js_has_the_handled_drawer():
+    javascript = _read("window.js")
+    for text in (
+        "handled-drawer",
+        "aria-expanded",
+        "aria-controls",
+        " handled · ",
+        '"show"',
+        '"hide"',
+        "HANDLED ",
+    ):
+        assert text in javascript
+    build = _function_body(javascript, "buildColumns")
+    assert 'toggle.type = "button"' in build
+    assert 'toggle.setAttribute("aria-expanded", "false")' in build
+    assert 'toggle.setAttribute("aria-controls", stubList.id)' in build
+    assert "stubList.hidden = true" in build
+    assert "open: false" in build
+    sync = _function_body(javascript, "syncColumn")
+    assert "column.empty.hidden = column.keys.length + handled !== 0" in sync
+    assert "column.stubList.hidden = !column.open" in sync
+    stub = _function_body(javascript, "fillStub")
+    for name in ("repo-tag", "clip", "task-stamp", "admin-stamp", "flag-mark"):
+        assert name not in stub
+    label = _function_body(javascript, "stampStub")
+    assert "screeningLabel(screeningOf(row))" in label
+    assert '", handled "' in label
+    assert "relativeLabel(row.acked_at)" in label
+    collapse = _function_body(javascript, "collapse")
+    assert '"animationend"' in collapse
+    assert 'getComputedStyle(button).animationName === "none"' in collapse
+
+
+def test_window_css_styles_the_handled_drawer():
+    css = _read("window.css")
+    assert "\n.handled-drawer {" in css
+    mark = _css_rule(css, ".handled-mark")
+    size = re.search(r"font-size: ([0-9.]+)rem;", mark)
+    assert size is not None
+    assert float(size[1]) >= 0.8
+    collapse = _css_rule(css, ".envelope-collapse")
+    assert "animation-duration: var(--drop-ms);" in collapse
+    motion = css[css.index("@media (prefers-reduced-motion: reduce) {") :]
+    rule = motion[: motion.index("}")]
+    assert ".envelope-collapse" in rule
+    assert "animation: none;" in rule
+
+
 def test_index_html_is_static_and_local():
     html = _read("index.html")
     assert "<style" not in html
