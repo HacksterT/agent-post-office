@@ -51,6 +51,7 @@ from postoffice import alerts, audit, auth, blobs, context, db, events, mail
 HEALTH_PATH = "/healthz"
 MCP_PATH = "/mcp"
 SESSION_ID_HEADER = b"mcp-session-id"
+BOX_HEADER = events.BOX_HEADER.lower().encode()
 REPO_PATH_HEADER = b"x-postoffice-repo-path"
 REPO_REMOTE_HEADER = b"x-postoffice-repo-remote"
 AUTH_FAIL_WINDOW_SECONDS = 300
@@ -310,6 +311,8 @@ class AuthMiddleware:
 
         The new session is bound before its id is sent to the client. The SDK
         routes on the first `mcp-session-id` value, so that is the one dropped.
+        Every /mcp response also gets `X-Postoffice-Box` naming the caller's
+        box, so a client holding only a token learns whose it is.
         """
 
         async def tracked(message: Message) -> None:
@@ -323,6 +326,9 @@ class AuthMiddleware:
                     ended = scope["method"] == "DELETE" and 200 <= status < 300
                     if ended or status == 404:
                         self.session_owners.pop(session_ids[0], None)
+                if scope["path"] == MCP_PATH:
+                    box = (BOX_HEADER, box_id.encode())
+                    message = {**message, "headers": [*message.get("headers", []), box]}
             await send(message)
 
         return tracked

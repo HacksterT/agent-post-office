@@ -14,6 +14,7 @@ from tests.helpers import (
     git_init,
     proxy_listener,
     serve,
+    without_box_header,
 )
 
 REPO_HEADER = "X-PostOffice-Repo-Path"
@@ -83,6 +84,13 @@ def anyio_backend():
 def url(postoffice_home: Path) -> Iterator[str]:
     """Run create_app(home) with uvicorn on a free 127.0.0.1 port in a thread."""
     with serve(server.create_app(postoffice_home)) as base:
+        yield base
+
+
+@pytest.fixture
+def unnamed_url(postoffice_home: Path) -> Iterator[str]:
+    """Like `url`, but no response names the token's box (`X-Postoffice-Box`)."""
+    with serve(without_box_header(server.create_app(postoffice_home))) as base:
         yield base
 
 

@@ -12,6 +12,7 @@ from starlette.requests import ClientDisconnect
 from starlette.types import Message, Scope
 
 from postoffice import admin, auth, context, db, events, mail, server
+from tests import test_server
 from tests.helpers import (
     audit_entries,
     call,
@@ -438,7 +439,34 @@ async def test_response_names_the_callers_box(url, box):
         client.stream("GET", f"{url}/events", headers=headers) as response,
     ):
         assert response.status_code == 200
-        assert response.headers["x-postoffice-box"] == box
+        assert response.headers.get_list("x-postoffice-box") == [box]
+
+
+@pytest.mark.parametrize("box", ["claude_code", "troy"])
+def test_mcp_responses_name_the_callers_box(url, box):
+    token = issue(box)
+    response = test_server.post(url, test_server.INITIALIZE, token)
+    assert response.status_code == 200
+    assert response.headers.get_list("x-postoffice-box") == [box]
+    session_id = response.headers["mcp-session-id"]
+    listed = test_server.post(url, test_server.TOOLS_LIST, token, session_id)
+    assert listed.status_code == 200
+    assert listed.headers.get_list("x-postoffice-box") == [box]
+
+
+def test_refusals_and_healthz_name_no_box(url):
+    unknown = test_server.post(url, test_server.INITIALIZE, "made-up-token")
+    assert unknown.status_code == 401
+    assert "x-postoffice-box" not in unknown.headers
+    opened = test_server.post(url, test_server.INITIALIZE, issue("claude_code"))
+    session_id = opened.headers["mcp-session-id"]
+    other = issue("claude_desktop")
+    forbidden = test_server.post(url, test_server.TOOLS_LIST, other, session_id)
+    assert forbidden.status_code == 403
+    assert "x-postoffice-box" not in forbidden.headers
+    health = httpx.get(f"{url}/healthz", timeout=10)
+    assert health.status_code == 200
+    assert "x-postoffice-box" not in health.headers
 
 
 @pytest.mark.anyio

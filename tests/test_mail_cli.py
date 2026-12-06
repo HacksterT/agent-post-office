@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from postoffice import auth, cli, client
+from postoffice import auth, cli, client, db
 from postoffice import shim as shim_module
 from tests.helpers import (
     FAKE_SECURITY,
@@ -728,3 +728,92 @@ def test_troy_box_is_refused_with_a_token(shim, plain_dir):
         with pytest.raises(BlockingIOError):
             sock.accept()
     assert line == TROY_REFUSED
+
+
+UNNAMED = "postoffice mail: refusing the server: it did not name the token's box"
+
+
+async def troy_mail(url: str) -> tuple[str, str]:
+    """Send troy a letter with a file, as claude_code; return its message and blob ids."""
+    async with mcp_session(url, issue("claude_code")) as (session, _):
+        stored = await call(
+            session,
+            "put_file",
+            {"filename": "n.md", "media_type": "text/markdown", "content": "file"},
+        )
+        sent = await call(
+            session,
+            "send",
+            {
+                "to": "troy",
+                "summary": "for troy",
+                "parts": [{"url": f"blob:sha256:{stored['blob_id']}"}],
+            },
+        )
+    return sent["message_id"], stored["blob_id"]
+
+
+def message_count() -> int:
+    conn = db.connect()
+    try:
+        count: int = conn.execute("SELECT count(*) FROM messages").fetchone()[0]
+        return count
+    finally:
+        conn.close()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("box", [None, "claude_code"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["whoami"],
+        ["boxes"],
+        ["check"],
+        ["read", "{message}"],
+        ["ack", "{message}"],
+        ["send", "--to", "claude_code", "--summary", "s", "--file", "-"],
+        ["get-file", "{blob}", "--save-to", "saved.txt"],
+    ],
+    ids=lambda args: args[0],
+)
+async def test_troy_token_is_refused(url, repo_a, shim, args, box):
+    """A troy token, whatever POSTOFFICE_BOX says: refused once the server names troy."""
+    message_id, blob_id = await troy_mail(url)
+    shim.env["POSTOFFICE_TOKEN"] = shim.token("troy")
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    if box is not None:
+        shim.env["POSTOFFICE_BOX"] = box
+    argv = [arg.format(message=message_id, blob=blob_id) for arg in args]
+    run = run_mail(shim, repo_a, *argv, stdin="body")
+    assert (run.code, run.stdout, run.stderr) == (2, "", f"{TROY_REFUSED}\n")
+    assert [row for row in audit_rows() if row[0] == "troy"] == []
+    assert message_count() == 1
+    assert not (repo_a / "saved.txt").exists()
+
+
+def test_troy_token_from_the_keychain_is_refused(url, shim, plain_dir):
+    shim.fake_security(FAKE_SECURITY)
+    shim.env["FAKE_KEYCHAIN_TOKEN"] = shim.token("troy")
+    shim.env["EXPECT_BOX"] = "claude_code"
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    run = run_mail(shim, plain_dir, "whoami")
+    assert (run.code, run.stdout, run.stderr) == (2, "", f"{TROY_REFUSED}\n")
+    assert [row for row in audit_rows() if row[0] == "troy"] == []
+
+
+def test_unnamed_box_is_refused(unnamed_url, shim, plain_dir):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    shim.env["POSTOFFICE_URL"] = f"{unnamed_url}/mcp"
+    run = run_mail(shim, plain_dir, "whoami")
+    assert (run.code, run.stdout, run.stderr) == (2, "", f"{UNNAMED}\n")
+    assert [row for row in audit_rows() if row[1] == "whoami"] == []
+
+
+@pytest.mark.parametrize("box", [None, "claude_desktop"])
+def test_other_token_works_whatever_the_box(url, shim, plain_dir, box):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    if box is not None:
+        shim.env["POSTOFFICE_BOX"] = box
+    assert ok(run_mail(shim, plain_dir, "whoami"))["box_id"] == "claude_code"
