@@ -289,8 +289,50 @@ def test_a_received_blob_can_be_forwarded(conn):
 def test_kinds(conn):
     for kind in ("access_request", "access_result"):
         text = rejected(conn, kind=kind)
-        assert "can't be sent" in text
-    assert "note or task" in rejected(conn, kind="other")
+        assert text == f"kind {kind} can't be sent: use note, task or admin"
+    assert rejected(conn, kind="other") == "kind must be note, task or admin"
+    assert mail.SENDABLE_KINDS == ("note", "task", "admin")
+
+
+def test_admin_mail_carries_no_repo_and_is_untagged(conn):
+    sent = send(conn, "troy", to=["claude_code", "claude_desktop"], kind="admin")
+    row = message(conn, sent["message_id"])
+    assert (row["sender_box"], row["kind"]) == ("troy", "admin")
+    assert row["repo_id"] is None
+    assert row["task_id"] is None
+    assert [row[:2] for row in deliveries(conn, sent["message_id"])] == [
+        ("claude_code", None),
+        ("claude_desktop", None),
+    ]
+    assert sent["recipients"] == ["claude_code", "claude_desktop"]
+
+    sent = send(conn, "troy", to="claude_code", kind="admin")
+    assert deliveries(conn, sent["message_id"])[0][:2] == ("claude_code", None)
+
+
+def test_admin_mail_with_a_repo_is_refused(conn):
+    refusal = "admin mail is not about a repo; leave repo empty"
+    cases: list[dict[str, Any]] = [
+        {"repo": "repo-a"},
+        {"to": "claude_code", "repo": "repo-a"},
+        {"to": "claude_code@repo-a"},
+        {"to": ["claude_desktop", "claude_code@repo-a"]},
+        {"repo": ""},
+        {"to": "claude_code@"},
+        {"to": "claude_code@repo-a", "repo": "repo-b"},
+        {"repo": "not-registered"},
+    ]
+    for kwargs in cases:
+        assert rejected(conn, kind="admin", **kwargs) == refusal
+    assert rejected(conn, kind="admin", to="nobody@repo-a") == "unknown box"
+
+
+def test_admin_mail_is_scanned(conn):
+    token = "gh" + "p_" + "Ab3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zAbcde"
+    before = counts(conn)
+    with pytest.raises(mail.SecretFound):
+        send(conn, "troy", kind="admin", parts=[{"text": f"token {token}"}])
+    assert counts(conn) == before
 
 
 def test_broadcast_is_one_message_and_three_deliveries(conn):

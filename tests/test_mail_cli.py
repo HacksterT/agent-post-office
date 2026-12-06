@@ -316,6 +316,7 @@ def test_send_help_takes_no_body_text(shim, plain_dir):
         "--response-expected",
     ]
     assert "--file PATH" in finished.stdout
+    assert "task or admin" in " ".join(finished.stdout.split())
     # No positional: a trailing word is an error, not a body.
     extra = run_mail(
         shim, plain_dir, "send", "--to", "troy", "--summary", "s", "--file", "-", "hi"
@@ -355,6 +356,23 @@ def test_send_repo_required(url, repo_a, wired, plain_dir):
     detail = refused(run)
     assert detail["error"] == "repo_required"
     assert detail["repos"] == ["repo-a", "repo-b"]
+
+
+@pytest.mark.anyio
+async def test_send_admin_kind(url, repo_a, wired, plain_dir):
+    args = ["send", "--to", "troy", "--kind", "admin", "--summary", "s", "--file", "-"]
+    message_id = ok(run_mail(wired, plain_dir, *args, stdin="disk?"))["message_id"]
+    envelope = await tool(url, "troy", "read", {"message_id": message_id})
+    assert (envelope["kind"], envelope["repo_id"]) == ("admin", None)
+
+    before = [row for row in audit_rows() if row[1] == "send"]
+    run = run_mail(wired, plain_dir, *args, "--repo", "repo-a", stdin="disk?")
+    # The MCP SDK prefixes every tool error it raises; the server's text follows.
+    assert refused(run) == {
+        "error": "Error executing tool send:"
+        " admin mail is not about a repo; leave repo empty"
+    }
+    assert [row for row in audit_rows() if row[1] == "send"] == before
 
 
 def test_read_unknown_id(url, wired, plain_dir):

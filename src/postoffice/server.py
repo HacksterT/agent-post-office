@@ -475,9 +475,13 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         `parts` are A2A v1.0 parts: each has exactly one of `text` (string),
         `data` (any JSON) or `url`, plus optional `mediaType`, `filename` and
         `metadata`. URLs are only `blob:sha256:<64 hex>` naming a file you
-        uploaded or received. `kind` is `note` (default) or `task`. A task to
-        claude_code needs a repo, as `claude_code@<repo>` or `repo`; without
-        one the call fails with `repo_required` and the registered repo ids.
+        uploaded or received. `kind` is `note` (default), `task` or `admin`.
+        A task to claude_code needs a repo, as `claude_code@<repo>` or `repo`;
+        without one the call fails with `repo_required` and the registered
+        repo ids. Admin mail is about the machine or the post office, not a
+        repo, and never carries one: a `repo` or `box@repo` fails with
+        `admin mail is not about a repo; leave repo empty`. The kind is only
+        a label and grants no extra rights.
         Reply with `in_reply_to` to stay in its thread. A task's `task_id` is
         its message id; replies inherit it and may set `task_state`. Content
         matching a secret pattern is rejected. At most 64 KB of summary plus

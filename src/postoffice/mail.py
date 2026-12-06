@@ -24,7 +24,8 @@ SUMMARY_MAX_LEN = 200
 MESSAGE_MAX_BYTES = 65536
 CHECK_DEFAULT_LIMIT = 20
 CHECK_MAX_LIMIT = 100
-SENDABLE_KINDS = ("note", "task")
+SENDABLE_KINDS = ("note", "task", "admin")
+ADMIN_REPO_REFUSAL = "admin mail is not about a repo; leave repo empty"
 TASK_STATES = frozenset(
     {
         "submitted",
@@ -459,9 +460,9 @@ def send(
             raise SecretFound(pattern)
 
     if kind in ("access_request", "access_result"):
-        raise MailError(f"kind {kind} can't be sent: use note or task")
+        raise MailError(f"kind {kind} can't be sent: use note, task or admin")
     if kind not in SENDABLE_KINDS:
-        raise MailError("kind must be note or task")
+        raise MailError("kind must be note, task or admin")
     if task_state is not None and task_state not in TASK_STATES:
         raise MailError(f"task_state must be one of {', '.join(sorted(TASK_STATES))}")
 
@@ -487,6 +488,10 @@ def send(
         boxes.append(box)
         if at:
             repos.add(box_repo)
+    # Admin mail is about the machine or the post office: a given repo, even
+    # an empty one, is refused rather than ignored.
+    if kind == "admin" and repos:
+        raise MailError(ADMIN_REPO_REFUSAL)
     if len(repos) > 1:
         raise MailError("conflicting repos: one send carries one repo")
     effective_repo = next(iter(repos), None)
