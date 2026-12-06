@@ -165,6 +165,13 @@ def test_whoami(url, wired, plain_dir):
     assert ok(run) == run.json()
 
 
+def test_whoami_ignores_proxy_variables(url, wired, plain_dir, proxy):
+    """The command's subprocess has every proxy variable set and still goes direct."""
+    run = run_mail(wired, plain_dir, "whoami")
+    assert ok(run) == {"box_id": "claude_code", "current_repo": None}
+    assert proxy.accepted == 0
+
+
 @pytest.mark.parametrize("userinfo", ["", "user:pw@"])
 def test_whoami_in_a_repo_with_server_option(url, wired, repo_a, userinfo):
     """A --server naming the configured URL, userinfo aside, changes nothing."""

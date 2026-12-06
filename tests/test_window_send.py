@@ -188,6 +188,18 @@ async def test_success_is_sent_as_troy_and_pushed(
     assert_no_leak(keychain.token, response, caplog, capsys)
 
 
+def test_send_ignores_proxy_variables(url, repos, keychain, postoffice_home, proxy):
+    keychain.token = issue("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        response = post_send(client, NOTE)
+    assert response.status_code == 200
+    message_id = response.json()["message_id"]
+    assert response.json() == {"message_id": message_id}
+    [stored] = messages()
+    assert stored[:5] == (message_id, "troy", "repo-a", "note", "from the window")
+    assert proxy.accepted == 0
+
+
 def test_reply_stays_in_the_thread(url, keychain, postoffice_home):
     keychain.token = issue("troy")
     conn = db.connect()

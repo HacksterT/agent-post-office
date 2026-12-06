@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from postoffice import auth, cli, hook, token
+from postoffice import auth, cli, db, hook, token
 from postoffice.shim import GIT_TIMEOUT_SECONDS, LINE_BREAKS, one_line
 from tests.helpers import (
     FAKE_SECURITY,
@@ -28,6 +28,7 @@ from tests.helpers import (
     call,
     free_port,
     mcp_session,
+    send,
 )
 
 BOUND_SECONDS = 5.0
@@ -147,6 +148,25 @@ async def test_waiting_task_is_listed(url, repo_a, wired, plain_dir, subdir):
     run = run_hook(wired, plain_dir, hook_input(repo_a / subdir))
     assert_lists_task(context_of(run), message_id)
     assert BODY not in run.stdout
+
+
+def test_waiting_task_is_listed_past_proxy_variables(repo_a, wired, plain_dir, proxy):
+    """The hook's subprocess has every proxy variable set and still goes direct."""
+    conn = db.connect()
+    try:
+        sent = send(
+            conn,
+            "troy",
+            to="claude_code@repo-a",
+            kind="task",
+            summary="review the parser",
+            parts=[{"text": BODY}],
+        )
+    finally:
+        conn.close()
+    run = run_hook(wired, plain_dir, hook_input(repo_a))
+    assert_lists_task(context_of(run), sent["message_id"])
+    assert proxy.accepted == 0
 
 
 @pytest.mark.anyio
