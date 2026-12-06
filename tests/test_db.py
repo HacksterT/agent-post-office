@@ -82,6 +82,81 @@ def test_repos_description_is_nullable_text(tmp_path):
     conn.close()
 
 
+def test_new_store_repos_have_active_flag(tmp_path):
+    conn = db.connect(tmp_path)
+    columns = {row[1]: row for row in conn.execute("PRAGMA table_info(repos)")}
+    _, _, col_type, notnull, default, _ = columns["active"]
+    assert (col_type, notnull, default) == ("INTEGER", 1, "1")
+    conn.close()
+
+
+# The repos table as version 2 stores have it, before the active flag.
+VERSION_2_REPOS = """
+CREATE TABLE repos (
+  repo_id       TEXT PRIMARY KEY,
+  path          TEXT NOT NULL,
+  remote        TEXT,
+  description   TEXT
+);
+"""
+
+
+def version_2_store(home: Path, *, with_active: bool = False) -> None:
+    """Build a version-2 store by hand, with one repo row."""
+    home.mkdir(mode=0o700)
+    conn = sqlite3.connect(home / "postoffice.db")
+    repos = VERSION_2_REPOS
+    if with_active:
+        repos = repos.replace(
+            "description   TEXT\n",
+            "description   TEXT,\n  active        INTEGER NOT NULL DEFAULT 1\n",
+        )
+    conn.executescript(
+        f"{repos}\nINSERT INTO repos (repo_id, path, remote, description)"
+        " VALUES ('demo', '/srv/demo', 'https://example.com/demo.git', 'Demo');"
+        "\nPRAGMA user_version = 2;"
+    )
+    conn.close()
+
+
+@pytest.mark.parametrize("with_active", [False, True])
+def test_version_2_store_migrates_to_active_repos(tmp_path, with_active):
+    home = tmp_path / "store"
+    version_2_store(home, with_active=with_active)
+    conn = db.connect(home)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert db.SCHEMA_VERSION == 3
+        rows = conn.execute(
+            "SELECT repo_id, path, remote, description, active FROM repos"
+        ).fetchall()
+        assert rows == [
+            ("demo", "/srv/demo", "https://example.com/demo.git", "Demo", 1)
+        ]
+    finally:
+        conn.close()
+    conn = db.connect(home)
+    try:
+        assert conn.execute("SELECT active FROM repos").fetchall() == [(1,)]
+    finally:
+        conn.close()
+
+
+def test_active_column_check_runs_under_the_write_lock(tmp_path, monkeypatch):
+    home = tmp_path / "store"
+    version_2_store(home)
+    held: list[bool] = []
+    has_column = db._has_column
+
+    def spy(conn: sqlite3.Connection, table: str, column: str) -> bool:
+        held.append(conn.in_transaction)
+        return has_column(conn, table, column)
+
+    monkeypatch.setattr(db, "_has_column", spy)
+    db.connect(home).close()
+    assert held == [True]
+
+
 def test_messages_task_id_is_nullable_text_and_indexed(tmp_path):
     conn = db.connect(tmp_path)
     names = [row[1] for row in conn.execute("PRAGMA table_info(messages)")]

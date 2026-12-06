@@ -9,7 +9,7 @@ from pathlib import Path
 
 from postoffice import config
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Boxes present in every new store (Phase 1).
 SEED_SQL = """
@@ -25,6 +25,9 @@ INSERT OR IGNORE INTO blob_uploads (blob_id, box_id, filename, media_type, creat
   SELECT blob_id, uploaded_by, filename, media_type, created_at FROM blobs;
 """
 
+# Version 3: repos gain the active flag; every existing repo stays active.
+REPOS_ACTIVE_SQL = "ALTER TABLE repos ADD COLUMN active INTEGER NOT NULL DEFAULT 1"
+
 
 def utc_now() -> str:
     """Return the current UTC time as ISO 8601 with milliseconds and a Z suffix."""
@@ -38,6 +41,12 @@ def _chmod_journal(path: Path) -> None:
             os.chmod(f"{path}{suffix}", 0o600)
 
 
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    """Return whether `table` has a column named `column`."""
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(row[1] == column for row in rows)
+
+
 def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     """Open the store in `home` (default: the data home), creating it if missing.
 
@@ -47,8 +56,11 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
 
     The schema is applied on every open; it is idempotent. A new store
     (user_version 0) also gets the seed boxes, and a store below version 2
-    gets one blob_uploads row per blob from its uploader, both in the same
-    transaction that sets user_version.
+    gets one blob_uploads row per blob from its uploader. A store below
+    version 3 gets the repos.active column, every repo active, unless it
+    already has one; that check runs under the BEGIN IMMEDIATE write lock, so
+    two processes upgrading the same store both succeed. All of these run in
+    the same transaction that sets user_version.
     """
     home = Path(home) if home is not None else config.data_home()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -66,10 +78,13 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         schema = resources.files("postoffice").joinpath("schema.sql").read_text()
         seed = SEED_SQL if version == 0 else ""
         uploads = BLOB_UPLOADS_SQL if version < 2 else ""
-        conn.executescript(
-            f"BEGIN IMMEDIATE;\n{schema}\n{seed}\n{uploads}\n"
-            f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
-        )
+        # executescript commits any open transaction before it runs, so the
+        # script opens the transaction and leaves it open for the column check.
+        conn.executescript(f"BEGIN IMMEDIATE;\n{schema}\n{seed}\n{uploads}\n")
+        if version < 3 and not _has_column(conn, "repos", "active"):
+            conn.execute(REPOS_ACTIVE_SQL)
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        conn.commit()
         _chmod_journal(path)
     except BaseException:
         if conn.in_transaction:

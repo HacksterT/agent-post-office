@@ -117,9 +117,9 @@ def list_boxes(conn: sqlite3.Connection) -> list[BoxInfo]:
 
 
 def list_repos(conn: sqlite3.Connection) -> list[RepoInfo]:
-    """Return the registered repos, ordered by id. Never their paths or remotes."""
+    """Return the active repos, ordered by id. Never their paths or remotes."""
     rows = conn.execute(
-        "SELECT repo_id, description FROM repos ORDER BY repo_id"
+        "SELECT repo_id, description FROM repos WHERE active = 1 ORDER BY repo_id"
     ).fetchall()
     return [
         RepoInfo(repo_id=repo_id, description=description)
@@ -158,8 +158,9 @@ def _only(matches: list[str]) -> str | None:
 def resolve_repo(
     conn: sqlite3.Connection, path: str | None, remote: str | None
 ) -> str | None:
-    """Return the registered repo a caller's checkout belongs to, or None.
+    """Return the active repo a caller's checkout belongs to, or None.
 
+    Inactive repos are left out before matching, as if unregistered.
     `path` (absolute) is matched first, against every `repos.path`, with
     os.path.realpath applied to both sides. Only if no path matches is
     `remote` matched against `repos.remote`, both sides through remote_key.
@@ -167,7 +168,7 @@ def resolve_repo(
     worse than no filter. The repo never affects the caller's identity.
     """
     rows = conn.execute(
-        "SELECT repo_id, path, remote FROM repos ORDER BY repo_id"
+        "SELECT repo_id, path, remote FROM repos WHERE active = 1 ORDER BY repo_id"
     ).fetchall()
     if path and "\0" not in path and os.path.isabs(path):
         target = os.path.realpath(path)
@@ -265,15 +266,20 @@ class FileEnvelope(TypedDict):
 
 def _repo_ids(conn: sqlite3.Connection) -> list[str]:
     return [
-        row[0] for row in conn.execute("SELECT repo_id FROM repos ORDER BY repo_id")
+        row[0]
+        for row in conn.execute(
+            "SELECT repo_id FROM repos WHERE active = 1 ORDER BY repo_id"
+        )
     ]
 
 
 def _check_repo(conn: sqlite3.Connection, repo_id: str) -> None:
-    """Raise MailError unless `repo_id` is registered. Never echoes the input."""
+    """Raise MailError unless `repo_id` is an active repo. Never echoes the input."""
     found = (
         ids.valid_name(repo_id)
-        and conn.execute("SELECT 1 FROM repos WHERE repo_id = ?", (repo_id,)).fetchone()
+        and conn.execute(
+            "SELECT 1 FROM repos WHERE repo_id = ? AND active = 1", (repo_id,)
+        ).fetchone()
     )
     if not found:
         repos = _repo_ids(conn)

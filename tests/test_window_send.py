@@ -15,7 +15,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from postoffice import auth, db, token, window
+from postoffice import auth, cli, db, token, window
 from tests.helpers import audit_entries, execute, free_port, issue, send
 from tests.test_events import subscribe
 from tests.test_rejections import GITHUB_TOKEN
@@ -574,6 +574,19 @@ def test_repos_endpoint(repos, postoffice_home):
         refused = client.get("/api/repos")
         assert refused.status_code == 401
         assert refused.text == ADMIT
+
+
+def test_repos_endpoint_lists_active_repos_only(repos, postoffice_home):
+    with admitted(postoffice_home, "http://127.0.0.1:1/mcp") as client:
+        assert cli.main(["admin", "deactivate-repo", "repo-a"]) == 0
+        assert client.get("/api/repos").json() == [
+            {"repo_id": "repo-b", "description": "repo-b repo"}
+        ]
+        assert cli.main(["admin", "reactivate-repo", "repo-a"]) == 0
+        assert client.get("/api/repos").json() == [
+            {"repo_id": "repo-a", "description": "repo-a repo"},
+            {"repo_id": "repo-b", "description": "repo-b repo"},
+        ]
 
 
 def test_session_and_repos_do_not_change_the_store(repos, keychain, postoffice_home):

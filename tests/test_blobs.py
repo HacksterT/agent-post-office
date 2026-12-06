@@ -264,7 +264,8 @@ def test_a_version_1_store_gets_an_upload_record_per_blob(postoffice_home):
 
     conn = db.connect(postoffice_home)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        assert version == db.SCHEMA_VERSION
         assert records(conn) == expected
         assert get(conn, postoffice_home, "troy", blob_id)[1] == NOTES
         send(conn, "troy", to="claude_code", parts=attach(blob_id))

@@ -17,6 +17,7 @@ from tests.helpers import (
     execute,
     issue,
     mcp_session,
+    send,
     text_of,
 )
 
@@ -466,6 +467,42 @@ async def test_current_repo_from_headers(url, tmp_path):
     headers = {"X-PostOffice-Repo-Path": str(tmp_path / "unregistered")}
     async with mcp_session(url, token, headers) as (session, _):
         assert (await call(session, "whoami"))["current_repo"] is None
+
+
+@pytest.mark.anyio
+async def test_inactive_repo_resolves_to_no_repo_until_reactivated(url, tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    add_repo("demo", checkout, "https://github.com/o/r")
+    token = issue("claude_code")
+    conn = db.connect()
+    try:
+        tagged = send(conn, "troy", to="claude_code@demo", kind="task")["message_id"]
+        untagged = send(conn, "troy", to="claude_code")["message_id"]
+    finally:
+        conn.close()
+    assert cli.main(["admin", "deactivate-repo", "demo"]) == 0
+
+    def ids(content: dict[str, Any]) -> set[str]:
+        return {header["message_id"] for header in content["messages"]}
+
+    for headers in (
+        {"X-PostOffice-Repo-Path": str(checkout)},
+        {"X-PostOffice-Repo-Remote": "git@github.com:o/r.git"},
+    ):
+        async with mcp_session(url, token, headers) as (session, _):
+            assert (await call(session, "whoami"))["current_repo"] is None
+            assert ids(await call(session, "check_box")) == {untagged}
+            assert (await call(session, "list_repos"))["repos"] == []
+
+    assert cli.main(["admin", "reactivate-repo", "demo"]) == 0
+    headers = {"X-PostOffice-Repo-Path": str(checkout)}
+    async with mcp_session(url, token, headers) as (session, _):
+        assert (await call(session, "whoami"))["current_repo"] == "demo"
+        assert ids(await call(session, "check_box")) == {tagged, untagged}
+        assert (await call(session, "list_repos"))["repos"] == [
+            {"repo_id": "demo", "description": "demo repo"}
+        ]
 
 
 def test_identity_comes_from_each_request_not_the_session(url):
