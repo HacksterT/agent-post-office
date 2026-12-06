@@ -323,6 +323,16 @@ the git repo of the working directory, under the shim's `save_to` rules.
 GrokBot checks its mail when woken: you tell it to check its box. Push to it,
 including the signed webhook it offers, is Phase 3.
 
+Mail about the Mac or the post office rather than a repo uses the `admin`
+kind and carries no repo. For example, to ask GrokBot about the Mac:
+
+```bash
+postoffice mail send --to grok --kind admin --summary "What processor and disk does the Mac have?" --file - < question.md
+```
+
+GrokBot answers when you tell it to check its box. The kind is only a label:
+the post office carries the letter and runs nothing.
+
 ## 6. Open the window
 
 The window is your view of every box's mail, and it lets you write as

@@ -168,6 +168,15 @@ returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 Factory agents run it on the port they are assigned and stop only the process
 listening on that port.
 
+`send` takes three kinds: `note` (the default), `task` and `admin`.
+`access_request` and `access_result` are reserved and can't be sent. Admin
+mail is about the machine or the post office, not a repo: it never carries
+one, and a `repo` (even an empty one) or a `box@repo` address is refused with
+`admin mail is not about a repo; leave repo empty`. It never gets
+`repo_required` and is always delivered untagged, so every session of the box
+sees it. The kind is only a label: it gives no extra rights, the post office
+runs nothing, and its content is untrusted like all mail.
+
 ## Window
 
 `postoffice window [--host H] [--port P] [--server URL]` serves the owner's
@@ -202,12 +211,15 @@ row plus ` via=window`.
 The page at / is a brass-and-wood counter: one column per active box, an
 envelope per delivery, and a letter modal, refreshing from /api/boxes,
 /api/mail and /api/messages/<id>. A "Write a letter" button on the plate and
-a "Reply" button in the letter modal open a compose modal (To, Repo, Kind,
-Summary of at most 200 characters, Body), filled from /api/boxes and
-`GET /api/repos` (active registered repos by id). `GET /api/session` returns
-`{"csrf", "can_send", "reason"}`; with `can_send` false both buttons are
-disabled and show the reason (`The troy box is not active.` or the no-token
-text below).
+a "Reply" button in the letter modal open a compose modal (To, Repo, Kind
+of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
+/api/boxes and `GET /api/repos` (active registered repos by id). Choosing
+Admin clears and disables Repo. An admin letter shows an `Admin` stamp on
+its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
+(a task or admin letter stays so, anything else becomes a note).
+`GET /api/session` returns `{"csrf", "can_send", "reason"}`; with `can_send`
+false both buttons are disabled and show the reason (`The troy box is not
+active.` or the no-token text below).
 
 The window sends as `troy` only, and through the server: `POST /api/send`
 calls the post office's own `send` tool over MCP at `--server`, else

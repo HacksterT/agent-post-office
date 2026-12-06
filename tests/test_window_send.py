@@ -411,6 +411,29 @@ def test_repo_required(url, repos, keychain, postoffice_home):
     assert message_count() == 0
 
 
+def test_admin_letter_has_no_repo(url, repos, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    letter = {"to": "claude_code", "kind": "admin", "summary": "disk?", "text": "x"}
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        sent = post_send(client, {**letter, "repo": None})
+        refused = post_send(client, {**letter, "repo": "repo-a"})
+    assert sent.status_code == 200
+    [row] = messages()
+    assert (row[0], row[1], row[2], row[3]) == (
+        sent.json()["message_id"],
+        "troy",
+        None,
+        "admin",
+    )
+    assert refused.status_code == 400
+    # The MCP SDK prefixes every tool error it raises; the server's text follows.
+    assert refused.json() == {
+        "error": "Error executing tool send:"
+        " admin mail is not about a repo; leave repo empty"
+    }
+    assert message_count() == 1
+
+
 def test_secret_rejection(url, repos, keychain, postoffice_home, caplog, capsys):
     caplog.set_level(logging.DEBUG)
     keychain.token = issue("troy")

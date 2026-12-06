@@ -20,6 +20,7 @@ from tests.helpers import (
     mcp_session,
     send,
     serve,
+    text_of,
 )
 
 EVENT_KEYS = {
@@ -177,6 +178,53 @@ async def test_rejected_send_publishes_nothing(url, repos):
                 },
             )
             assert rejected.isError
+        note = await send_as(url, "troy", {"to": "claude_code", "summary": "after"})
+        assert (await stream.event())["message_id"] == note
+
+
+@pytest.mark.anyio
+async def test_admin_mail_is_audited_pushed_and_listed(url, repos):
+    token = issue("claude_code")
+    async with subscribe(url, token, repos["repo-a"]) as stream:
+        admin_id = await send_as(
+            url,
+            "claude_desktop",
+            {"to": "claude_code", "kind": "admin", "summary": "disk size?"},
+        )
+        pushed = await stream.event()
+    assert pushed["message_id"] == admin_id
+    assert (pushed["kind"], pushed["repo_id"]) == ("admin", None)
+    assert pushed["sender_box"] == "claude_desktop"
+    assert ("claude_desktop", "send", admin_id, None) in audit_entries()
+    async with mcp_session(url, token, repos["repo-b"]) as (session, _):
+        [header] = (await call(session, "check_box"))["messages"]
+        letter = await call(session, "read", {"message_id": admin_id})
+    assert (header["message_id"], header["kind"]) == (admin_id, "admin")
+    assert header["recipient_repo"] is None
+    assert (letter["kind"], letter["repo_id"]) == ("admin", None)
+
+
+@pytest.mark.anyio
+async def test_refused_admin_send_publishes_nothing(url, repos):
+    async with subscribe(url, issue("claude_code"), repos["repo-a"]) as stream:
+        async with mcp_session(url, issue("troy")) as (session, _):
+            for target in (
+                {"to": "claude_code", "repo": "repo-a"},
+                {"to": "claude_code@repo-a"},
+            ):
+                rejected = await session.call_tool(
+                    "send",
+                    {
+                        **target,
+                        "kind": "admin",
+                        "summary": "about the Mac",
+                        "parts": [{"text": "hi"}],
+                    },
+                )
+                assert rejected.isError
+                assert text_of(rejected).endswith(
+                    "admin mail is not about a repo; leave repo empty"
+                )
         note = await send_as(url, "troy", {"to": "claude_code", "summary": "after"})
         assert (await stream.event())["message_id"] == note
 

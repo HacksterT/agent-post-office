@@ -431,7 +431,7 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         metavar="PATH",
         help="read the UTF-8 body from this file, or from stdin with -",
     )
-    cmd.add_argument("--kind", help="note (the server's default) or task")
+    cmd.add_argument("--kind", help="note (the server's default), task or admin")
     cmd.add_argument("--repo", help="the repo id a task is for")
     cmd.add_argument("--thread", metavar="THREAD_ID", help="the thread to send in")
     cmd.add_argument(
