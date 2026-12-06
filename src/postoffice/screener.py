@@ -8,11 +8,15 @@ in a worker thread on its own store connection, abandoned on cancel so
 shutdown never waits for the model. A `flagged` verdict also writes one
 `postmaster_alert` audit row (no box, the message id, `rules=<ids>`) in the
 verdict's transaction. While the postmaster is off nothing is screened and
-queued rows stay queued. A row whose screening raises is rolled back and
-skipped until the server restarts. Nothing here logs or prints.
+queued rows stay queued. A row whose screening raises is rolled back, then
+settled `unscreened` with the fixed reason `SCREEN_FAILED` and one
+`postmaster_screen` audit row in its own transaction; only when that settle
+write fails is it skipped for the rest of the server run. Nothing here logs or
+prints.
 """
 
 import contextlib
+import sqlite3
 from pathlib import Path
 
 import anyio
@@ -22,6 +26,33 @@ from postoffice import audit, db, postmaster
 QUEUED_SQL = (
     "SELECT message_id FROM screenings WHERE status = 'queued' ORDER BY message_id"
 )
+# The fixed reason on a letter whose screening raised; never the error's text.
+SCREEN_FAILED = "screening failed"
+SETTLE_SQL = (
+    "UPDATE screenings SET status = 'unscreened', rules = '[]', reason = ?,"
+    " rules_sha256 = NULL, model = NULL, screened_at = ?"
+    " WHERE message_id = ? AND status = 'queued'"
+)
+
+
+def settle_failed(conn: sqlite3.Connection, message_id: str) -> None:
+    """Settle a still-queued letter whose screening raised as `unscreened`.
+
+    Runs in its own transaction. A row no longer `queued` is left alone and
+    gets no audit row.
+    """
+    with conn:
+        changed = conn.execute(
+            SETTLE_SQL, (SCREEN_FAILED, db.utc_now(), message_id)
+        ).rowcount
+        if changed:
+            audit.record(
+                conn,
+                None,
+                "postmaster_screen",
+                message_id,
+                "status=unscreened rules= latency_ms=0 rules_sha256=none",
+            )
 
 
 class Screener:
@@ -29,7 +60,8 @@ class Screener:
 
     def __init__(self, home: Path) -> None:
         self.home = home
-        # Message ids whose screening raised in this server run.
+        # Message ids whose screening raised and whose settle write then
+        # failed, skipped for the rest of this server run.
         self.skipped: set[str] = set()
         self.wakeup: anyio.Event | None = None
 
@@ -79,7 +111,10 @@ class Screener:
                             f"rules={','.join(verdict.rules)}",
                         )
             except Exception:  # noqa: BLE001
-                self.skipped.add(message_id)
+                try:
+                    settle_failed(conn, message_id)
+                except Exception:  # noqa: BLE001
+                    self.skipped.add(message_id)
             return True
         finally:
             conn.close()
