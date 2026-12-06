@@ -629,9 +629,12 @@ order), one at a time, each in a worker thread on its own `db.connect`
 transaction; shutdown cancels it without waiting for a model call, and a
 letter whose verdict was not committed stays `queued` for the next start.
 Delivery and `/events` push never wait for it. A `flagged` verdict also
-raises an alert through `alerts.raise_alert` (below), which writes, in the
-same transaction, one `postmaster_alert` audit row with no box, the message
-id and detail `rules=<ids>`, never the reason or any content. An
+raises an alert (below): `alerts.record_alert` writes, in the same
+transaction, one `postmaster_alert` audit row with no box, the message id and
+detail `rules=<ids>`, never the reason or any content, and `alerts.hand_in`
+hands the alert to the alerter only after that transaction commits. A letter
+whose verdict fails to commit gets no alert, and a failed hand-in leaves the
+committed verdict as it is. An
 `unscreened` verdict is final: the worker never selects it again and
 nothing retries it. While the postmaster is off the worker
 screens nothing and leaves queued rows queued. A letter whose screening
@@ -656,12 +659,16 @@ an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
 `box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
 the letter's headers, never its summary, parts or files. Only `flagged` has
 a caller today (the screening worker); `certified` and `pin_lockout` are
-ready for later stories. `raise_alert(conn, alert)` writes one
+ready for later stories. `record_alert(conn, alert)` writes one
 `postmaster_alert` audit row with no box and the alert's message id in the
 caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
-rules=<ids>` otherwise) and never commits or runs anything. It then hands the
-alert to the running alerter, unless `$POSTOFFICE_ALERT_COMMAND` is unset or
-empty, in which case only the row is written.
+rules=<ids>` otherwise) and never commits, runs anything or hands the alert
+in. The caller calls `hand_in(alert)` after its commit: it hands the alert to
+the running alerter, never touches the store, and does nothing when
+`$POSTOFFICE_ALERT_COMMAND` is unset or empty or no alerter is running.
+`raise_alert(conn, alert)` is the two combined, `record_alert` then
+`hand_in`, so it hands the alert in before the caller commits and an alert
+can go out for a write that later rolls back.
 
 The alert command runs only from `postoffice serve`'s background alerter
 (`alerts.Alerter`, started in the server app's lifespan beside the
