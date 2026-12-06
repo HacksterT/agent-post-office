@@ -44,7 +44,10 @@ a missing blob file still gives `message not found`. Tests must
 always use a temporary home, never the real one: the autouse fixture in
 `tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`, and
 another points `HOME` at an empty temporary directory, so no test (nor the
-shim or hook it launches) sees the owner's token files.
+shim or hook it launches) sees the owner's token files. A session-wide
+guard in `tests/conftest.py` wraps `db.connect` and fails any test whose
+store resolves outside the pytest base temp directory, before anything is
+created or opened; `monkeypatch.undo()` does not remove it.
 `db.connect` makes the data home 0700 and `postoffice.db` with its `-wal` and
 `-shm` files 0600 on every open, and tightens looser modes.
 
