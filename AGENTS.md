@@ -310,9 +310,17 @@ row plus ` via=window`.
 
 The page at / is a brass-and-wood counter: one column per active box, an
 envelope per delivery, and a letter modal, refreshing from /api/boxes,
-/api/mail and /api/messages/<id>. A "Write a letter" button on the plate and
-a "Reply" button in the letter modal open a compose modal (To, Repo, Kind
-of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
+/api/mail and /api/messages/<id>. The columns are ordered by unacked count,
+highest first, then box id, on first load and again on each 60-second full
+refresh (never on the 5-second ticks), with the door numbers following the
+displayed order and keyboard focus kept; the compose To boxes and the admin
+tables keep the `/api/boxes` order. Above 40rem the columns fill the width in
+a grid (`repeat(auto-fill, minmax(16rem, 1fr))`) that wraps to new rows; at
+40rem and below they stay 16rem wide in one row that scrolls sideways. The
+focus ring is `--paper` on wood (the column row and everything in a column)
+and ink (`--brass-ink`) on paper and brass. A "Write a letter" button on
+the plate and a "Reply" button in the letter modal open a compose modal
+(To, Repo, Kind of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
 /api/boxes and `GET /api/repos` (active registered repos by id). Choosing
 Admin clears and disables Repo and shows the note `Admin letters carry no
 repo.` under it; switching back to Note or Task restores the repo chosen

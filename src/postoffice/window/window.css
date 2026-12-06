@@ -34,6 +34,12 @@ body {
   outline-offset: 2px;
 }
 
+[id="columns"]:focus-visible,
+.column :focus-visible {
+  outline: 2px solid var(--paper);
+  outline-offset: 2px;
+}
+
 [id="plate"] {
   display: flex;
   flex-wrap: wrap;
@@ -149,20 +155,15 @@ body {
 }
 
 [id="columns"] {
-  display: flex;
-  flex-wrap: nowrap;
-  overflow-x: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--column-min), 1fr));
   align-items: stretch;
   gap: 0.75rem;
   padding: 1rem 1rem 1.5rem;
 }
 
 .column {
-  flex-grow: 0;
-  flex-shrink: 0;
-  width: var(--column-min);
-  min-width: var(--column-min);
-  max-width: var(--column-min);
+  min-width: 0;
   min-height: var(--column-min);
   background: var(--wood);
   color: var(--wood-ink);
@@ -839,13 +840,16 @@ body {
 
 @media (max-width: 40rem) {
   [id="columns"] {
+    display: flex;
     flex-wrap: nowrap;
     overflow-x: auto;
   }
 
   .column {
     flex-shrink: 0;
+    width: var(--column-min);
     min-width: var(--column-min);
+    max-width: var(--column-min);
   }
 
   [id="compose-form"] {
