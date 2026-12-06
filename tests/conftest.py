@@ -29,6 +29,13 @@ def user_home(tmp_path_factory, monkeypatch):
     return home
 
 
+@pytest.fixture(autouse=True)
+def postmaster_off(monkeypatch):
+    """Turn the postmaster off, so no server a test runs calls a real model."""
+    monkeypatch.delenv("POSTOFFICE_POSTMASTER_URL", raising=False)
+    monkeypatch.delenv("POSTOFFICE_POSTMASTER_MODEL", raising=False)
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"

@@ -1,0 +1,85 @@
+"""The server's postmaster worker: screen queued letters after delivery.
+
+`server.create_app` runs one `Screener` in its lifespan. It screens every
+`queued` screenings row in `message_id` order, one at a time, then waits until
+`wake` is called after a send that queued a letter; its first pass, at
+start, catches up on rows a stopped server left queued. Each screening runs
+in a worker thread on its own store connection, abandoned on cancel so
+shutdown never waits for the model. A `flagged` verdict also writes one
+`postmaster_alert` audit row (no box, the message id, `rules=<ids>`) in the
+verdict's transaction. While the postmaster is off nothing is screened and
+queued rows stay queued. A row whose screening raises is rolled back and
+skipped until the server restarts. Nothing here logs or prints.
+"""
+
+import contextlib
+from pathlib import Path
+
+import anyio
+
+from postoffice import audit, db, postmaster
+
+QUEUED_SQL = (
+    "SELECT message_id FROM screenings WHERE status = 'queued' ORDER BY message_id"
+)
+
+
+class Screener:
+    """One server's screening worker. `run` and `wake` live on one event loop."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        # Message ids whose screening raised in this server run.
+        self.skipped: set[str] = set()
+        self.wakeup: anyio.Event | None = None
+
+    def wake(self) -> None:
+        """Ask for another pass. Never blocks; a no-op before `run` starts."""
+        if self.wakeup is not None:
+            self.wakeup.set()
+
+    async def run(self) -> None:
+        """Screen what is queued, then wait to be woken, until cancelled."""
+        while True:
+            self.wakeup = anyio.Event()
+            # A store that cannot be opened ends this pass; the next wake
+            # tries again.
+            with contextlib.suppress(Exception):
+                while await anyio.to_thread.run_sync(
+                    self.screen_next, abandon_on_cancel=True
+                ):
+                    pass
+            await self.wakeup.wait()
+
+    def screen_next(self) -> bool:
+        """Screen the oldest queued letter not skipped; False when there is none.
+
+        Runs in a worker thread. Returns False, reading nothing, while the
+        postmaster is off.
+        """
+        try:
+            postmaster.settings()
+        except postmaster.Refused:
+            return False
+        conn = db.connect(self.home)
+        try:
+            queued = [row[0] for row in conn.execute(QUEUED_SQL)]
+            message_id = next((m for m in queued if m not in self.skipped), None)
+            if message_id is None:
+                return False
+            try:
+                with conn:
+                    verdict = postmaster.screen(conn, message_id, self.home)
+                    if verdict.status == "flagged":
+                        audit.record(
+                            conn,
+                            None,
+                            "postmaster_alert",
+                            message_id,
+                            f"rules={','.join(verdict.rules)}",
+                        )
+            except Exception:  # noqa: BLE001
+                self.skipped.add(message_id)
+            return True
+        finally:
+            conn.close()

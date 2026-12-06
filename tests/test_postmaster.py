@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -71,19 +72,25 @@ def verdict(verdict: str = "clear", rules: Any = None, reason: Any = "Fine.") ->
 
 
 class Model:
-    """A stub chat-completions endpoint that records every request."""
+    """A stub chat-completions endpoint that records every request.
+
+    With `gate` set, each answer waits until the test sets the event.
+    """
 
     def __init__(self) -> None:
         self.requests: list[tuple[str, dict[str, Any]]] = []
         self.status = 200
         self.body = completion(verdict())
         self.delay = 0.0
+        self.gate: threading.Event | None = None
         self.url = ""
 
     async def handle(self, request: Request) -> Response:
         self.requests.append((request.url.path, await request.json()))
         if self.delay:
             await anyio.sleep(self.delay)
+        while self.gate is not None and not self.gate.is_set():
+            await anyio.sleep(0.01)
         return Response(
             self.body, status_code=self.status, media_type="application/json"
         )

@@ -8,18 +8,23 @@ A send, ack or put_file rejected for a secret pattern writes a
 `<tool>_rejected` row instead, coalesced per box, action and pattern (see
 record_rejection in create_app). After a send commits, its deliveries'
 headers are published to the app's `events.Hub`, which pushes them to the
-matching `/events` streams.
+matching `/events` streams. A send also queues its letter for the
+postmaster, when it is on, in the same transaction, and wakes the app's
+`screener.Screener`, which the app's lifespan runs in the background.
 """
 
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, TypedDict, TypeVar
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -363,6 +368,10 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
 
     `clock` times the coalescing of rejection audit rows.
     """
+    # Imported here: postmaster imports client, which imports shim, which
+    # reads this module's INSTRUCTIONS while it loads.
+    from postoffice import postmaster, screener
+
     server = PostOfficeMCP(
         "postoffice",
         instructions=INSTRUCTIONS,
@@ -370,6 +379,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         max_request_body_size=MAX_REQUEST_BODY_BYTES,
     )
     hub = events.Hub()
+    worker = screener.Screener(home)
 
     async def stream_events(request: Request) -> Response:
         identity: context.Identity = request.scope[context.SCOPE_KEY]
@@ -489,6 +499,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         """
         caller = context.current_caller()
         published: list[mail.DeliveryEvent] = []
+        queued: list[bool] = []
 
         def deliver(conn: sqlite3.Connection) -> mail.SendResult:
             result = mail.send(
@@ -505,6 +516,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
                 response_expected=response_expected,
                 task_state=task_state,
             )
+            queued.append(postmaster.queue(conn, result["message_id"]))
             published.extend(mail.message_events(conn, result["message_id"]))
             return result
 
@@ -515,6 +527,8 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
             raise
         # Only after the commit: a stream never sees a send that rolled back.
         hub.publish(published)
+        if any(queued):
+            worker.wake()
         return result
 
     @server.tool(annotations=READ_ONLY)
@@ -667,4 +681,16 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
 
         return call("get_file", fetched, detail=f"blob={blob_id}")
 
-    return AuthMiddleware(server.streamable_http_app(), home)
+    app = server.streamable_http_app()
+    session_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        """Run FastMCP's session manager and, beside it, the screening worker."""
+        async with session_lifespan(app), anyio.create_task_group() as group:
+            group.start_soon(worker.run)
+            yield
+            group.cancel_scope.cancel()
+
+    app.router.lifespan_context = lifespan
+    return AuthMiddleware(app, home)
