@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from postoffice import auth, cli, db, mail
+from postoffice import admin, auth, cli, db, mail
 from postoffice import token as token_module
 
 TOKEN_PATTERN = re.compile(r"po_[A-Za-z0-9_-]{43}")
@@ -873,9 +873,17 @@ def test_add_repo_and_list(capsys):
     code, out, _ = run(capsys, "admin", "repos")
     assert code == 0
     assert out.splitlines() == [
-        "example\t/tmp/example-repo\t\tDemo",
-        "other\t/tmp/other-repo\thttps://example.com/other.git\t",
+        "example\t/tmp/example-repo\t\tDemo\tactive",
+        "other\t/tmp/other-repo\thttps://example.com/other.git\t\tactive",
     ]
+    run(capsys, "admin", "deactivate-repo", "other")
+    code, out, _ = run(capsys, "admin", "repos")
+    assert code == 0
+    assert out.splitlines() == [
+        "example\t/tmp/example-repo\t\tDemo\tactive",
+        "other\t/tmp/other-repo\thttps://example.com/other.git\t\tinactive",
+    ]
+    assert audit_rows()[-1] == (None, "admin_repos", "count=2")
 
 
 def resolves_to(remote: str) -> str | None:
@@ -906,7 +914,7 @@ def test_add_repo_strips_userinfo_from_remote(capsys):
     ]
     code, out, _ = run(capsys, "admin", "repos")
     assert code == 0
-    assert out.splitlines() == ["r\t/abs\thttps://example.invalid/o/r.git\t"]
+    assert out.splitlines() == ["r\t/abs\thttps://example.invalid/o/r.git\t\tactive"]
     assert "user" not in out
     assert "secret" not in out
     assert resolves_to("https://example.invalid/o/r.git") == "r"
@@ -930,7 +938,7 @@ def test_add_repo_keeps_remote_without_userinfo(capsys, remote, headers):
     assert query("SELECT remote FROM repos WHERE repo_id = 'r'") == [(remote,)]
     code, out, _ = run(capsys, "admin", "repos")
     assert code == 0
-    assert out.splitlines() == [f"r\t/abs\t{remote}\t"]
+    assert out.splitlines() == [f"r\t/abs\t{remote}\t\tactive"]
     for header in headers:
         assert resolves_to(header) == "r"
 
@@ -959,20 +967,111 @@ def test_add_repo_refusals_leave_repos_unchanged(capsys, argv, message):
     assert audit_rows() == audit_before
 
 
-# --- audit rows -------------------------------------------------------------
+# --- deactivate-repo and reactivate-repo -------------------------------------
+
+
+def test_deactivate_and_reactivate_repo(capsys):
+    run(capsys, "admin", "add-repo", "example", "--path", "/tmp/example-repo")
+    code, out, err = run(capsys, "admin", "deactivate-repo", "example")
+    assert (code, out, err) == (0, "deactivated repo example\n", "")
+    assert query("SELECT active FROM repos WHERE repo_id = 'example'") == [(0,)]
+    assert audit_rows()[-1] == (None, "admin_deactivate_repo", "repo=example")
+    count = len(audit_rows())
+
+    code, out, err = run(capsys, "admin", "reactivate-repo", "example")
+    assert (code, out, err) == (0, "reactivated repo example\n", "")
+    assert query("SELECT active FROM repos WHERE repo_id = 'example'") == [(1,)]
+    rows = audit_rows()
+    assert len(rows) == count + 1
+    assert rows[-1] == (None, "admin_reactivate_repo", "repo=example")
 
 
 @pytest.mark.parametrize(
-    ("argv", "action"),
+    ("setup", "argv", "message"),
     [
-        (["issue-token", "troy"], "admin_issue_token"),
-        (["tokens"], "admin_tokens"),
-        (["add-box", "hermes", "--name", "Hermes"], "admin_add_box"),
-        (["add-repo", "example", "--path", "/tmp/example-repo"], "admin_add_repo"),
-        (["repos"], "admin_repos"),
+        ([], ["deactivate-repo", "nope"], "no such repo: nope"),
+        ([], ["reactivate-repo", "nope"], "no such repo: nope"),
+        (
+            [["deactivate-repo", "example"]],
+            ["deactivate-repo", "example"],
+            "repo example is already inactive",
+        ),
+        ([], ["reactivate-repo", "example"], "repo example is already active"),
     ],
 )
-def test_each_successful_command_writes_one_audit_row(capsys, argv, action):
+def test_repo_activation_refusals_change_nothing(capsys, setup, argv, message):
+    run(capsys, "admin", "add-repo", "example", "--path", "/tmp/example-repo")
+    for step in setup:
+        run(capsys, "admin", *step)
+    before = query("SELECT * FROM repos")
+    audit_before = audit_rows()
+    code, out, err = run(capsys, "admin", *argv)
+    assert (code, out) == (1, "")
+    assert err == f"postoffice: {message}\n"
+    assert query("SELECT * FROM repos") == before
+    assert audit_rows() == audit_before
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (
+            ["example", "--path", "/tmp/new"],
+            (
+                "repo example exists but is inactive; reactivate it with"
+                " postoffice admin reactivate-repo example"
+            ),
+        ),
+        (
+            ["fresh", "--path", "/tmp/example-repo/"],
+            (
+                "path /tmp/example-repo is registered to inactive repo example;"
+                " reactivate it with postoffice admin reactivate-repo example"
+            ),
+        ),
+    ],
+)
+def test_add_repo_refuses_an_inactive_repos_id_or_path(capsys, argv, message):
+    run(capsys, "admin", "add-repo", "example", "--path", "/tmp/example-repo")
+    run(capsys, "admin", "deactivate-repo", "example")
+    before = query("SELECT * FROM repos")
+    audit_before = audit_rows()
+    code, _, err = run(capsys, "admin", "add-repo", *argv)
+    assert code == 1
+    assert err == f"postoffice: {message}\n"
+    assert query("SELECT * FROM repos") == before
+    assert audit_rows() == audit_before
+
+
+def test_admin_refused_is_the_shared_admin_error():
+    assert cli.Refused is admin.Refused
+
+
+# --- audit rows -------------------------------------------------------------
+
+
+ADD_EXAMPLE = ["add-repo", "example", "--path", "/tmp/example-repo"]
+
+
+@pytest.mark.parametrize(
+    ("setup", "argv", "action"),
+    [
+        ([], ["issue-token", "troy"], "admin_issue_token"),
+        ([], ["tokens"], "admin_tokens"),
+        ([], ["add-box", "hermes", "--name", "Hermes"], "admin_add_box"),
+        ([], ADD_EXAMPLE, "admin_add_repo"),
+        ([], ["repos"], "admin_repos"),
+        ([ADD_EXAMPLE], ["deactivate-repo", "example"], "admin_deactivate_repo"),
+        (
+            [ADD_EXAMPLE, ["deactivate-repo", "example"]],
+            ["reactivate-repo", "example"],
+            "admin_reactivate_repo",
+        ),
+    ],
+)
+def test_each_successful_command_writes_one_audit_row(capsys, setup, argv, action):
+    for step in setup:
+        assert run(capsys, "admin", *step)[0] == 0
     before = audit_rows()
     code, _, _ = run(capsys, "admin", *argv)
     assert code == 0
@@ -1012,12 +1111,21 @@ def test_issue_token_audit_detail_holds_no_token_material(capsys):
 # --- argparse ---------------------------------------------------------------
 
 
-def test_admin_help_lists_the_six_commands(capsys):
+def test_admin_help_lists_the_eight_commands(capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["admin", "--help"])
     assert exit_info.value.code == 0
     out = capsys.readouterr().out
-    for command in ("issue-token", "revoke", "tokens", "add-box", "add-repo", "repos"):
+    for command in (
+        "issue-token",
+        "revoke",
+        "tokens",
+        "add-box",
+        "add-repo",
+        "repos",
+        "deactivate-repo",
+        "reactivate-repo",
+    ):
         assert command in out
 
 

@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from postoffice import db, mail
+from postoffice import admin, db, mail
 from tests.helpers import add_blob, deliveries, send
 
 
@@ -119,6 +119,40 @@ def test_addressing_errors(conn):
         text = rejected(conn, **kwargs)
         assert text == "unknown repo. Registered repos: repo-a, repo-b"
         assert secret_name not in text
+
+
+def test_inactive_repo_is_unregistered_until_reactivated(conn):
+    tagged = send(conn, "troy", to="claude_code@repo-a", kind="task")["message_id"]
+    before = conn.execute("SELECT * FROM deliveries ORDER BY message_id").fetchall()
+    with conn:
+        admin.deactivate_repo(conn, "repo-a")
+    assert mail.list_repos(conn) == [{"repo_id": "repo-b", "description": None}]
+    unknown = "unknown repo. Registered repos: repo-b"
+    assert rejected(conn, to="claude_code", kind="task", repo="repo-a") == unknown
+    assert rejected(conn, to="claude_code@repo-a", kind="task") == unknown
+    with pytest.raises(mail.RepoRequired) as error:
+        send(conn, "troy", to="claude_code", kind="task")
+    assert error.value.repos == ["repo-b"]
+    with pytest.raises(mail.MailError) as checked:
+        mail.check_box(conn, "claude_code", None, repo="repo-a")
+    assert str(checked.value) == unknown
+    everything = mail.check_box(conn, "claude_code", None, repo="*")
+    assert [header["message_id"] for header in everything] == [tagged]
+    assert everything[0]["repo_id"] == "repo-a"
+    rows = conn.execute("SELECT * FROM deliveries ORDER BY message_id").fetchall()
+    assert rows == before
+
+    with conn:
+        admin.reactivate_repo(conn, "repo-a")
+    assert [repo["repo_id"] for repo in mail.list_repos(conn)] == ["repo-a", "repo-b"]
+    send(conn, "troy", to="claude_code", kind="task", repo="repo-a")
+    send(conn, "troy", to="claude_code@repo-a", kind="task")
+    with pytest.raises(mail.RepoRequired) as error:
+        send(conn, "troy", to="claude_code", kind="task")
+    assert error.value.repos == ["repo-a", "repo-b"]
+    assert len(mail.check_box(conn, "claude_code", None, repo="repo-a")) == 3
+    rows = conn.execute("SELECT * FROM deliveries ORDER BY message_id").fetchall()
+    assert rows[0] == before[0]
 
 
 def test_same_repo_in_to_and_repo_is_fine(conn):

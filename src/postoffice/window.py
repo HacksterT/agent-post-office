@@ -391,7 +391,8 @@ def build_window_app(
     def repos(request: Request) -> Response:
         with closing(read_only(home)) as conn:
             rows = conn.execute(
-                "SELECT repo_id, description FROM repos ORDER BY repo_id"
+                "SELECT repo_id, description FROM repos WHERE active = 1"
+                " ORDER BY repo_id"
             ).fetchall()
         return JSONResponse(
             [{"repo_id": repo_id, "description": text} for repo_id, text in rows]

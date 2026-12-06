@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import uvicorn
 
 from postoffice import (
+    admin,
     audit,
     auth,
     client,
@@ -81,8 +82,7 @@ alias claude-po='claude --dangerously-load-development-channels server:postoffic
 """
 
 
-class Refused(Exception):
-    """A refused command. The message is printed as `postoffice: <message>`."""
+Refused = admin.Refused
 
 
 def env_key(box_id: str) -> str:
@@ -340,9 +340,24 @@ def add_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     if not os.path.isabs(args.path):
         raise Refused(f"repo path must be absolute: {args.path}")
     path = os.path.normpath(args.path)
-    if conn.execute("SELECT 1 FROM repos WHERE repo_id = ?", (repo_id,)).fetchone():
+    row = conn.execute(
+        "SELECT active FROM repos WHERE repo_id = ?", (repo_id,)
+    ).fetchone()
+    if row is not None and not row[0]:
+        raise Refused(
+            f"repo {repo_id} exists but is inactive; reactivate it with"
+            f" postoffice admin reactivate-repo {repo_id}"
+        )
+    if row is not None:
         raise Refused(f"repo already exists: {repo_id}")
-    row = conn.execute("SELECT repo_id FROM repos WHERE path = ?", (path,)).fetchone()
+    row = conn.execute(
+        "SELECT repo_id, active FROM repos WHERE path = ?", (path,)
+    ).fetchone()
+    if row is not None and not row[1]:
+        raise Refused(
+            f"path {path} is registered to inactive repo {row[0]}; reactivate it"
+            f" with postoffice admin reactivate-repo {row[0]}"
+        )
     if row is not None:
         raise Refused(f"path {path} is already registered as {row[0]}")
     remote = None if args.remote is None else shim.strip_userinfo(args.remote)
@@ -357,11 +372,28 @@ def add_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 
 def repos(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     rows = conn.execute(
-        "SELECT repo_id, path, remote, description FROM repos ORDER BY repo_id"
+        "SELECT repo_id, path, remote, description, active FROM repos ORDER BY repo_id"
     ).fetchall()
     audit.record(conn, None, "admin_repos", detail=f"count={len(rows)}")
-    for repo_id, path, remote, description in rows:
-        print(f"{repo_id}\t{path}\t{remote or ''}\t{description or ''}")
+    for repo_id, path, remote, description, active in rows:
+        status = "active" if active else "inactive"
+        print(f"{repo_id}\t{path}\t{remote or ''}\t{description or ''}\t{status}")
+    return 0
+
+
+def deactivate_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    repo_id: str = args.repo_id
+    admin.deactivate_repo(conn, repo_id)
+    audit.record(conn, None, "admin_deactivate_repo", detail=f"repo={repo_id}")
+    print(f"deactivated repo {repo_id}")
+    return 0
+
+
+def reactivate_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    repo_id: str = args.repo_id
+    admin.reactivate_repo(conn, repo_id)
+    audit.record(conn, None, "admin_reactivate_repo", detail=f"repo={repo_id}")
+    print(f"reactivated repo {repo_id}")
     return 0
 
 
@@ -589,6 +621,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     cmd = commands.add_parser("repos", help="list registered repos")
     cmd.set_defaults(handler=repos)
+
+    cmd = commands.add_parser(
+        "deactivate-repo", help="hide a repo from agents; its mail stays"
+    )
+    cmd.add_argument("repo_id")
+    cmd.set_defaults(handler=deactivate_repo)
+
+    cmd = commands.add_parser("reactivate-repo", help="make an inactive repo active")
+    cmd.add_argument("repo_id")
+    cmd.set_defaults(handler=reactivate_repo)
 
     cmd = groups.add_parser("serve", help="run the MCP server on localhost")
     cmd.add_argument(

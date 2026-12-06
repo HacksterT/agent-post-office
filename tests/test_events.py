@@ -11,7 +11,7 @@ import pytest
 from starlette.requests import ClientDisconnect
 from starlette.types import Message, Scope
 
-from postoffice import auth, context, db, events, mail, server
+from postoffice import admin, auth, context, db, events, mail, server
 from tests.helpers import (
     audit_entries,
     call,
@@ -227,6 +227,30 @@ async def test_replay_then_not_again(url, repos):
     finally:
         conn.close()
     assert acked_at is not None and notified_at is None
+
+
+@pytest.mark.anyio
+async def test_inactive_repo_replays_only_untagged_until_reactivated(url, repos):
+    conn = db.connect()
+    try:
+        tagged = send(conn, "troy", to="claude_code@repo-a", kind="task")["message_id"]
+        note = send(conn, "troy", to="claude_code", summary="note")["message_id"]
+        with conn:
+            admin.deactivate_repo(conn, "repo-a")
+    finally:
+        conn.close()
+    token = issue("claude_code")
+    async with subscribe(url, token, repos["repo-a"]) as stream:
+        assert (await stream.event())["message_id"] == note
+        await wait_notified(note)
+    conn = db.connect()
+    try:
+        with conn:
+            admin.reactivate_repo(conn, "repo-a")
+    finally:
+        conn.close()
+    async with subscribe(url, token, repos["repo-a"]) as again:
+        assert (await again.event())["message_id"] == tagged
 
 
 @pytest.mark.anyio

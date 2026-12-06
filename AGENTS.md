@@ -55,7 +55,17 @@ against the data home:
 - `tokens`: list credentials (box, label, 8-character hash prefix, created and revoked dates).
 - `add-box <box_id> --name N`: add an active box.
 - `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path; any userinfo in a `scheme://` remote is removed before it is stored.
-- `repos`: list registered repos.
+- `repos`: list registered repos, inactive ones included, with a last status column (`active` or `inactive`).
+- `deactivate-repo <repo_id>`: make a repo inactive.
+- `reactivate-repo <repo_id>`: make an inactive repo active again.
+
+An inactive repo keeps its row and its mail: deliveries already tagged with
+it are never changed, and `check_box` with `repo="*"` still lists them. Until
+it is reactivated, agents no longer see it in `list_repos`, sessions in it
+resolve to no repo, mail cannot be tagged to it (a `repo` or `box@repo` naming
+it is an unknown repo, and `repo_required` leaves it out) and the window's
+compose list omits it. `add-repo` refuses an inactive repo's id or path and
+says to reactivate it instead.
 
 A token is shown once on stdout, or, with `--keychain`, `--env-file` and/or
 `--token-file`, goes only to the Keychain (service `postoffice`, account
@@ -175,7 +185,7 @@ envelope per delivery, and a letter modal, refreshing from /api/boxes,
 /api/mail and /api/messages/<id>. A "Write a letter" button on the plate and
 a "Reply" button in the letter modal open a compose modal (To, Repo, Kind,
 Summary of at most 200 characters, Body), filled from /api/boxes and
-`GET /api/repos` (registered repos by id). `GET /api/session` returns
+`GET /api/repos` (active registered repos by id). `GET /api/session` returns
 `{"csrf", "can_send", "reason"}`; with `can_send` false both buttons are
 disabled and show the reason (`The troy box is not active.` or the no-token
 text below).

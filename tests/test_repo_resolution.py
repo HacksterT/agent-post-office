@@ -2,7 +2,7 @@ import os
 
 import pytest
 
-from postoffice import db, mail
+from postoffice import admin, db, mail
 
 
 @pytest.fixture
@@ -92,3 +92,24 @@ def test_relative_or_invalid_path_never_matches(conn, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert mail.resolve_repo(conn, "demo", None) is None
     assert mail.resolve_repo(conn, str(tmp_path / "demo") + "\0", None) is None
+
+
+def test_inactive_repo_never_resolves_until_reactivated(conn, tmp_path):
+    path = str(tmp_path / "demo")
+    add(conn, "demo", path, "https://github.com/o/r")
+    admin.deactivate_repo(conn, "demo")
+    assert mail.resolve_repo(conn, path, None) is None
+    assert mail.resolve_repo(conn, None, "git@github.com:o/r.git") is None
+    assert mail.resolve_repo(conn, path, "git@github.com:o/r.git") is None
+    admin.reactivate_repo(conn, "demo")
+    assert mail.resolve_repo(conn, path, None) == "demo"
+    assert mail.resolve_repo(conn, None, "git@github.com:o/r.git") == "demo"
+
+
+def test_inactive_repo_is_dropped_before_matching(conn, tmp_path):
+    add(conn, "old", str(tmp_path / "a"), "https://github.com/o/a")
+    add(conn, "new", str(tmp_path / "b"), "https://github.com/o/a")
+    admin.deactivate_repo(conn, "old")
+    assert mail.resolve_repo(conn, None, "https://github.com/o/a") == "new"
+    found = mail.resolve_repo(conn, str(tmp_path / "a"), "https://github.com/o/a")
+    assert found == "new"

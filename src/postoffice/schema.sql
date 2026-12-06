@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS repos (
   repo_id       TEXT PRIMARY KEY,          -- short name, e.g. 'oig-mcp'
   path          TEXT NOT NULL,             -- absolute path on the Mini
   remote        TEXT,                      -- git remote URL, for matching
-  description   TEXT                       -- short description returned by list_repos
+  description   TEXT,                      -- short description returned by list_repos
+  active        INTEGER NOT NULL DEFAULT 1 -- 0 = deactivated: kept, but unseen outside admin
 );
 
 CREATE TABLE IF NOT EXISTS credentials (
