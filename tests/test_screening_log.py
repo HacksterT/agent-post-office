@@ -436,6 +436,12 @@ def test_log_filters(capsys, argv, expected):
         ["log", "--since", "2026-13-01"],
         ["log", "--since", "20261201"],
         ["log", "--since", "2026-12-1"],
+        ["log", "--since", "2026-W01-1"],
+        ["stats", "--since", "2026-W01-1"],
+        ["log", "--since", "2026-02-30"],
+        ["log", "--since", "2026-1-5"],
+        ["log", "--since", "\uff12\uff10\uff12\uff16-01-05"],
+        ["log", "--since", "2026-01-05\n"],
         ["log", "--limit", "0"],
         ["log", "--limit", "x"],
         ["log", "--status", "queued"],
@@ -449,6 +455,22 @@ def test_bad_arguments_exit_2_before_the_store_opens(capsys, postoffice_home, ar
         cli.main(["postmaster", *argv])
     assert raised.value.code == 2
     assert not (postoffice_home / "postoffice.db").exists()
+
+
+def test_log_since_refuses_an_iso_week_date(capsys, postoffice_home):
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["postmaster", "log", "--since", "2026-W01-1"])
+    assert raised.value.code == 2
+    assert "not a YYYY-MM-DD date" in capsys.readouterr().err
+    assert not (postoffice_home / "postoffice.db").exists()
+
+
+def test_log_since_accepts_a_monday_of_iso_week_2(capsys):
+    seed_log()
+    code, out, err = run(capsys, "postmaster", "log", "--since", "2026-01-05")
+    assert (code, err) == (0, "")
+    ids = [line.split("\t")[1] for line in out.splitlines()]
+    assert ids == ["M08", "M07", "M06", "M05", "M04", "M03", "M02", "M01"]
 
 
 def test_log_never_prints_letter_content(capsys):
