@@ -358,6 +358,17 @@ def test_window_js_names_unread_and_unacked_times():
     assert 'if (value == null) return "";' in _function_body(javascript, "absoluteTime")
 
 
+def test_window_js_hides_an_empty_task_state():
+    letter = _function_body(_read("window.js"), "renderLetter")
+    assert letter.count('"Task state"') == 1
+    kind = letter.index('addField(fields, "Kind",')
+    guard = letter.index("if (message.task_state != null) {")
+    call = letter.index('addField(fields, "Task state", asText(message.task_state));')
+    close = letter.index("\n    }\n", guard)
+    thread = letter.index('addField(fields, "Thread",')
+    assert kind < guard < call < close < thread
+
+
 def test_window_css_dims_a_disabled_compose_select():
     css = _read("window.css")
     start = css.index('[id="compose-open"]:disabled,')
