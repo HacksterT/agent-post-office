@@ -154,6 +154,12 @@
         button.append(state);
       }
     }
+    if (row.kind === "admin") {
+      const stamp = document.createElement("span");
+      stamp.className = "admin-stamp";
+      stamp.textContent = "Admin";
+      button.append(stamp);
+    }
     if (row.acked_at != null) {
       const mark = document.createElement("span");
       mark.className = "handled-mark";
@@ -519,7 +525,7 @@
     addField(fields, "From", asText(message.sender_box));
     addFieldNode(fields, "To", toLines(message.deliveries));
     addField(fields, "Repo", asText(message.repo_id));
-    addField(fields, "Kind", asText(message.kind));
+    addField(fields, "Kind", message.kind === "admin" ? "Admin" : asText(message.kind));
     addField(fields, "Task state", asText(message.task_state));
     addField(fields, "Thread", asText(message.thread_id));
     addField(fields, "In reply to", asText(message.in_reply_to));
@@ -700,7 +706,7 @@
     return {
       to: asText(message.sender_box),
       repo: typeof message.repo_id === "string" ? message.repo_id : "",
-      kind: message.kind === "task" ? "task" : "note",
+      kind: message.kind === "task" || message.kind === "admin" ? message.kind : "note",
       summary: codePoints(summary).slice(0, SUMMARY_MAX).join(""),
       inReplyTo: asText(message.message_id),
     };
@@ -766,6 +772,14 @@
     error.hidden = true;
   }
 
+  // Admin mail never carries a repo: choosing Admin empties and disables Repo.
+  function syncRepoToKind() {
+    const repo = document.getElementById("compose-repo");
+    const isAdmin = document.getElementById("compose-kind").value === "admin";
+    if (isAdmin) repo.value = "";
+    repo.disabled = isAdmin;
+  }
+
   function resetCompose() {
     document.getElementById("compose-form").reset();
     inReplyTo = null;
@@ -774,12 +788,14 @@
     line.hidden = true;
     clearComposeError();
     updateCount();
+    syncRepoToKind();
   }
 
   function applyPrefill(prefill) {
     chooseOption(document.getElementById("compose-to"), prefill.to);
     chooseOption(document.getElementById("compose-repo"), prefill.repo);
     document.getElementById("compose-kind").value = prefill.kind;
+    syncRepoToKind();
     document.getElementById("compose-summary").value = prefill.summary;
     inReplyTo = prefill.inReplyTo;
     const line = document.getElementById("compose-reply");
@@ -913,6 +929,7 @@
     document
       .getElementById("compose-summary")
       .addEventListener("input", updateCount);
+    document.getElementById("compose-kind").addEventListener("change", syncRepoToKind);
     dialog.addEventListener("close", function () {
       document.getElementById("columns").inert = false;
       document.getElementById("plate").inert = false;

@@ -226,6 +226,7 @@ body {
 .repo-tag,
 .clip,
 .task-stamp,
+.admin-stamp,
 .task-state {
   display: inline-block;
   margin-right: 0.35rem;
@@ -247,6 +248,15 @@ body {
 
 .task-state {
   color: var(--ink);
+}
+
+.admin-stamp {
+  padding: 0 0.3rem;
+  border: 1px solid var(--stamp-red);
+  background: var(--paper);
+  color: var(--stamp-red);
+  font-weight: bold;
+  letter-spacing: 0.08em;
 }
 
 .handled-mark {

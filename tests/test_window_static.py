@@ -165,6 +165,57 @@ def _function_body(javascript: str, name: str) -> str:
     return javascript[match.start() : end]
 
 
+def test_index_html_offers_three_kinds():
+    html = _read("index.html")
+    kinds = re.search(r'<select id="compose-kind">(.*?)</select>', html, re.DOTALL)
+    assert kinds is not None
+    assert re.findall(r'<option value="([^"]+)">([^<]+)</option>', kinds[1]) == [
+        ("note", "Note"),
+        ("task", "Task"),
+        ("admin", "Admin"),
+    ]
+
+
+def test_window_js_admin_kind_empties_and_disables_repo():
+    javascript = _read("window.js")
+    sync = _function_body(javascript, "syncRepoToKind")
+    assert 'getElementById("compose-kind").value === "admin"' in sync
+    assert 'repo.value = ""' in sync
+    assert "repo.disabled = isAdmin" in sync
+    assert (
+        'getElementById("compose-kind").addEventListener("change", syncRepoToKind)'
+        in _function_body(javascript, "bindCompose")
+    )
+    reset = _function_body(javascript, "resetCompose").rstrip()
+    assert reset.endswith("syncRepoToKind();")
+    prefill = _function_body(javascript, "applyPrefill")
+    kind_set = prefill.index('getElementById("compose-kind").value = prefill.kind')
+    assert prefill.index("syncRepoToKind()") > kind_set
+
+
+def test_window_js_reply_keeps_task_and_admin():
+    reply = _function_body(_read("window.js"), "replyFrom")
+    assert (
+        'kind: message.kind === "task" || message.kind === "admin" ? message.kind'
+        ' : "note"'
+    ) in reply
+
+
+def test_window_js_shows_admin_mail():
+    javascript = _read("window.js")
+    envelope = _function_body(javascript, "fillEnvelope")
+    start = envelope.index('if (row.kind === "admin")')
+    branch = envelope[start : envelope.index("}", start)]
+    assert 'stamp.className = "admin-stamp"' in branch
+    assert 'stamp.textContent = "Admin"' in branch
+    letter = _function_body(javascript, "renderLetter")
+    assert (
+        'addField(fields, "Kind", message.kind === "admin" ? "Admin"'
+        " : asText(message.kind))"
+    ) in letter
+    assert ".admin-stamp {" in _read("window.css")
+
+
 def test_window_js_retries_the_first_load():
     javascript = _read("window.js")
     assert javascript.count("setTimeout(loadFirst, 5000)") == 1
