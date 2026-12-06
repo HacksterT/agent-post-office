@@ -31,9 +31,13 @@ def user_home(tmp_path_factory, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def postmaster_off(monkeypatch):
-    """Turn the postmaster off, so no server a test runs calls a real model."""
+    """Turn the postmaster off and unset the alert command.
+
+    No server a test runs then calls a real model or the owner's alert command.
+    """
     monkeypatch.delenv("POSTOFFICE_POSTMASTER_URL", raising=False)
     monkeypatch.delenv("POSTOFFICE_POSTMASTER_MODEL", raising=False)
+    monkeypatch.delenv("POSTOFFICE_ALERT_COMMAND", raising=False)
 
 
 @pytest.fixture
