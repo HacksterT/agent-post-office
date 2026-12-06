@@ -323,6 +323,13 @@ its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 To is a group of checkboxes, one per active box, so one letter can go to
 several boxes; sending with none ticked shows `Choose at least one box.`
 and sends nothing, and Reply ticks only the sender.
+An envelope shows its summary on up to two lines, ellipsized after that
+(its button's label, `From <sender>: <summary>`, keeps the whole summary),
+and gives each mark its own place on a CSS grid: the repo as a small-caps
+return address top left, Task or Admin as a perforated stamp top right with
+the task state under it, the time as a round postmark beside the stamp, the
+clip for files, Flagged as a red hand stamp with its rule ids at the lower
+right, and Unscreened as a dashed tag at the lower left.
 `/api/mail` leaves out Certified and rejected letters (the shared condition
 `mail.NOT_HELD`); a released one is listed as usual. Each `/api/mail` row also has `screening`, `{"status", "rules"}` from the
 letter's `screenings` row (`rules` a list, `[]` when none) or `null`
