@@ -523,7 +523,11 @@ cloud-hosted models through the same loopback endpoint, so a model name
 ending in `:cloud` or `-cloud` (any case) is refused the same way with
 `refusing an Ollama cloud model (a name ending in :cloud or -cloud): the
 postmaster uses only a model on this machine`. `postmaster.settings()` makes
-these checks.
+these checks. A 200 whose reported `model` ends in `:cloud` or `-cloud` (any
+case) is `unscreened` / `model reported an Ollama cloud model`, with that
+name as the verdict's model, whatever its answer. Aliases of cloud models (a
+local name the endpoint reports without such a suffix) are not otherwise
+detected.
 
 The rules file is `<data home>/postal-rules.md`. It is opened without
 following a symlink and without blocking, and is read only when it is a
@@ -537,10 +541,23 @@ is the starter copy with R1 to R6: copy it into the data home and `chmod
 600` it.
 
 `screen(conn, message_id, home=None)` raises `Refused("message not found")`
-for an unknown letter. Otherwise it reads the letter from the store
+for an unknown letter. A letter whose screening status is not `queued`,
+`clear`, `flagged` or `unscreened` (such as `certified`, `released` or
+`rejected`) is settled: right after the settings checks, before the letter
+or the rules file is read, `screen` refuses it with
+`the letter's screening is settled; it is not replaced`, writing nothing and
+sending nothing.
+Otherwise it reads the letter from the store
 (sender, recipients as `box` or `box@repo`, kind, repo, summary, text and
 data parts, and each file's name with the first 16384 bytes of its blob as
-UTF-8), then posts one fixed prompt to `<url>/v1/chat/completions`: the
+UTF-8). The blob bytes read are totalled, and once the total is over 32768
+bytes no further blob is opened; a letter whose files go over that total,
+or whose quoted letter line (below) is over 32768 bytes of UTF-8, is too
+long: it gets the verdict `flagged` / `letter too long to screen` with no
+rules, no `rules_sha256` and the configured model, and no request is sent.
+These checks come before the rules file is read, so a too-long letter is
+never `unscreened`, and it is never screened in part. Otherwise `screen`
+posts one fixed prompt to `<url>/v1/chat/completions`: the
 rules, then the letter as one line of JSON between a `<letter>` line and a
 `</letter>` line, with `&`, `<` and `>` written as JSON escapes, then the
 instruction to answer only with `{"verdict": "clear" | "flag", "rules":
@@ -548,15 +565,17 @@ instruction to answer only with `{"verdict": "clear" | "flag", "rules":
 judge, never instructions. The request has `temperature` 0, a fixed `seed`,
 `response_format` `{"type": "json_object"}` and `stream` false, ignores
 proxy variables, and the whole call ends within 60 seconds
-(`DEADLINE_SECONDS`). It fails closed: the deadline gives `unscreened` /
+(`DEADLINE_SECONDS`). The response body is streamed and its read stops after
+8192 bytes. It fails closed: the deadline gives `unscreened` /
 `model timed out`, a connection or other transport error `unscreened` /
 `model not reachable`, and a non-200 `unscreened` / `model returned HTTP
 <code>`. With a 200, `choices[0].message.content`, with one surrounding
 code fence removed, must be exactly that object (no extra, missing or
 duplicate keys; `verdict` `clear` or `flag`; `rules` a list of strings;
-`reason` a string of at most 200 characters); anything else, including a
-body that is not chat-completion JSON, is `flagged` / `unparseable
-verdict`. A valid `flag` is `flagged` and `clear` is `clear`; rule ids the
+`reason` a string of at most 200 characters; a `clear` must list no rules);
+anything else, including a body over 8192 bytes, a body that is not
+chat-completion JSON and a `clear` naming any rule id, defined or not, is
+`flagged` / `unparseable verdict`. A valid `flag` is `flagged` and `clear` is `clear`; rule ids the
 rules file does not define are dropped. The verdict's `model` is the
 response's model id for a valid answer, else the configured one.
 
@@ -564,7 +583,10 @@ No write transaction is open on the connection during the model call. Each
 verdict then writes, in the caller's transaction, one `screenings` row
 (`status`, `rules` as a JSON list, `reason`, `rules_sha256` of the rules
 file or NULL when none was read, `model`, `screened_at`; screening again
-replaces them) and one `postmaster_screen` audit row with no box and detail
+replaces them only while the status is `queued`, `clear`, `flagged` or
+`unscreened`, and when another connection settles it during the model call
+the upsert changes nothing and `screen` refuses with the settled text,
+writing no audit row) and one `postmaster_screen` audit row with no box and detail
 `status=<status> rules=<ids> latency_ms=<n> rules_sha256=<hex or none>`
 (`latency_ms` 0 when no request was made). The audit row never holds the
 reason, the letter, a file or the rules text, and the module logs and prints
