@@ -44,7 +44,6 @@ import anyio.to_thread
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.types import CallToolResult
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -391,7 +390,7 @@ async def call_send(
     try:
         with anyio.fail_after(SEND_DEADLINE_SECONDS):
             async with (
-                create_mcp_http_client(headers=headers, timeout=timeout) as http,
+                shim.http_client(headers=headers, timeout=timeout) as http,
                 streamable_http_client(url, http_client=http) as (read, write, _),
                 ClientSession(read, write) as session,
             ):
