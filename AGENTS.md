@@ -73,7 +73,10 @@ env-file writes. Before anything is issued, a missing folder is created at
 0700 (with `~/.config` if needed) and a folder you own with any group or
 other bits is tightened to 0700; a folder path that is a symlink, isn't a
 directory or belongs to another user is refused with `postoffice: <folder>
-is not a directory owned by you`, and nothing is issued or written.
+is not a directory owned by you`, and nothing is issued or written. When the
+home folder cannot be found, the command is refused with
+`postoffice: cannot find your home folder for ~/.config/postoffice`, and
+nothing is issued or written.
 Replacing a token file never revokes the token it held: stderr says that
 token is still live and to revoke it with `postoffice admin tokens` and
 `postoffice admin revoke <hash-prefix>`. The file is weaker than the
