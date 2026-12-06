@@ -165,6 +165,61 @@ def _function_body(javascript: str, name: str) -> str:
     return javascript[match.start() : end]
 
 
+def test_index_html_has_the_to_checkbox_group():
+    html = _read("index.html")
+    form = re.search(r'<form id="compose-form".*?</form>', html, re.DOTALL)
+    assert form is not None
+    group = re.search(
+        r'<fieldset id="compose-to"[^>]*>(.*?)</fieldset>', form[0], re.DOTALL
+    )
+    assert group is not None
+    assert "<legend>To</legend>" in group[1]
+    after = form[0][group.end() :].lstrip()
+    assert after.startswith('<p id="compose-to-error" role="alert" hidden></p>')
+    assert '<select id="compose-to"' not in html
+
+
+def test_window_js_builds_the_to_checkboxes():
+    javascript = _read("window.js")
+    add = _function_body(javascript, "addRecipient")
+    assert 'document.createElement("input")' in add
+    assert 'box.type = "checkbox"' in add
+    assert "name.textContent = text" in add
+    assert 'document.createElement("label")' in add
+    fill = _function_body(javascript, "fillBoxes")
+    assert 'const label = asText(box.display_name) + " (" + boxId + ")"' in fill
+    assert "addRecipient(group, boxId, label, false)" in fill
+
+
+def test_window_js_declares_each_function_once():
+    names = re.findall(r"\bfunction (\w+)\(", _read("window.js"))
+    assert len(names) == len(set(names))
+
+
+def test_window_js_needs_a_ticked_box_before_sending():
+    send = _function_body(_read("window.js"), "sendLetter")
+    check = send.index("if (to.length === 0)")
+    refusal = send.index('showToError("Choose at least one box.")')
+    assert check < refusal < send.index("return;", refusal)
+    assert send.index("return;", refusal) < send.index('fetch("/api/send"')
+    assert "to: to," in send
+
+
+def test_window_js_reply_ticks_only_the_sender():
+    javascript = _read("window.js")
+    prefill = _function_body(javascript, "applyPrefill")
+    assert "tickOnly(prefill.to)" in prefill
+    tick = _function_body(javascript, "tickOnly")
+    assert "inputs[index].checked = inputs[index].value === value" in tick
+    assert "if (!found) {" in tick
+    assert (
+        'addRecipient(document.getElementById("compose-to"), value, value, true)'
+        in tick
+    )
+    reset = _function_body(javascript, "resetCompose")
+    assert "clearToError()" in reset
+
+
 def test_index_html_offers_three_kinds():
     html = _read("index.html")
     kinds = re.search(r'<select id="compose-kind">(.*?)</select>', html, re.DOTALL)
