@@ -391,7 +391,7 @@ it back. Boxes work the same way with `deactivate-box` and `reactivate-box`.
 ### Or do all of this from the window
 
 Everything in this section except the `.env` record can also be done from
-the window's Admin page (section 6): add, deactivate and reactivate repos
+the window's Back office page (section 6): add, deactivate and reactivate repos
 and boxes, and issue, list and revoke tokens. A token issued there goes only
 to the Keychain and/or the token file and is never shown. Use the CLI for
 the first `troy` token, since the window needs it to send, and for
@@ -732,7 +732,7 @@ post office itself or anything not tied to a repo: it takes no repo, so the
 Repo list is disabled while it is chosen, and every session of the box sees
 it. "Reply" in a letter ticks only the sender.
 
-**Admin page.** The Admin button on the plate opens `/admin`, with three
+**Back office.** The Back office button on the plate opens `/admin`, with three
 sections: Repos (add by path, deactivate, reactivate), Boxes (add,
 deactivate, reactivate; `troy` can't be deactivated here) and Tokens (issue
 to the Keychain and/or the token file, list, revoke). Deactivating a box and

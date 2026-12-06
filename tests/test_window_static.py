@@ -37,6 +37,10 @@ JS_STRINGS = (
     "TASK",
     "Enclosure",
     "unacked",
+    " in line",
+    "Now serving: ",
+    "No one in line",
+    "Window ",
     "Session ended: open the link postoffice window printed.",
     "The window server stopped answering.",
     "The page could not draw the mail. Reload to try again.",
@@ -66,9 +70,14 @@ ROOT_VALUES = {
     "--ink": "#1c140c",
     "--stamp-red": "#8e1c2c",
     "--certified-green": "#1e5631",
+    "--marble": "#cfc8bc",
+    "--lamp": "#1f5d3a",
     "--column-min": "16rem",
     "--drop-ms": "200ms",
     "--font": ('"Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif'),
+    "--sign-font": (
+        '"Avenir Next Condensed", "Helvetica Neue", "Arial Narrow", sans-serif'
+    ),
 }
 BANNED_COLOURS = ("rgb(", "rgba(", "hsl(", "hsla(", "hwb(", "color-mix(")
 TIMER = re.compile(r"""set(?:Timeout|Interval)\s*\(\s*(['"`])""")
@@ -972,7 +981,7 @@ def test_window_js_orders_columns_by_unacked_then_box_id():
     assert "if (a.unacked !== b.unacked) return b.unacked - a.unacked;" in order
     assert "if (a.boxId < b.boxId) return -1;" in order
     assert "if (a.boxId > b.boxId) return 1;" in order
-    assert "number.textContent = String(index + 1)" in order
+    assert 'number.textContent = "Window " + String(index + 1)' in order
     assert "focus({ preventScroll: true })" in order
     assert order.index("if (!changed) return;") < order.index("row.append(")
     for text in ("dialog", "inert", "showModal", "close("):
@@ -990,6 +999,83 @@ def test_window_js_orders_columns_by_unacked_then_box_id():
         "unacked: 0,",
     ):
         assert text in build
+
+
+SIGN_SELECTORS = (".door-number", ".lamp", ".door-count")
+PAGE_FILES = ("index.html", "window.css", "window.js")
+
+
+def test_window_js_builds_teller_window_headers():
+    javascript = _read("window.js")
+    build = _function_body(javascript, "buildColumns")
+    assert 'number.textContent = "Window " + String(index + 1);' in build
+    assert 'lamp.className = "lamp lamp-open";' in build
+    assert 'lamp.textContent = "Open";' in build
+    assert 'count.textContent = "0 in line";' in build
+    assert 'serving.className = "now-serving";' in build
+    assert "serving: serving," in build
+    assert '" unacked"' not in javascript
+    sync = _function_body(javascript, "syncColumn")
+    assert 'column.count.textContent = unacked + " in line";' in sync
+    assert '"Now serving: " + asText(oldest.summary)' in sync
+    assert '"No one in line"' in sync
+    assert "column.serving.textContent" in sync
+    assert sync.index("row.created_at < oldest.created_at") < sync.index(
+        "row.message_id < oldest.message_id"
+    )
+    assert "if (row.acked_at != null) continue;" in sync
+
+
+def test_window_css_styles_the_teller_sign():
+    css = _read("window.css")
+    assert "@font-face" not in css.lower()
+    assert _contrast("--lamp", "--brass") >= 3.0
+    ledge = _rule(css, ".door::after", None)
+    assert ledge["height"] == "10px"
+    assert ledge["background"] == "var(--marble)"
+    assert ledge["border-top"] == "1px solid var(--paper)"
+    serving = _rule(css, ".now-serving", None)
+    assert serving["text-overflow"] == "ellipsis"
+    assert serving["white-space"] == "nowrap"
+    assert serving["overflow"] == "hidden"
+    signed = [
+        selectors
+        for _media, selectors, body in _css_rules(css)
+        if "var(--sign-font)" in body
+    ]
+    assert signed
+    for selectors in signed:
+        for selector in selectors:
+            assert selector in SIGN_SELECTORS, selector
+    lit = False
+    for _media, selectors, body in _css_rules(css):
+        if any(".door" in selector for selector in selectors):
+            assert "gradient" not in body
+        if any("lamp" in selector for selector in selectors):
+            assert "animation" not in body
+            assert "transition" not in body
+            if "var(--lamp)" in body and "border-radius" in body:
+                lit = True
+    assert lit
+    assert "var(--font)" in _rule(css, ".door", None)["font-family"]
+
+
+def test_index_html_names_the_back_office():
+    html = _read("index.html")
+    assert 'id="admin-open">Back office</button>' in html
+    assert ">Admin</button>" not in html
+    assert '<option value="admin">Admin</option>' in html
+    javascript = _read("window.js")
+    show = _function_body(javascript, "showAdmin")
+    assert 'document.title = "Back office · Agent Post Office";' in show
+    assert 'stamp.textContent = "Admin"' in javascript
+
+
+def test_page_files_carry_no_postal_service_mark():
+    for name in PAGE_FILES:
+        text = _read(name).lower()
+        for word in ("usps", "eagle", "postal service", "<img", "<svg"):
+            assert word not in text, (name, word)
 
 
 def test_window_css_certified_green_has_text_contrast_on_paper():

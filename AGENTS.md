@@ -315,13 +315,24 @@ The page at / is a brass-and-wood counter: one column per active box and a
 letter modal, refreshing from /api/boxes, /api/mail and /api/messages/<id>.
 The columns are ordered by unacked count, highest first, then box id, on
 first load and again on each 60-second full refresh (never on the 5-second
-ticks), with the door numbers following the displayed order and keyboard
+ticks), with the window numbers following the displayed order and keyboard
 focus kept; the compose To boxes and the admin tables keep the `/api/boxes`
 order. Above 40rem the columns fill the width in a grid (`repeat(auto-fill,
 minmax(16rem, 1fr))`) that wraps to new rows; at 40rem and below they stay
 16rem wide in one row that scrolls sideways. The focus ring is `--paper` on
 wood (the column row and everything in a column) and ink (`--brass-ink`) on
 paper and brass.
+Each column's header is a teller window sign on brass: `Window <n>` (its
+position in the displayed order), the box's display name, its box id, an
+`Open` lamp (text beside a round `--lamp` green dot; every shown box is
+active), `<n> in line` (its unacked letters) and one ellipsized line
+`Now serving: <summary>` for the oldest unacked letter by `created_at`, then
+`message_id`, or `No one in line`; under it sits a 10px `--marble` counter
+ledge with a 1px `--paper` top edge. The count and the Now serving line
+update on every 5-second tick, full refresh and ack collapse. `Window <n>`,
+the lamp text and the count use `--sign-font`, a system condensed sans stack
+(`"Avenir Next Condensed", "Helvetica Neue", "Arial Narrow", sans-serif`,
+no web font); everything else, letters included, keeps the serif `--font`.
 `/api/mail` returns every unacked delivery plus the acked ones from the last
 8 hours (`HANDLED_HOLD_HOURS`, cut off from `db.utc_now()` at each request),
 at most the 100 most recently acked per box (`HANDLED_CAP_PER_BOX`), both
@@ -334,7 +345,7 @@ the summary and a `HANDLED <time>` postmark (the relative time of the ack,
 the absolute time as its title), and opens the same letter modal as an
 envelope. The drawer is collapsed on load, keeps the owner's open or closed
 choice in memory across refreshes, and is hidden when the column has no
-stubs; the door counts unacked letters only, and `No mail.` shows only when
+stubs; `<n> in line` counts unacked letters only, and `No mail.` shows only when
 a column has neither envelopes nor stubs. When the 60-second full refresh
 finds a letter acked, its envelope collapses into a stub over 200 ms
 (`--drop-ms`), with no animation under `prefers-reduced-motion`. A "Write a letter" button on the plate and
@@ -514,9 +525,9 @@ it and reloads the tray and the columns. Reject opens the confirm dialog
 naming the message id, and Cancel or Escape sends nothing. Both post through
 the admin helper with `X-Window-CSRF`.
 
-The plate's Admin button opens the admin page at `/admin` (the same
+The plate's "Back office" button opens the admin page at `/admin` (the same
 `index.html`, served behind the same session cookie; the launch key admits
-only at `/?key=`), and its "Back to the counter" button reloads `/`, so the
+only at `/?key=`), titled `Back office · Agent Post Office`, and its "Back to the counter" button reloads `/`, so the
 columns and the compose Repo list show any deactivation. The page has three
 sections on paper panels, each with a form, a message line and a table.
 Repos lists every repo (Id, Path, Description, Status), adds one by absolute
