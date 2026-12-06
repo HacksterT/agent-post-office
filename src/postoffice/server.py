@@ -10,7 +10,8 @@ record_rejection in create_app). After a send commits, its deliveries'
 headers are published to the app's `events.Hub`, which pushes them to the
 matching `/events` streams. A send also queues its letter for the
 postmaster, when it is on, in the same transaction, and wakes the app's
-`screener.Screener`, which the app's lifespan runs in the background.
+`screener.Screener`, which the app's lifespan runs in the background beside
+the `alerts.Alerter` that sends the postmaster's alerts.
 """
 
 import sqlite3
@@ -29,7 +30,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import audit, auth, blobs, context, db, events, mail
+from postoffice import alerts, audit, auth, blobs, context, db, events, mail
 
 HEALTH_PATH = "/healthz"
 MCP_PATH = "/mcp"
@@ -366,7 +367,8 @@ class AuthMiddleware:
 def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIApp:
     """Return the post office ASGI app, backed by the store in `home`.
 
-    `clock` times the coalescing of rejection audit rows.
+    `clock` times the coalescing of rejection audit rows and the alerter's
+    collapse window.
     """
     # Imported here: postmaster imports client, which imports shim, which
     # reads this module's INSTRUCTIONS while it loads.
@@ -380,6 +382,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
     )
     hub = events.Hub()
     worker = screener.Screener(home)
+    alerter = alerts.Alerter(home, clock)
 
     async def stream_events(request: Request) -> Response:
         identity: context.Identity = request.scope[context.SCOPE_KEY]
@@ -686,9 +689,10 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
-        """Run FastMCP's session manager and, beside it, the screening worker."""
+        """Run FastMCP's session manager and, beside it, the screener and alerter."""
         async with session_lifespan(app), anyio.create_task_group() as group:
             group.start_soon(worker.run)
+            group.start_soon(alerter.run)
             yield
             group.cancel_scope.cancel()
 
