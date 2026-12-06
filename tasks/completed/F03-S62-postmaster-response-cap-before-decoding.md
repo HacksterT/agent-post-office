@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-05
 priority: should-have
 ---
@@ -18,14 +18,14 @@ priority: should-have
 
 ## Acceptance Criteria
 
-- [ ] The screening request asks for an uncompressed body (`Accept-Encoding: identity`), or the read counts raw bytes (`aiter_raw()`), so no single chunk larger than the cap is decoded in memory.
-- [ ] A test using the in-process stub, a temporary data home and no real Ollama sends a gzip-encoded 200 whose decoded size is far over `RESPONSE_MAX_BYTES` and sees it recorded as `flagged` / `unparseable verdict` without the decoded body being held.
-- [ ] Existing cap tests (8192 parses, 8193 flagged, endless body cut) still pass.
+- [x] The screening request asks for an uncompressed body (`Accept-Encoding: identity`), or the read counts raw bytes (`aiter_raw()`), so no single chunk larger than the cap is decoded in memory.
+- [x] A test using the in-process stub, a temporary data home and no real Ollama sends a gzip-encoded 200 whose decoded size is far over `RESPONSE_MAX_BYTES` and sees it recorded as `flagged` / `unparseable verdict` without the decoded body being held.
+- [x] Existing cap tests (8192 parses, 8193 flagged, endless body cut) still pass.
 
 ## Tasks
 
-- [ ] Change the request headers or the read loop in `_post`.
-- [ ] Add the gzip test.
+- [x] Change the request headers or the read loop in `_post`.
+- [x] Add the gzip test.
 
 ## Technical Notes
 
