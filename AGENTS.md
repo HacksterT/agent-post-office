@@ -102,7 +102,10 @@ token is still live and to revoke it with `postoffice admin tokens` and
 Keychain, since any process running as the user can read it: use it only for
 a box whose agent runs headless and can't use the login Keychain, never for
 `troy`.
-If a destination fails, the new credential is revoked. Only sha256 hashes of tokens are
+If a destination fails, the new credential is revoked. The Keychain write
+(`security -i`) is limited to 30 seconds; one that runs longer counts as a
+failed Keychain write, so the credential is revoked and the usual Keychain
+failure text is shown, in the CLI and the window alike. Only sha256 hashes of tokens are
 stored. Every successful admin command writes one audit row. Admin commands
 are never exposed over MCP.
 

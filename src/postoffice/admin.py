@@ -16,6 +16,8 @@ from pathlib import Path
 from postoffice import auth, ids, shim, token
 
 NOT_REPO_CHARACTER = re.compile(r"[^a-z0-9_-]")
+# Long enough for the owner to answer a macOS Keychain unlock or access prompt.
+KEYCHAIN_WRITE_TIMEOUT_SECONDS = 30
 
 
 class Refused(Exception):
@@ -213,7 +215,8 @@ def write_keychain(box_id: str, token: str) -> bool:
     """Store the token as the Keychain item (service postoffice, account box).
 
     The command goes to `security -i` on stdin, so the token never appears in
-    an argument list. Its output is captured and never echoed.
+    an argument list. Its output is captured and never echoed. A command that
+    runs longer than `KEYCHAIN_WRITE_TIMEOUT_SECONDS` counts as a failed write.
     """
     command = f"add-generic-password -U -s postoffice -a {box_id} -w {token}\n"
     try:
@@ -223,8 +226,9 @@ def write_keychain(box_id: str, token: str) -> bool:
             capture_output=True,
             text=True,
             check=False,
+            timeout=KEYCHAIN_WRITE_TIMEOUT_SECONDS,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
 

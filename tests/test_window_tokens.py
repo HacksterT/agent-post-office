@@ -259,8 +259,8 @@ def test_issue_refuses_a_token_folder_that_is_a_symlink(
 
 @pytest.mark.parametrize(
     "fail",
-    [{"returncode": 1}, {"error": FileNotFoundError("security")}],
-    ids=["non-zero", "oserror"],
+    [{"returncode": 1}, {"error": FileNotFoundError("security")}, {"hang": True}],
+    ids=["non-zero", "oserror", "timeout"],
 )
 def test_a_failed_keychain_write_revokes_and_commits(
     client, security, token_folder, fail
@@ -271,6 +271,7 @@ def test_a_failed_keychain_write_revokes_and_commits(
     assert response.status_code == 500
     assert response.json() == KEYCHAIN_FAILED
     value = keychain_token(security)
+    assert value not in response.text
     [(token_hash, box_id, _, revoked_at)] = credentials()
     assert (token_hash, box_id) == (auth.hash_token(value), "claude_code")
     assert revoked_at is not None
