@@ -13,9 +13,88 @@
 <button type="button" id="compose-open" disabled>Write a letter</button>
 <span id="compose-reason" hidden></span>
 </div>
+<div id="views">
+<button type="button" id="admin-open">Admin</button>
+<button type="button" id="admin-close" hidden>Back to the counter</button>
+</div>
 </header>
 <div id="banner" role="alert" hidden></div>
 <div id="columns" tabindex="-1"></div>
+<main id="admin" hidden>
+<section class="admin-section" aria-labelledby="repos-title">
+<h2 id="repos-title" tabindex="-1">Repos</h2>
+<form id="repo-form" class="admin-form">
+<label for="repo-path">Path</label>
+<input type="text" id="repo-path" required autocomplete="off" placeholder="/Users/&lt;you&gt;/Projects/&lt;repo&gt;">
+<label for="repo-description">Description</label>
+<input type="text" id="repo-description" autocomplete="off">
+<div class="admin-actions">
+<button type="submit" id="repo-add">Add repo</button>
+</div>
+</form>
+<p id="repos-message" class="admin-message" role="status" hidden></p>
+<div class="table-wrap">
+<table>
+<caption>Registered repos</caption>
+<thead>
+<tr><th scope="col">Id</th><th scope="col">Path</th><th scope="col">Description</th><th scope="col">Status</th><th scope="col">Action</th></tr>
+</thead>
+<tbody id="repos-rows"></tbody>
+</table>
+</div>
+</section>
+<section class="admin-section" aria-labelledby="boxes-title">
+<h2 id="boxes-title" tabindex="-1">Boxes</h2>
+<form id="box-form" class="admin-form">
+<label for="box-id">Id</label>
+<input type="text" id="box-id" required autocomplete="off">
+<label for="box-name">Name</label>
+<input type="text" id="box-name" required autocomplete="off">
+<div class="admin-actions">
+<button type="submit" id="box-add">Add box</button>
+</div>
+</form>
+<p id="boxes-message" class="admin-message" role="status" hidden></p>
+<div class="table-wrap">
+<table>
+<caption>Boxes</caption>
+<thead>
+<tr><th scope="col">Id</th><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Live credentials</th><th scope="col">Action</th></tr>
+</thead>
+<tbody id="boxes-rows"></tbody>
+</table>
+</div>
+</section>
+<section class="admin-section" aria-labelledby="tokens-title">
+<h2 id="tokens-title" tabindex="-1">Tokens</h2>
+<form id="token-form" class="admin-form">
+<label for="token-box">Box</label>
+<select id="token-box" required></select>
+<label for="token-label">Label</label>
+<input type="text" id="token-label" autocomplete="off">
+<fieldset class="admin-checks">
+<legend>Send the token to</legend>
+<input type="checkbox" id="token-keychain" checked>
+<label for="token-keychain">Keychain</label>
+<input type="checkbox" id="token-file">
+<label for="token-file">Token file</label>
+</fieldset>
+<div class="admin-actions">
+<button type="submit" id="token-issue">Issue token</button>
+</div>
+</form>
+<p id="tokens-message" class="admin-message" role="status" hidden></p>
+<div class="table-wrap">
+<table>
+<caption>Credentials</caption>
+<thead>
+<tr><th scope="col">Box</th><th scope="col">Label</th><th scope="col">Hash prefix</th><th scope="col">Created</th><th scope="col">Revoked</th><th scope="col">Action</th></tr>
+</thead>
+<tbody id="tokens-rows"></tbody>
+</table>
+</div>
+</section>
+</main>
 <dialog id="letter" role="dialog" aria-modal="true" aria-labelledby="letter-title">
 <h2 id="letter-title"></h2>
 <div id="letter-actions">
@@ -50,6 +129,14 @@
 <button type="button" id="compose-cancel">Cancel</button>
 </div>
 </form>
+</dialog>
+<dialog id="admin-confirm" role="dialog" aria-modal="true" aria-labelledby="admin-confirm-text" aria-describedby="admin-confirm-note">
+<p id="admin-confirm-text"></p>
+<p id="admin-confirm-note" hidden></p>
+<div id="admin-confirm-actions">
+<button type="button" id="admin-confirm-yes">Confirm</button>
+<button type="button" id="admin-confirm-cancel">Cancel</button>
+</div>
 </dialog>
 </body>
 </html>

@@ -775,6 +775,7 @@ def build_window_app(
     app = Starlette(
         routes=[
             Route("/", index, methods=["GET"]),
+            Route("/admin", index, methods=["GET"]),
             Route("/api/boxes", boxes, methods=["GET"]),
             Route("/api/session", send_state, methods=["GET"]),
             Route("/api/repos", repos, methods=["GET"]),

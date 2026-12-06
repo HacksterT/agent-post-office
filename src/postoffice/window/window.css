@@ -62,7 +62,14 @@ body {
   gap: 0.4rem 0.75rem;
 }
 
-[id="compose-open"] {
+[id="views"] {
+  display: flex;
+  gap: 0.5rem;
+}
+
+[id="compose-open"],
+[id="admin-open"],
+[id="admin-close"] {
   padding: 0.35rem 0.8rem;
   border: 2px solid var(--brass-ink);
   background: var(--paper);
@@ -74,7 +81,8 @@ body {
 
 [id="compose-open"]:disabled,
 [id="letter-reply"]:disabled,
-[id="compose-send"]:disabled {
+[id="compose-send"]:disabled,
+.admin-section button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -89,6 +97,11 @@ body {
   color: var(--paper);
   padding: 0.65rem 1.25rem;
   font-family: var(--font);
+}
+
+[id="columns"][hidden],
+[id="pen"][hidden] {
+  display: none;
 }
 
 [id="columns"] {
@@ -476,6 +489,180 @@ body {
   justify-content: flex-end;
 }
 
+[id="admin"]:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1rem 1rem 1.5rem;
+}
+
+.admin-section {
+  padding: 1rem 1.25rem 1.25rem;
+  border: 2px solid var(--brass);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+.admin-section h2 {
+  margin: 0 0 0.75rem;
+  font-family: var(--font);
+  font-size: 1.35rem;
+}
+
+.admin-form {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  gap: 0.55rem 0.75rem;
+  align-items: center;
+  max-width: 42rem;
+}
+
+.admin-form > label {
+  font-weight: bold;
+}
+
+.admin-form input[type="text"],
+.admin-form select {
+  width: 100%;
+  min-width: 0;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+}
+
+.admin-checks {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.5rem;
+  margin: 0;
+  padding: 0.4rem 0.6rem 0.55rem;
+  border: 1px solid var(--ink);
+}
+
+.admin-checks legend {
+  padding: 0 0.3rem;
+  font-weight: bold;
+}
+
+.admin-checks label {
+  margin-right: 1rem;
+}
+
+.admin-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.admin-section button {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.admin-message {
+  margin: 0.75rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border: 2px solid var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.table-wrap {
+  margin-top: 0.75rem;
+  overflow-x: auto;
+}
+
+.admin-section table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.admin-section caption {
+  text-align: left;
+  font-style: italic;
+  padding-bottom: 0.35rem;
+}
+
+.admin-section th,
+.admin-section td {
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--ink);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.admin-section th {
+  border-bottom-width: 2px;
+  white-space: nowrap;
+}
+
+.admin-section td {
+  overflow-wrap: anywhere;
+}
+
+.row-inactive td,
+.row-revoked td {
+  border-bottom-style: dashed;
+  font-style: italic;
+}
+
+.row-inactive td:not(:last-child),
+.row-revoked td:not(:last-child) {
+  opacity: 0.7;
+}
+
+[id="admin-confirm"] {
+  width: min(32rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 1.25rem 1.4rem 1.25rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+}
+
+[id="admin-confirm"]::backdrop {
+  background: var(--ink);
+}
+
+[id="admin-confirm-text"] {
+  margin: 0 0 0.5rem;
+  font-size: 1.15rem;
+  font-weight: bold;
+  overflow-wrap: anywhere;
+}
+
+[id="admin-confirm-note"] {
+  margin: 0 0 0.5rem;
+}
+
+[id="admin-confirm-actions"] {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+}
+
+[id="admin-confirm-yes"],
+[id="admin-confirm-cancel"] {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 1rem;
+}
+
 @media (max-width: 40rem) {
   [id="columns"] {
     flex-wrap: nowrap;
@@ -500,6 +687,11 @@ body {
 
   [id="compose-form"] .compose-line input {
     flex: 1 0 100%;
+  }
+
+  .admin-form {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.3rem;
   }
 }
 
