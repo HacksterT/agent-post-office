@@ -359,11 +359,23 @@
   function syncColumn(boxId) {
     const column = columnByBox.get(boxId);
     let unacked = 0;
+    let oldest = null;
     for (let index = 0; index < column.keys.length; index += 1) {
-      if (rows.get(column.keys[index]).acked_at == null) unacked += 1;
+      const row = rows.get(column.keys[index]);
+      if (row.acked_at != null) continue;
+      unacked += 1;
+      if (
+        oldest === null ||
+        row.created_at < oldest.created_at ||
+        (row.created_at === oldest.created_at && row.message_id < oldest.message_id)
+      ) {
+        oldest = row;
+      }
     }
     column.unacked = unacked;
-    column.count.textContent = unacked + " unacked";
+    column.count.textContent = unacked + " in line";
+    column.serving.textContent =
+      oldest === null ? "No one in line" : "Now serving: " + asText(oldest.summary);
     const handled = column.stubKeys.length;
     column.empty.hidden = column.keys.length + handled !== 0;
     column.drawer.hidden = handled === 0;
@@ -377,7 +389,7 @@
     for (const boxId of columnByBox.keys()) syncColumn(boxId);
   }
 
-  // Columns run by unacked count, highest first, then box id; the doors are
+  // Columns run by unacked count, highest first, then box id; the windows are
   // renumbered to match. Focus inside the row survives the move.
   function orderColumns() {
     const row = document.getElementById("columns");
@@ -391,7 +403,7 @@
     let changed = false;
     for (let index = 0; index < order.length; index += 1) {
       if (row.children[index] !== order[index].section) changed = true;
-      order[index].number.textContent = String(index + 1);
+      order[index].number.textContent = "Window " + String(index + 1);
     }
     if (!changed) return;
     const focused = document.activeElement;
@@ -438,7 +450,11 @@
 
       const number = document.createElement("span");
       number.className = "door-number";
-      number.textContent = String(index + 1);
+      number.textContent = "Window " + String(index + 1);
+
+      const lamp = document.createElement("span");
+      lamp.className = "lamp lamp-open";
+      lamp.textContent = "Open";
 
       const name = document.createElement("span");
       name.className = "door-name";
@@ -450,9 +466,13 @@
 
       const count = document.createElement("span");
       count.className = "door-count";
-      count.textContent = "0 unacked";
+      count.textContent = "0 in line";
 
-      door.append(number, name, idLine, count);
+      const serving = document.createElement("span");
+      serving.className = "now-serving";
+      serving.textContent = "No one in line";
+
+      door.append(number, lamp, name, idLine, count, serving);
 
       const empty = document.createElement("p");
       empty.className = "empty";
@@ -487,6 +507,7 @@
         keys: [],
         stubKeys: [],
         count: count,
+        serving: serving,
         empty: empty,
         list: list,
         drawer: drawer,
@@ -1872,6 +1893,7 @@
   }
 
   function showAdmin() {
+    document.title = "Back office · Agent Post Office";
     document.getElementById("columns").hidden = true;
     document.getElementById("tray").hidden = true;
     document.getElementById("certified-count").hidden = true;

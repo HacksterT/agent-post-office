@@ -6,9 +6,12 @@
   --paper: #f3eee4;
   --ink: #1c140c;
   --stamp-red: #8e1c2c;
+  --marble: #cfc8bc;
+  --lamp: #1f5d3a;
   --column-min: 16rem;
   --drop-ms: 200ms;
   --font: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
+  --sign-font: "Avenir Next Condensed", "Helvetica Neue", "Arial Narrow", sans-serif;
 }
 
 *,
@@ -179,22 +182,51 @@ body {
   background: var(--brass);
   color: var(--brass-ink);
   border: 2px solid var(--brass-ink);
-  box-shadow: inset 0 0 0 4px var(--brass), inset 0 0 0 6px var(--brass-ink);
+  box-shadow:
+    inset 0 1px 0 var(--paper),
+    inset 0 0 0 4px var(--brass),
+    inset 0 0 0 6px var(--brass-ink);
   font-family: var(--font);
 }
 
 .door::after {
   content: "";
   display: block;
-  height: 0.4rem;
-  margin-top: 0.45rem;
-  background: var(--brass-ink);
+  height: 10px;
+  margin: 0.45rem -0.6rem -0.5rem;
+  background: var(--marble);
+  border-top: 1px solid var(--paper);
+}
+
+.door-number,
+.lamp,
+.door-count {
+  font-family: var(--sign-font);
+  font-stretch: condensed;
 }
 
 .door-number {
-  font-size: 1.75rem;
+  font-size: 1.6rem;
   font-weight: bold;
   line-height: 1;
+}
+
+.lamp {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+  font-weight: bold;
+}
+
+.lamp-open::before {
+  content: "";
+  width: 0.65rem;
+  height: 0.65rem;
+  border: 1px solid var(--brass-ink);
+  border-radius: 50%;
+  background: var(--lamp);
 }
 
 .door-name {
@@ -204,6 +236,15 @@ body {
 .door-id,
 .door-count {
   font-size: 0.85rem;
+}
+
+.now-serving {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .empty {

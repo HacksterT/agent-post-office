@@ -786,3 +786,9 @@ def test_placeholder_page_has_no_inline_script_or_style(authed: TestClient) -> N
     assert "textContent" in javascript
     assert "innerHTML" not in javascript
     assert 'fetch("/api/boxes")' in javascript
+
+
+def test_admin_page_is_the_back_office(authed: TestClient) -> None:
+    page = authed.get("/admin")
+    assert page.status_code == 200
+    assert "Back office" in page.text
