@@ -238,6 +238,15 @@ def test_admission(client: TestClient, seeded: Seeded) -> None:
     assert wrong_cookie.text == ADMIT
     client.cookies.clear()
 
+    admin_page = client.get("/admin")
+    assert admin_page.status_code == 401
+    assert admin_page.text == ADMIT
+    assert_secure(admin_page)
+    admin_key = client.get("/admin", params={"key": KEY})
+    assert admin_key.status_code == 401
+    assert admin_key.text == ADMIT
+    assert "set-cookie" not in admin_key.headers
+
     wrong_key = client.get("/", params={"key": "wrong-key"})
     assert wrong_key.status_code == 401
     assert wrong_key.text == ADMIT

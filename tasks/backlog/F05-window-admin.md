@@ -28,7 +28,7 @@ Boxes already have an `active` column, and an inactive box's tokens get 401 and 
 | F05-S02 | Deactivate and reactivate boxes from the CLI | Must-Have | completed |
 | F05-S03 | Window admin API for repos and boxes | Must-Have | completed |
 | F05-S04 | Window admin API for tokens | Must-Have | completed |
-| F05-S05 | Admin page in the window | Must-Have | open |
+| F05-S05 | Admin page in the window | Must-Have | completed |
 | F05-S06 | An `admin` kind for mail that isn't about a repo | Should-Have | open |
 | F05-S07 | Write one letter to several boxes from the window | Should-Have | open |
 

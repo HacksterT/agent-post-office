@@ -79,9 +79,76 @@ def test_window_js_has_no_forbidden_sinks():
     assert re.search(r"\bexport\b", javascript) is None
     assert TIMER.search(javascript) is None
     assert 'fetch("/api/boxes")' in javascript
-    assert javascript.count("POST") == 1
+    assert javascript.count("POST") == 2
+    assert javascript.count('method: "POST"') == 2
+    assert javascript.count("method:") == 2
     assert 'fetch("/api/send"' in javascript
     assert '"X-Window-CSRF"' in javascript
+
+
+def test_window_js_admin_writes_go_through_one_helper():
+    javascript = _read("window.js")
+    helper = _function_body(javascript, "adminPost")
+    assert 'method: "POST"' in helper
+    assert '"Content-Type": "application/json"' in helper
+    assert '"X-Window-CSRF": csrf' in helper
+    assert "JSON.stringify(payload)" in helper
+    assert helper.index("csrf === null") < helper.index("fetch(")
+    send = _function_body(javascript, "sendLetter")
+    assert 'method: "POST"' in send
+    assert 'fetch("/api/send"' in send
+
+
+def test_window_js_has_the_admin_page():
+    javascript = _read("window.js")
+    for text in (
+        '"/api/admin/repos"',
+        '"/api/admin/boxes"',
+        '"/api/admin/tokens"',
+        'location.assign("/admin")',
+        'location.assign("/")',
+        "encodeURIComponent",
+        '"X-Window-CSRF"',
+        '"Content-Type": "application/json"',
+        "row-inactive",
+        "row-revoked",
+    ):
+        assert text in javascript
+    assert re.search(r"\b(alert|confirm|prompt)\s*\(", javascript) is None
+    assert javascript.count("setInterval(") == 2
+    assert javascript.count('"/api/admin/tokens"') == 2
+    assert len(re.findall(r"(?<!function )loadTokens\(\)", javascript)) == 3
+    for name in ("showAdmin", "revokeToken", "issueToken"):
+        assert "loadTokens()" in _function_body(javascript, name)
+    boot = _function_body(javascript, "boot")
+    admin = boot.index('location.pathname === "/admin"')
+    assert admin < boot.index("showAdmin()") < boot.index("loadFirst()")
+    show = _function_body(javascript, "showAdmin")
+    for call in ("loadFirst", "setInterval", "setTimeout"):
+        assert call not in show
+    row = _function_body(javascript, "boxRow")
+    assert 'active && boxId === "troy"' in row
+    sync = _function_body(javascript, "syncTokenFile")
+    assert "file.checked = false" in sync
+    assert "file.disabled = troy" in sync
+
+
+def test_index_html_has_the_admin_page():
+    html = _read("index.html")
+    for text in (
+        'id="admin-open"',
+        'id="admin-close"',
+        'id="admin"',
+        'id="admin-confirm"',
+        'placeholder="/Users/&lt;you&gt;/Projects/&lt;repo&gt;"',
+    ):
+        assert text in html
+    assert html.count("href=") == 1
+    controls = re.findall(r'<(?:input|select)\b[^>]*\bid="([^"]+)"', html)
+    assert "repo-path" in controls
+    assert "token-file" in controls
+    for control in controls:
+        assert f'<label for="{control}">' in html, control
 
 
 def test_window_js_handles_repo_required():
@@ -317,10 +384,13 @@ def test_static_routes_send_the_csp(tmp_path: Path):
         admitted = client.get("/", params={"key": KEY})
         assert admitted.status_code == 303
         client.cookies.set("po_window", admitted.cookies["po_window"])
-        for path in ("/", "/static/window.js", "/static/window.css"):
+        for path in ("/", "/admin", "/static/window.js", "/static/window.css"):
             response = client.get(path)
             assert response.status_code == 200
             assert (
                 response.headers["content-security-policy"]
                 == window.SECURITY_HEADERS["content-security-policy"]
             )
+        admin = client.get("/admin")
+        assert admin.headers["content-type"].startswith("text/html")
+        assert admin.content == client.get("/").content

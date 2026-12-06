@@ -20,6 +20,10 @@
   let sending = false;
   let started = false;
   let sessionLoaded = false;
+  let confirmAction = null;
+  let confirmOpener = null;
+  let confirmSection = null;
+  let confirmGo = false;
 
   function asText(value) {
     if (value == null) return "";
@@ -49,6 +53,11 @@
   const STOPPED = "The window server stopped answering.";
   const NOT_DRAWN = "The page could not draw the mail. Reload to try again.";
   const SUMMARY_MAX = 200;
+  const NO_SESSION = "The page has no session yet. Reload to try again.";
+  const DESTINATION_WORDS = {
+    keychain: "the Keychain",
+    token_file: "the token file",
+  };
 
   function showSession() {
     showBanner(SESSION_ENDED);
@@ -975,9 +984,443 @@
       .catch(retryFirst);
   }
 
+  function setMessage(section, text) {
+    const line = document.getElementById(section + "-message");
+    line.textContent = text;
+    line.hidden = text === "";
+  }
+
+  function addCell(row, text) {
+    const cell = document.createElement("td");
+    cell.textContent = text;
+    row.append(cell);
+    return cell;
+  }
+
+  function rowButton(text, label) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "row-action";
+    button.textContent = text;
+    button.setAttribute("aria-label", label);
+    return button;
+  }
+
+  function statusWord(active) {
+    return active ? "active" : "inactive";
+  }
+
+  function withWarning(text, answer) {
+    if (typeof answer.warning !== "string") return text;
+    return text + " " + answer.warning;
+  }
+
+  function destinationWords(destinations) {
+    const words = [];
+    const list = Array.isArray(destinations) ? destinations : [];
+    for (let index = 0; index < list.length; index += 1) {
+      words.push(DESTINATION_WORDS[list[index]] || asText(list[index]));
+    }
+    return words.join(" and ");
+  }
+
+  // The text for a failed admin request; null is a network failure.
+  async function failureText(response) {
+    if (response === null) return STOPPED;
+    if (response.status === 401) {
+      showSession();
+      return SESSION_ENDED;
+    }
+    if (response.status === 403) return "Refused.";
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch (error) {
+      answer = null;
+    }
+    const known = [400, 413, 500].includes(response.status);
+    if (!known || answer === null || typeof answer.error !== "string") {
+      return STOPPED;
+    }
+    return answer.error;
+  }
+
+  async function adminLoad(section, path) {
+    let response = null;
+    try {
+      response = await fetch(path);
+    } catch (error) {
+      response = null;
+    }
+    if (!isOk(response)) {
+      setMessage(section, await failureText(response));
+      return null;
+    }
+    let list = null;
+    try {
+      list = await response.json();
+    } catch (error) {
+      list = null;
+    }
+    if (!Array.isArray(list)) {
+      setMessage(section, STOPPED);
+      return null;
+    }
+    return list;
+  }
+
+  // Every admin write goes through here; null means the message line says why.
+  async function adminPost(section, button, path, payload) {
+    if (csrf === null) {
+      setMessage(section, NO_SESSION);
+      return null;
+    }
+    setMessage(section, "");
+    const hadFocus = document.activeElement === button;
+    button.disabled = true;
+    let response = null;
+    try {
+      response = await fetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Window-CSRF": csrf },
+        body: JSON.stringify(payload),
+      });
+    } catch (error) {
+      response = null;
+    }
+    button.disabled = false;
+    const active = document.activeElement;
+    if (hadFocus && (active === null || active === document.body)) button.focus();
+    if (!isOk(response)) {
+      setMessage(section, await failureText(response));
+      return null;
+    }
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch (error) {
+      answer = null;
+    }
+    if (answer === null || typeof answer !== "object") {
+      setMessage(section, STOPPED);
+      return null;
+    }
+    return answer;
+  }
+
+  // A row button gone with its rebuilt table hands focus to the section heading.
+  function refocus(section, button) {
+    if (button.isConnected) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body) {
+      document.getElementById(section + "-title").focus();
+    }
+  }
+
+  function askConfirm(button, section, text, note, verb, action) {
+    const dialog = document.getElementById("admin-confirm");
+    if (dialog.open) return;
+    confirmOpener = button;
+    confirmSection = section;
+    confirmAction = action;
+    confirmGo = false;
+    document.getElementById("admin-confirm-text").textContent = text;
+    const line = document.getElementById("admin-confirm-note");
+    line.textContent = note;
+    line.hidden = note === "";
+    document.getElementById("admin-confirm-yes").textContent = verb;
+    document.getElementById("plate").inert = true;
+    document.getElementById("admin").inert = true;
+    dialog.showModal();
+    document.getElementById("admin-confirm-cancel").focus();
+  }
+
+  function bindConfirm() {
+    const dialog = document.getElementById("admin-confirm");
+    document.getElementById("admin-confirm-cancel").addEventListener("click", function () {
+      dialog.close();
+    });
+    document.getElementById("admin-confirm-yes").addEventListener("click", function () {
+      confirmGo = true;
+      dialog.close();
+    });
+    dialog.addEventListener("close", function () {
+      const action = confirmGo ? confirmAction : null;
+      confirmAction = null;
+      confirmGo = false;
+      document.getElementById("plate").inert = false;
+      document.getElementById("admin").inert = false;
+      const target =
+        confirmOpener !== null && confirmOpener.isConnected
+          ? confirmOpener
+          : document.getElementById(confirmSection + "-title");
+      target.focus();
+      if (action !== null) action();
+    });
+    trapTab(dialog);
+  }
+
+  function repoRow(repo) {
+    const row = document.createElement("tr");
+    const active = repo.active === true;
+    if (!active) row.className = "row-inactive";
+    const repoId = asText(repo.repo_id);
+    addCell(row, repoId);
+    addCell(row, asText(repo.path)).className = "cell-wrap";
+    addCell(row, asText(repo.description)).className = "cell-wrap";
+    addCell(row, statusWord(active));
+    const verb = active ? "Deactivate" : "Reactivate";
+    const button = rowButton(verb, verb + " repo " + repoId);
+    button.addEventListener("click", function () {
+      toggleRepo(button, repoId, active);
+    });
+    addCell(row, "").append(button);
+    return row;
+  }
+
+  async function loadRepos() {
+    const list = await adminLoad("repos", "/api/admin/repos");
+    if (list === null) return;
+    const body = document.getElementById("repos-rows");
+    clearChildren(body);
+    for (let index = 0; index < list.length; index += 1) {
+      body.append(repoRow(list[index]));
+    }
+  }
+
+  async function toggleRepo(button, repoId, active) {
+    const step = active ? "/deactivate" : "/reactivate";
+    const path = "/api/admin/repos/" + encodeURIComponent(repoId) + step;
+    const answer = await adminPost("repos", button, path, {});
+    if (answer === null) return;
+    const done = active ? "Deactivated repo " : "Reactivated repo ";
+    setMessage("repos", done + repoId + ".");
+    await loadRepos();
+    refocus("repos", button);
+  }
+
+  async function addRepo() {
+    const description = document.getElementById("repo-description").value;
+    const payload = {
+      path: document.getElementById("repo-path").value,
+      description: description === "" ? null : description,
+    };
+    const button = document.getElementById("repo-add");
+    const answer = await adminPost("repos", button, "/api/admin/repos", payload);
+    if (answer === null) return;
+    const remote = answer.remote == null ? "none" : asText(answer.remote);
+    setMessage(
+      "repos",
+      "Added " + asText(answer.repo_id) + ". Remote: " + remote + ".",
+    );
+    document.getElementById("repo-form").reset();
+    await loadRepos();
+  }
+
+  function boxRow(box) {
+    const row = document.createElement("tr");
+    const active = box.active === true;
+    if (!active) row.className = "row-inactive";
+    const boxId = asText(box.box_id);
+    addCell(row, boxId);
+    addCell(row, asText(box.display_name)).className = "cell-wrap";
+    addCell(row, statusWord(active));
+    addCell(row, asText(box.live_credentials));
+    const cell = addCell(row, "");
+    if (active && boxId === "troy") return row;
+    const verb = active ? "Deactivate" : "Reactivate";
+    const button = rowButton(verb, verb + " box " + boxId);
+    button.addEventListener("click", function () {
+      if (!active) {
+        toggleBox(button, boxId, false);
+        return;
+      }
+      askConfirm(
+        button,
+        "boxes",
+        "Deactivate box " + boxId + "?",
+        "Its tokens stop working and its column leaves the counter until it is reactivated.",
+        "Deactivate",
+        function () {
+          toggleBox(button, boxId, true);
+        },
+      );
+    });
+    cell.append(button);
+    return row;
+  }
+
+  function syncTokenFile() {
+    const file = document.getElementById("token-file");
+    const troy = document.getElementById("token-box").value === "troy";
+    if (troy) file.checked = false;
+    file.disabled = troy;
+  }
+
+  function fillTokenBoxes(boxList) {
+    const select = document.getElementById("token-box");
+    const chosen = select.value;
+    clearChildren(select);
+    for (let index = 0; index < boxList.length; index += 1) {
+      const box = boxList[index];
+      const boxId = asText(box.box_id);
+      addOption(select, boxId, asText(box.display_name) + " (" + boxId + ")");
+      if (boxId === chosen) select.value = chosen;
+    }
+    syncTokenFile();
+  }
+
+  async function loadBoxes() {
+    const list = await adminLoad("boxes", "/api/admin/boxes");
+    if (list === null) return;
+    const body = document.getElementById("boxes-rows");
+    clearChildren(body);
+    for (let index = 0; index < list.length; index += 1) {
+      body.append(boxRow(list[index]));
+    }
+    fillTokenBoxes(list);
+  }
+
+  async function toggleBox(button, boxId, active) {
+    const step = active ? "/deactivate" : "/reactivate";
+    const path = "/api/admin/boxes/" + encodeURIComponent(boxId) + step;
+    const answer = await adminPost("boxes", button, path, {});
+    if (answer === null) return;
+    const done = active ? "Deactivated box " : "Reactivated box ";
+    setMessage("boxes", done + boxId + ".");
+    await loadBoxes();
+    refocus("boxes", button);
+  }
+
+  async function addBox() {
+    const payload = {
+      box_id: document.getElementById("box-id").value,
+      name: document.getElementById("box-name").value,
+    };
+    const button = document.getElementById("box-add");
+    const answer = await adminPost("boxes", button, "/api/admin/boxes", payload);
+    if (answer === null) return;
+    setMessage("boxes", "Added box " + asText(answer.box_id) + ".");
+    document.getElementById("box-form").reset();
+    await loadBoxes();
+  }
+
+  function tokenRow(token) {
+    const row = document.createElement("tr");
+    const revoked = token.revoked_at != null;
+    if (revoked) row.className = "row-revoked";
+    const boxId = asText(token.box_id);
+    const prefix = asText(token.hash_prefix);
+    addCell(row, boxId);
+    addCell(row, asText(token.label)).className = "cell-wrap";
+    addCell(row, prefix);
+    addCell(row, asText(token.created_at));
+    addCell(row, revoked ? asText(token.revoked_at) : "live");
+    const cell = addCell(row, "");
+    if (revoked) return row;
+    const button = rowButton("Revoke", "Revoke token " + prefix);
+    button.addEventListener("click", function () {
+      askConfirm(
+        button,
+        "tokens",
+        "Revoke token " + prefix + " for " + boxId + "?",
+        "",
+        "Revoke",
+        function () {
+          revokeToken(button, prefix);
+        },
+      );
+    });
+    cell.append(button);
+    return row;
+  }
+
+  // Each tokens fetch writes an audit row, so it never runs on a timer.
+  async function loadTokens() {
+    const list = await adminLoad("tokens", "/api/admin/tokens");
+    if (list === null) return;
+    const body = document.getElementById("tokens-rows");
+    clearChildren(body);
+    for (let index = 0; index < list.length; index += 1) {
+      body.append(tokenRow(list[index]));
+    }
+  }
+
+  async function revokeToken(button, prefix) {
+    const path = "/api/admin/tokens/" + encodeURIComponent(prefix) + "/revoke";
+    const answer = await adminPost("tokens", button, path, {});
+    if (answer === null) return;
+    const text =
+      "Revoked " + asText(answer.hash_prefix) + " for " + asText(answer.box_id) + ".";
+    setMessage("tokens", withWarning(text, answer));
+    await Promise.all([loadTokens(), loadBoxes()]);
+    refocus("tokens", button);
+  }
+
+  async function issueToken() {
+    const label = document.getElementById("token-label").value;
+    const payload = {
+      box_id: document.getElementById("token-box").value,
+      label: label === "" ? null : label,
+      keychain: document.getElementById("token-keychain").checked,
+      token_file: document.getElementById("token-file").checked,
+    };
+    const button = document.getElementById("token-issue");
+    const answer = await adminPost("tokens", button, "/api/admin/tokens", payload);
+    if (answer === null) return;
+    const text =
+      "Issued " +
+      asText(answer.hash_prefix) +
+      " for " +
+      asText(answer.box_id) +
+      " to " +
+      destinationWords(answer.destinations) +
+      ".";
+    setMessage("tokens", withWarning(text, answer));
+    await Promise.all([loadTokens(), loadBoxes()]);
+  }
+
+  function onSubmit(formId, handler) {
+    document.getElementById(formId).addEventListener("submit", function (event) {
+      event.preventDefault();
+      handler();
+    });
+  }
+
+  function bindAdmin() {
+    document.getElementById("admin-open").addEventListener("click", function () {
+      location.assign("/admin");
+    });
+    document.getElementById("admin-close").addEventListener("click", function () {
+      location.assign("/");
+    });
+    onSubmit("repo-form", addRepo);
+    onSubmit("box-form", addBox);
+    onSubmit("token-form", issueToken);
+    document.getElementById("token-box").addEventListener("change", syncTokenFile);
+    bindConfirm();
+  }
+
+  function showAdmin() {
+    document.getElementById("columns").hidden = true;
+    document.getElementById("pen").hidden = true;
+    document.getElementById("admin-open").hidden = true;
+    document.getElementById("admin-close").hidden = false;
+    document.getElementById("admin").hidden = false;
+    loadSession();
+    loadRepos();
+    loadBoxes();
+    loadTokens();
+  }
+
   function boot() {
     bindDialog();
     bindCompose();
+    bindAdmin();
+    if (location.pathname === "/admin") {
+      showAdmin();
+      return;
+    }
     loadSession();
     loadFirst();
   }
