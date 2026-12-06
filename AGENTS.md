@@ -308,19 +308,35 @@ window writes the store only for admin actions, through the `/api/admin/`
 routes below, each on its own `db.connect` transaction with the CLI's audit
 row plus ` via=window`.
 
-The page at / is a brass-and-wood counter: one column per active box, an
-envelope per delivery, and a letter modal, refreshing from /api/boxes,
-/api/mail and /api/messages/<id>. The columns are ordered by unacked count,
-highest first, then box id, on first load and again on each 60-second full
-refresh (never on the 5-second ticks), with the door numbers following the
-displayed order and keyboard focus kept; the compose To boxes and the admin
-tables keep the `/api/boxes` order. Above 40rem the columns fill the width in
-a grid (`repeat(auto-fill, minmax(16rem, 1fr))`) that wraps to new rows; at
-40rem and below they stay 16rem wide in one row that scrolls sideways. The
-focus ring is `--paper` on wood (the column row and everything in a column)
-and ink (`--brass-ink`) on paper and brass. A "Write a letter" button on
-the plate and a "Reply" button in the letter modal open a compose modal
-(To, Repo, Kind of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
+The page at / is a brass-and-wood counter: one column per active box and a
+letter modal, refreshing from /api/boxes, /api/mail and /api/messages/<id>.
+The columns are ordered by unacked count, highest first, then box id, on
+first load and again on each 60-second full refresh (never on the 5-second
+ticks), with the door numbers following the displayed order and keyboard
+focus kept; the compose To boxes and the admin tables keep the `/api/boxes`
+order. Above 40rem the columns fill the width in a grid (`repeat(auto-fill,
+minmax(16rem, 1fr))`) that wraps to new rows; at 40rem and below they stay
+16rem wide in one row that scrolls sideways. The focus ring is `--paper` on
+wood (the column row and everything in a column) and ink (`--brass-ink`) on
+paper and brass.
+`/api/mail` returns every unacked delivery plus the acked ones from the last
+8 hours (`HANDLED_HOLD_HOURS`, cut off from `db.utc_now()` at each request),
+at most the 100 most recently acked per box (`HANDLED_CAP_PER_BOX`), both
+applied before the `since` filter. Each column shows its unacked letters as
+full envelopes, oldest first, and below them a handled drawer
+(`.handled-drawer`): a toggle button labelled `<n> handled · show` or
+`<n> handled · hide`, with `aria-expanded` and `aria-controls`, over a list
+of one-line receipt stubs, newest acked first. Each stub shows the sender,
+the summary and a `HANDLED <time>` postmark (the relative time of the ack,
+the absolute time as its title), and opens the same letter modal as an
+envelope. The drawer is collapsed on load, keeps the owner's open or closed
+choice in memory across refreshes, and is hidden when the column has no
+stubs; the door counts unacked letters only, and `No mail.` shows only when
+a column has neither envelopes nor stubs. When the 60-second full refresh
+finds a letter acked, its envelope collapses into a stub over 200 ms
+(`--drop-ms`), with no animation under `prefers-reduced-motion`. A "Write a letter" button on the plate and
+a "Reply" button in the letter modal open a compose modal (To, Repo, Kind
+of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
 /api/boxes and `GET /api/repos` (active registered repos by id). Choosing
 Admin clears and disables Repo and shows the note `Admin letters carry no
 repo.` under it; switching back to Note or Task restores the repo chosen
@@ -339,6 +355,8 @@ without one, and `/api/messages/<id>` has `screening` as `{"status",
 flagged letter's envelope shows a `Flagged` mark and its rule ids, and its
 button's label adds `, flagged by the postmaster` and `: <rule ids>`; an
 unscreened one shows a quieter `Unscreened` mark and adds `, unscreened`.
+A stub shows no mark, repo tag, clip or stamp, but its label is `From
+<sender>: <summary>` with the same suffix, then `, handled <time>`.
 The letter modal then shows a `Postmaster` field (`Flagged: <rule ids>` or
 `Unscreened`) and a `Reason` field. No other status is shown. An envelope
 already on the counter picks up its mark on the 60-second full refresh.
