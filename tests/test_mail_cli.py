@@ -669,6 +669,11 @@ def test_loopback_hosts():
         assert not client.loopback(url), url
 
 
+def test_loopback_has_one_home():
+    assert client.LOOPBACK_HOSTS is shim_module.LOOPBACK_HOSTS
+    assert client.loopback is shim_module.loopback
+
+
 TROY_REFUSED = (
     "postoffice mail: refusing the troy box: only the post office window sends as troy"
 )

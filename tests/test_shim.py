@@ -23,7 +23,7 @@ from mcp.types import (
 )
 
 from postoffice import db, server
-from postoffice.shim import TOOL_NAMES
+from postoffice.shim import LOOPBACK_HOSTS, TOOL_NAMES
 from tests.helpers import (
     FAKE_SECURITY,
     POSTOFFICE,
@@ -40,6 +40,7 @@ INLINE_LIMIT = 65536
 TROY_REFUSED = (
     "postoffice: refusing the troy box: only the post office window sends as troy"
 )
+OFF_MACHINE = "postoffice: refusing to send the token to a server off this machine"
 # Leaves $KEYCHAIN_MARKER behind, then answers as FAKE_SECURITY does.
 RECORDING_SECURITY = FAKE_SECURITY.replace(
     "#!/bin/sh\n", '#!/bin/sh\n: > "$KEYCHAIN_MARKER"\n', 1
@@ -218,6 +219,86 @@ async def test_troy_box_is_refused(repo_a, shim, with_token):
         assert result.isError
         assert text_of(result) == TROY_REFUSED
     assert not marker.exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("with_token", [False, True])
+@pytest.mark.parametrize("source", ["flag", "env"])
+@pytest.mark.parametrize("box", [None, "troy"])
+async def test_off_machine_url_is_refused(repo_a, shim, source, with_token, box):
+    """A host outside LOOPBACK_HOSTS: no token read, no connection, every tool refused.
+
+    127.1 is not a loopback host string but connects to 127.0.0.1, so a leaked
+    connection reaches the listening socket. The troy refusal comes first.
+    """
+    box_id = box or "claude_code"
+    marker = shim.tmp_path / "keychain-called"
+    shim.fake_security(RECORDING_SECURITY)
+    shim.env.update(
+        EXPECT_BOX=box_id,
+        KEYCHAIN_MARKER=str(marker),
+        FAKE_KEYCHAIN_TOKEN=shim.token(box_id),
+    )
+    if box is not None:
+        shim.env["POSTOFFICE_BOX"] = box
+    if with_token:
+        shim.env["POSTOFFICE_TOKEN"] = shim.token(box_id)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        server_url = f"http://127.1:{sock.getsockname()[1]}/mcp"
+        assert "127.1" not in LOOPBACK_HOSTS
+        args: tuple[str, ...] = ()
+        if source == "flag":
+            args = ("--server", server_url)
+        else:
+            shim.env["POSTOFFICE_URL"] = server_url
+        async with shim.session(repo_a, *args) as session:
+            listed = [tool.name for tool in (await session.list_tools()).tools]
+            results = [
+                await shim.call(session, "whoami"),
+                await shim.call(
+                    session, "send", {"to": "claude_code", "summary": "hi"}
+                ),
+                await shim.call(session, "get_file", {"blob_id": "0" * 64}),
+                await shim.call(session, "check_box"),
+            ]
+            await anyio.sleep(1.5)
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert sorted(listed) == sorted(TOOL_NAMES)
+    for result in results:
+        assert result.isError
+        assert text_of(result) == (TROY_REFUSED if box == "troy" else OFF_MACHINE)
+    assert not marker.exists()
+    stderr = shim.stderr()
+    for secret in shim.secrets:
+        assert secret not in stderr
+
+
+@pytest.mark.anyio
+async def test_localhost_url_works(url, repo_a, shim):
+    """A loopback host name, not only 127.0.0.1, reaches the server as before."""
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    async with mcp_session(url, issue("troy")) as (session, _):
+        sent = await call(
+            session,
+            "send",
+            {"to": "claude_code", "summary": "via localhost", "parts": [{"text": "x"}]},
+        )
+    server_url = url.replace("127.0.0.1", "localhost", 1) + "/mcp"
+    async with shim.session(repo_a, "--server", server_url) as session:
+        whoami = await shim.call(session, "whoami")
+        checked = await shim.call(session, "check_box")
+    assert whoami.structuredContent == {
+        "box_id": "claude_code",
+        "current_repo": "repo-a",
+    }
+    assert not checked.isError
+    assert checked.structuredContent is not None
+    ids = [message["message_id"] for message in checked.structuredContent["messages"]]
+    assert ids == [sent["message_id"]]
 
 
 @pytest.mark.anyio
