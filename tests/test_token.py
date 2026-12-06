@@ -393,6 +393,68 @@ def test_token_is_the_first_line(monkeypatch, folder, content, expected):
     assert token.load_token() == expected
 
 
+def spy_read(monkeypatch) -> list[int]:
+    """Spy on os.read; return the list of byte counts it is asked for."""
+    asked: list[int] = []
+    real_read = os.read
+
+    def read(fd: int, n: int) -> bytes:
+        asked.append(n)
+        return real_read(fd, n)
+
+    monkeypatch.setattr(os, "read", read)
+    return asked
+
+
+def test_file_over_the_cap_gives_none_unread(monkeypatch, folder):
+    fail_keychain(monkeypatch)
+    line = SECRET.encode() + b"\n"
+    content = line + b"x" * (token.TOKEN_FILE_MAX_BYTES + 1 - len(line))
+    assert len(content) == token.TOKEN_FILE_MAX_BYTES + 1
+    write_token_file(folder, content=content)
+    asked = spy_read(monkeypatch)
+    assert token.load_token() is None
+    assert asked == []
+
+
+def test_file_of_exactly_the_cap_gives_the_token(monkeypatch, folder):
+    fail_keychain(monkeypatch)
+    line = SECRET.encode() + b"\n"
+    content = line + b"x" * (token.TOKEN_FILE_MAX_BYTES - len(line))
+    assert len(content) == token.TOKEN_FILE_MAX_BYTES
+    write_token_file(folder, content=content)
+    assert token.load_token() == SECRET
+
+
+def test_token_with_trailing_lines_under_the_cap(monkeypatch, folder):
+    fail_keychain(monkeypatch)
+    write_token_file(folder, content=SECRET.encode() + b"\nsecond\nthird\n")
+    assert token.load_token() == SECRET
+
+
+def test_file_that_grew_after_fstat_is_read_only_to_the_cap(monkeypatch, folder):
+    """fstat reports a small size; the content is twice the cap."""
+    fail_keychain(monkeypatch)
+    content = SECRET.encode() + b"\n" + b"x" * (2 * token.TOKEN_FILE_MAX_BYTES)
+    write_token_file(folder, content=content)
+    real_fstat = os.fstat
+
+    def fstat(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return info
+        fields = list(info)
+        fields[stat.ST_SIZE] = len(SECRET) + 1
+        return os.stat_result(fields)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fstat", fstat)
+        asked = spy_read(patch)
+        assert token.load_token() == SECRET
+    assert asked
+    assert sum(asked) <= token.TOKEN_FILE_MAX_BYTES
+
+
 def raise_oserror(*args: Any, **kwargs: Any) -> Any:
     raise PermissionError(13, "Permission denied", SECRET)
 
@@ -418,7 +480,16 @@ def test_unknown_home_gives_none(monkeypatch, folder):
 
 
 @pytest.mark.parametrize(
-    "case", ["valid", "file-mode", "folder-mode", "fifo", "not-utf8", "read-error"]
+    "case",
+    [
+        "valid",
+        "file-mode",
+        "folder-mode",
+        "fifo",
+        "not-utf8",
+        "read-error",
+        "over-cap",
+    ],
 )
 def test_every_descriptor_is_closed(monkeypatch, folder, case):
     fail_keychain(monkeypatch)
@@ -428,7 +499,11 @@ def test_every_descriptor_is_closed(monkeypatch, folder, case):
     else:
         write_token_file(
             folder,
-            content=b"\xff\n" if case == "not-utf8" else SECRET.encode(),
+            content=b"\xff\n"
+            if case == "not-utf8"
+            else b"x" * (token.TOKEN_FILE_MAX_BYTES + 1)
+            if case == "over-cap"
+            else SECRET.encode(),
             folder_mode=0o720 if case == "folder-mode" else 0o700,
             file_mode=0o640 if case == "file-mode" else 0o600,
         )
