@@ -689,11 +689,16 @@ async def follow_events(
     on_data: Callable[[str], Awaitable[None]],
     on_open: Callable[[], None] | None = None,
     on_end: Callable[[], None] | None = None,
+    accept: Callable[[httpx.Headers], bool] | None = None,
 ) -> None:
-    """Follow the server's /events stream at `url`, for good.
+    """Follow the server's /events stream at `url`, for good, or until refused.
 
     Each event's data goes to `on_data`. `on_open` is called when a stream
     opens with status 200 and `on_end` when such a stream ends or fails.
+    `accept`, when given, is called with the headers of every stream that
+    opens with status 200, before anything else; when it returns false the
+    stream is closed unread, neither `on_open` nor `on_end` is called, and
+    `follow_events` returns. Without it, `follow_events` never returns.
     Every failure, including a 401, is swallowed (its text may name the
     URL) and followed by a wait of the current delay times a random
     factor in [0.5, 1.0]. The delay starts at 1 s, doubles up to 60 s and
@@ -710,6 +715,8 @@ async def follow_events(
                 http.stream("GET", url) as response,
             ):
                 if response.status_code == 200:
+                    if accept is not None and not accept(response.headers):
+                        return
                     delay = BACKOFF_START_SECONDS
                     opened = True
                     if on_open is not None:
