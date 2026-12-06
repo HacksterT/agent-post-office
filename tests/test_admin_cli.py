@@ -1047,6 +1047,82 @@ def test_admin_refused_is_the_shared_admin_error():
     assert cli.Refused is admin.Refused
 
 
+# --- deactivate-box, reactivate-box and boxes --------------------------------
+
+
+def box_active(box_id: str) -> list[Any]:
+    return query("SELECT active FROM boxes WHERE box_id = ?", (box_id,))
+
+
+def test_deactivate_and_reactivate_box(capsys):
+    code, out, err = run(capsys, "admin", "deactivate-box", "claude_desktop")
+    assert (code, out, err) == (0, "deactivated box claude_desktop\n", "")
+    assert box_active("claude_desktop") == [(0,)]
+    assert audit_rows() == [(None, "admin_deactivate_box", "box=claude_desktop")]
+
+    code, out, err = run(capsys, "admin", "reactivate-box", "claude_desktop")
+    assert (code, out, err) == (0, "reactivated box claude_desktop\n", "")
+    assert box_active("claude_desktop") == [(1,)]
+    assert audit_rows() == [
+        (None, "admin_deactivate_box", "box=claude_desktop"),
+        (None, "admin_reactivate_box", "box=claude_desktop"),
+    ]
+
+
+def test_deactivate_troy_warns_that_the_window_cannot_send(capsys):
+    code, out, err = run(capsys, "admin", "deactivate-box", "troy")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "deactivated box troy",
+        (
+            "warning: the post office window can't send as troy until you run"
+            " postoffice admin reactivate-box troy"
+        ),
+    ]
+    assert box_active("troy") == [(0,)]
+
+
+@pytest.mark.parametrize(
+    ("setup", "argv", "message"),
+    [
+        ([], ["deactivate-box", "nope"], "no such box: nope"),
+        ([], ["reactivate-box", "nope"], "no such box: nope"),
+        (
+            [["deactivate-box", "claude_desktop"]],
+            ["deactivate-box", "claude_desktop"],
+            "box claude_desktop is already inactive",
+        ),
+        ([], ["reactivate-box", "troy"], "box troy is already active"),
+    ],
+)
+def test_box_activation_refusals_change_nothing(capsys, setup, argv, message):
+    for step in setup:
+        run(capsys, "admin", *step)
+    before = query("SELECT * FROM boxes ORDER BY box_id")
+    audit_before = audit_rows()
+    code, out, err = run(capsys, "admin", *argv)
+    assert (code, out) == (1, "")
+    assert err == f"postoffice: {message}\n"
+    assert query("SELECT * FROM boxes ORDER BY box_id") == before
+    assert audit_rows() == audit_before
+
+
+def test_boxes_lists_status_and_live_credentials(capsys):
+    run(capsys, "admin", "issue-token", "troy")
+    _, out, _ = run(capsys, "admin", "issue-token", "troy")
+    run(capsys, "admin", "revoke", auth.hash_token(out.strip())[:8])
+    run(capsys, "admin", "deactivate-box", "claude_desktop")
+
+    code, out, err = run(capsys, "admin", "boxes")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "claude_code\tClaude Code\tactive\t0",
+        "claude_desktop\tClaude Desktop\tinactive\t0",
+        "troy\tTroy\tactive\t1",
+    ]
+    assert audit_rows()[-1] == (None, "admin_boxes", "count=3")
+
+
 # --- audit rows -------------------------------------------------------------
 
 
@@ -1066,6 +1142,13 @@ ADD_EXAMPLE = ["add-repo", "example", "--path", "/tmp/example-repo"]
             [ADD_EXAMPLE, ["deactivate-repo", "example"]],
             ["reactivate-repo", "example"],
             "admin_reactivate_repo",
+        ),
+        ([], ["boxes"], "admin_boxes"),
+        ([], ["deactivate-box", "troy"], "admin_deactivate_box"),
+        (
+            [["deactivate-box", "troy"]],
+            ["reactivate-box", "troy"],
+            "admin_reactivate_box",
         ),
     ],
 )
@@ -1111,7 +1194,7 @@ def test_issue_token_audit_detail_holds_no_token_material(capsys):
 # --- argparse ---------------------------------------------------------------
 
 
-def test_admin_help_lists_the_eight_commands(capsys):
+def test_admin_help_lists_the_eleven_commands(capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["admin", "--help"])
     assert exit_info.value.code == 0
@@ -1125,6 +1208,9 @@ def test_admin_help_lists_the_eight_commands(capsys):
         "repos",
         "deactivate-repo",
         "reactivate-repo",
+        "boxes",
+        "deactivate-box",
+        "reactivate-box",
     ):
         assert command in out
 

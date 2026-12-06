@@ -16,7 +16,6 @@ from tests.helpers import (
     audit_entries,
     call,
     deliveries,
-    execute,
     issue,
     mcp_session,
     send,
@@ -293,13 +292,13 @@ async def test_notified_at_set_once(url, repos, clock):
 
 def cut_off(token: str, how: str) -> None:
     """Revoke `token`, or deactivate claude_code, the box it belongs to."""
-    if how == "deactivate":
-        execute("UPDATE boxes SET active = 0 WHERE box_id = 'claude_code'")
-        return
     conn = db.connect()
     try:
         with conn:
-            auth.revoke(conn, auth.hash_token(token)[:8])
+            if how == "deactivate":
+                admin.deactivate_box(conn, "claude_code")
+            else:
+                auth.revoke(conn, auth.hash_token(token)[:8])
     finally:
         conn.close()
 

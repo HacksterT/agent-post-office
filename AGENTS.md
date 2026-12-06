@@ -58,6 +58,9 @@ against the data home:
 - `repos`: list registered repos, inactive ones included, with a last status column (`active` or `inactive`).
 - `deactivate-repo <repo_id>`: make a repo inactive.
 - `reactivate-repo <repo_id>`: make an inactive repo active again.
+- `boxes`: list every box, inactive ones included: id, display name, `active` or `inactive`, and its count of live (unrevoked) credentials.
+- `deactivate-box <box_id>`: make a box inactive; for `troy` it also warns that the window can't send until it is reactivated.
+- `reactivate-box <box_id>`: make an inactive box active again.
 
 An inactive repo keeps its row and its mail: deliveries already tagged with
 it are never changed, and `check_box` with `repo="*"` still lists them. Until
@@ -66,6 +69,12 @@ resolve to no repo, mail cannot be tagged to it (a `repo` or `box@repo` naming
 it is an unknown repo, and `repo_required` leaves it out) and the window's
 compose list omits it. `add-repo` refuses an inactive repo's id or path and
 says to reactivate it instead.
+
+An inactive box keeps its row, its credentials and its mail. Until it is
+reactivated its tokens get 401, its `/events` streams end, other boxes can't
+send to it and the window drops its column. Reactivating restores the same
+tokens; nothing is reissued. Deactivating `troy` stops the window from
+sending.
 
 A token is shown once on stdout, or, with `--keychain`, `--env-file` and/or
 `--token-file`, goes only to the Keychain (service `postoffice`, account
