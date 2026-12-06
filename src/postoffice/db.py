@@ -9,7 +9,7 @@ from pathlib import Path
 
 from postoffice import config
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Boxes present in every new store (Phase 1).
 SEED_SQL = """
@@ -59,8 +59,10 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     gets one blob_uploads row per blob from its uploader. A store below
     version 3 gets the repos.active column, every repo active, unless it
     already has one; that check runs under the BEGIN IMMEDIATE write lock, so
-    two processes upgrading the same store both succeed. All of these run in
-    the same transaction that sets user_version.
+    two processes upgrading the same store both succeed. A store below
+    version 4 gains the screenings table from the schema itself, its other
+    rows unchanged. All of these run in the same transaction that sets
+    user_version.
     """
     home = Path(home) if home is not None else config.data_home()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)

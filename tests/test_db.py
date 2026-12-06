@@ -19,7 +19,19 @@ TABLES = {
     "blob_uploads",
     "access_requests",
     "audit_log",
+    "screenings",
 }
+SCREENINGS_COLUMNS = [
+    "message_id",
+    "status",
+    "rules",
+    "reason",
+    "rules_sha256",
+    "model",
+    "screened_at",
+    "decided_by",
+    "decided_at",
+]
 
 
 def test_connect_creates_store(tmp_path):
@@ -126,7 +138,7 @@ def test_version_2_store_migrates_to_active_repos(tmp_path, with_active):
     conn = db.connect(home)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
-        assert db.SCHEMA_VERSION == 3
+        assert db.SCHEMA_VERSION == 4
         rows = conn.execute(
             "SELECT repo_id, path, remote, description, active FROM repos"
         ).fetchall()
@@ -138,6 +150,40 @@ def test_version_2_store_migrates_to_active_repos(tmp_path, with_active):
     conn = db.connect(home)
     try:
         assert conn.execute("SELECT active FROM repos").fetchall() == [(1,)]
+    finally:
+        conn.close()
+
+
+def screenings_columns(conn: sqlite3.Connection) -> list[str]:
+    return [row[1] for row in conn.execute("PRAGMA table_info(screenings)")]
+
+
+def test_new_store_has_the_screenings_table(tmp_path):
+    conn = db.connect(tmp_path)
+    try:
+        assert screenings_columns(conn) == SCREENINGS_COLUMNS
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    finally:
+        conn.close()
+
+
+def test_version_3_store_gains_the_screenings_table(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("DROP TABLE screenings")
+        conn.execute("INSERT INTO repos (repo_id, path) VALUES ('demo', '/srv/demo')")
+        conn.execute("PRAGMA user_version = 3")
+    before = {
+        table: conn.execute(f"SELECT * FROM {table}").fetchall()
+        for table in ("boxes", "repos", "audit_log")
+    }
+    conn.close()
+    conn = db.connect(tmp_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert screenings_columns(conn) == SCREENINGS_COLUMNS
+        for table, rows in before.items():
+            assert conn.execute(f"SELECT * FROM {table}").fetchall() == rows
     finally:
         conn.close()
 
