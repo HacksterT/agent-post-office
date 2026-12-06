@@ -446,6 +446,20 @@ def test_mail_and_message_carry_the_screening(
     assert authed.get(f"/api/messages/{seeded.task}").json()["screening"] is None
 
 
+def test_mail_returns_a_200_character_summary_whole(
+    authed: TestClient, conn: sqlite3.Connection
+) -> None:
+    summary = "word " * 39 + "words"
+    assert len(summary) == 200
+    sent = send(conn, "troy", to="claude_code", summary=summary)
+    summaries = [
+        item["summary"]
+        for item in authed.get("/api/mail").json()
+        if item["message_id"] == sent["message_id"]
+    ]
+    assert summaries == [summary]
+
+
 def test_since_filters_and_rejects_a_bad_id(authed: TestClient, seeded: Seeded) -> None:
     full = authed.get("/api/mail").json()
     earlier = full[-1]["message_id"]

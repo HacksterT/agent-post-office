@@ -393,18 +393,127 @@ def test_window_js_marks_flagged_and_unscreened_letters():
     assert 'screening.flagged ? "Flagged" : "Unscreened"' in letter
 
 
+MARKS = (
+    ".repo-tag",
+    ".task-stamp",
+    ".admin-stamp",
+    ".task-state",
+    ".when",
+    ".flag-mark",
+    ".flag-rules",
+    ".unscreened-mark",
+    ".clip",
+)
+
+
+def _css_rules(css: str) -> list[tuple[tuple[str, ...], str]]:
+    return [
+        (tuple(name.strip() for name in selectors.split(",")), body)
+        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+    ]
+
+
+def _own_rule(css: str, *names: str) -> str:
+    """Return the first rule whose selector list is exactly `names`."""
+    bodies = [body for selectors, body in _css_rules(css) if selectors == names]
+    assert bodies, names
+    return bodies[0]
+
+
+def _mark_rules(css: str) -> list[str]:
+    names = (*MARKS, ".sender", ".summary", ".envelope", ".handled-mark")
+    return [body for selectors, body in _css_rules(css) if set(selectors) & set(names)]
+
+
 def test_window_css_styles_the_marks_with_the_palette():
     css = _read("window.css")
-    for name in (".flag-mark", ".flag-rules", ".unscreened-mark"):
-        start = css.index(f"{name} {{")
-        rule = css[start : css.index("}", start)]
+    rules = _mark_rules(css)
+    assert len(rules) >= len(MARKS)
+    for rule in rules:
         for variable in re.findall(r"var\((--[a-z0-9-]+)\)", rule):
             assert variable in ROOT_VALUES
         assert "#" not in rule
-    flag = css[css.index(".flag-mark {") :]
-    assert "var(--stamp-red)" in flag[: flag.index("}")]
-    quiet = css[css.index(".unscreened-mark {") :]
-    assert "--stamp-red" not in quiet[: quiet.index("}")]
+        assert "url(" not in rule
+    assert "var(--stamp-red)" in _own_rule(css, ".flag-mark")
+    assert "--stamp-red" not in _own_rule(css, ".unscreened-mark")
+
+
+def test_window_css_clamps_the_summary_to_two_lines():
+    rule = _own_rule(_read("window.css"), ".summary")
+    for declaration in (
+        "display: -webkit-box;",
+        "-webkit-box-orient: vertical;",
+        "-webkit-line-clamp: 2;",
+        "white-space: normal;",
+        "overflow: hidden;",
+        "overflow-wrap: anywhere;",
+    ):
+        assert declaration in rule
+    assert "nowrap" not in rule
+
+
+def test_window_js_labels_the_envelope_with_the_full_summary():
+    envelope = _function_body(_read("window.js"), "fillEnvelope")
+    assert (
+        """button.setAttribute(
+      "aria-label",
+      "From " +
+        asText(row.sender_box) +
+        ": " +
+        asText(row.summary) +
+        screeningLabel(screening),
+    );"""
+    ) in envelope
+    assert 'summary.className = "summary";' in envelope
+    assert "summary.textContent = asText(row.summary);" in envelope
+
+
+def test_window_css_lays_the_envelope_out_on_a_grid():
+    rule = _own_rule(_read("window.css"), ".envelope")
+    assert "display: grid;" in rule
+    assert "grid-template-areas:" in rule
+    assert "padding: 1.15rem 0.55rem 0.55rem;" in rule
+
+
+def test_window_css_places_each_mark_in_its_own_area():
+    css = _read("window.css")
+    areas = {}
+    for name in MARKS:
+        match = re.search(r"grid-area: ([a-z-]+);", _own_rule(css, name))
+        assert match is not None, name
+        areas[name] = match.group(1)
+    assert areas[".task-stamp"] == areas[".admin-stamp"]
+    del areas[".admin-stamp"]
+    assert len(set(areas.values())) == len(areas)
+    template = _own_rule(css, ".envelope")
+    for area in areas.values():
+        assert re.search(rf'"[^"]*\b{area}\b[^"]*"', template), area
+    for selectors, body in _css_rules(css):
+        if len(set(selectors) & set(MARKS)) > 1:
+            assert "inline-block" not in body
+
+
+def test_window_css_gives_each_mark_its_look():
+    css = _read("window.css")
+    assert "font-variant: small-caps;" in _own_rule(css, ".repo-tag")
+    stamp = _own_rule(css, ".task-stamp", ".admin-stamp")
+    for prefix in ("-webkit-mask:", "\n  mask:"):
+        start = stamp.index(prefix)
+        mask = stamp[start : stamp.index(";", start)]
+        assert "radial-gradient(" in mask
+        assert set(re.findall(r"var\((--[a-z-]+)\)", mask)) == {"--ink"}
+        assert "url(" not in mask
+    assert "border-radius: 50%;" in _own_rule(css, ".when")
+    assert "border: 1px solid var(--ink);" in _own_rule(css, ".when")
+    flag = _own_rule(css, ".flag-mark")
+    assert "transform: rotate(-6deg);" in flag
+    assert "var(--stamp-red)" in flag
+    quiet = _own_rule(css, ".unscreened-mark")
+    assert "dashed" in quiet
+    assert "--stamp-red" not in quiet
+    assert "grid-area: handled;" in _own_rule(css, ".handled-mark")
+    envelope = _function_body(_read("window.js"), "fillEnvelope")
+    assert 'clip.setAttribute("aria-hidden", "true");' in envelope
 
 
 def test_window_js_names_unread_and_unacked_times():
