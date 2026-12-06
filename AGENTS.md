@@ -246,13 +246,18 @@ still stores, screens and holds or delivers the letter.
 A tunnel box's `put_file` is refused once the box already has 20 successful
 `put_file` calls in the past hour, or 100 in the past day, counted from its
 `put_file` audit rows (a refused call writes none, so it is not counted; a
-repeat of identical content is). The door and the count are read in the
-upload's transaction, before the content is decoded, and the refusal is the
+repeat of identical content is). On the tunnel listener the upload takes
+the write lock (`BEGIN IMMEDIATE`) before the door and the count are read,
+before the content is decoded, and holds it until its audit row commits, so
+concurrent uploads are counted one at a time. An upload that can't get the
+lock within the busy timeout gets the tool error `the post office is busy;
+try the upload again` and stores and writes nothing. The refusal is the
 tool error `tunnel boxes may store at most 20 files an hour and 100 a day`:
 nothing is stored and no `put_file` row is written, and a `put_file_rejected`
 row with detail `rule=hour_limit` (or `rule=day_limit` when only the day
 limit is reached) is written, coalesced per box, action and rule like the
-other rejection rows. Internal boxes get none of these rules or counts.
+other rejection rows. Internal boxes get none of these rules or counts and
+take no extra lock.
 
 `send` takes three kinds: `note` (the default), `task` and `admin`.
 `access_request` and `access_result` are reserved and can't be sent. Admin
