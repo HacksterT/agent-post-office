@@ -573,8 +573,11 @@ At most one POST goes out per 60 seconds: letters that arrive inside that
 window are sent together when it ends, as the latest letter with a `count`
 and the list of their ids. A webhook that fails is tried twice more, after 5
 and 20 seconds, then the event is dropped; the letter stays in the box. The
-relay sends no repo, so it pushes only the box's mail that is not tagged to a
-repo: a letter addressed `grok@<repo>` waits until the agent checks.
+relay sends no repo, so it pushes only the box's deliveries that are not
+tagged to a repo; a letter can name a repo without its delivery being tagged.
+Only Claude Code's deliveries are ever tagged: a letter addressed
+`grok@<repo>` or `hermes@<repo>` is delivered to the box untagged, so the
+relay pushes it like any other, with the repo in its event's `repo_id`.
 
 Each agent gets one relay, run by its own LaunchAgent, and one secret file
 that holds its webhook's URL and key. The URL must be an HTTPS URL, or a
