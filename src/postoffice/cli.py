@@ -10,6 +10,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -733,7 +734,7 @@ POSTMASTER_COMMANDS = {
 def utc_date(value: str) -> str:
     """Accept exactly `YYYY-MM-DD`, a real date."""
     try:
-        if len(value) != 10:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
             raise ValueError
         date.fromisoformat(value)
     except ValueError:
