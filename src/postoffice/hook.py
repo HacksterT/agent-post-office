@@ -20,7 +20,10 @@ Keychain or the network, printing nothing, so it never falls back to the
 
 With `$POSTOFFICE_BOX` set to `troy` the hook refuses before anything else,
 even with `$POSTOFFICE_TOKEN` set: it reads no token and makes no git or
-network call, since only the post office window sends as troy.
+network call, since only the post office window sends as troy. A
+`$POSTOFFICE_URL` whose host is not `127.0.0.1`, `::1` or `localhost` is
+refused before git, the Keychain or the network, so the token never leaves
+this machine.
 """
 
 import json
@@ -123,11 +126,14 @@ def run(data: bytes) -> str | None:
     explicit = os.environ.get("POSTOFFICE_BOX") or os.environ.get("POSTOFFICE_TOKEN")
     if not claude_code and not explicit:
         return None
+    url = os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
+    if not shim.loopback(url):
+        raise Failed("refusing to send the token to a server off this machine")
     _, repo_headers = shim.detect_repo(cwd)
     token_value = token.load_token()
     if token_value is None:
         raise Failed("no token")
-    url = shim.strip_userinfo(os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL)
+    url = shim.strip_userinfo(url)
     headers = {"Authorization": f"Bearer {token_value}", **repo_headers}
     messages = anyio.run(check_box, url, headers)
     if not messages:

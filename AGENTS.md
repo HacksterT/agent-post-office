@@ -557,6 +557,11 @@ the Keychain or the token file), makes no connection (no `/events` either)
 and every tool returns `postoffice: refusing the troy box: only the post
 office window sends as troy`, even with `POSTOFFICE_TOKEN` set: only the
 window sends as `troy`.
+When the server URL's host is not `127.0.0.1`, `::1` or `localhost` (or the
+URL cannot be parsed), the shim reads no token, makes no connection (no
+`/events` either), keeps running and every tool returns `postoffice:
+refusing to send the token to a server off this machine`; the troy refusal
+comes first.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
 the repo and outside any `.git` directory, at any depth, and refused, with or
 without `overwrite`, for agent and tool configuration files: `.mcp.json`,
@@ -623,6 +628,11 @@ the caller is and even with `POSTOFFICE_TOKEN` set: it reads no token, makes
 no git or network call, prints nothing on stdout and `postoffice hook:
 refusing the troy box: only the post office window sends as troy` on stderr,
 and exits 0.
+After that refusal, the input check and the silent return for another tool, a
+`$POSTOFFICE_URL` whose host is not `127.0.0.1`, `::1` or `localhost` (or
+that cannot be parsed) is refused before any git, Keychain or network call:
+it exits 0 with empty stdout and `postoffice hook:
+refusing to send the token to a server off this machine` on stderr.
 
 `postoffice setup claude-code` only prints the one-time user-scope wiring
 (the `issue-token` command, `claude mcp add`, the hook JSON for
@@ -732,13 +742,16 @@ refusal.
 
 The relay's only server request is `GET /events` (resolved against the
 configured URL without its userinfo) with the bearer token and no repo
-headers, so it follows only the box's untagged mail; a letter addressed
-`box@repo` is not pushed. It learns the token's box from that response's
-`X-Postoffice-Box` header. It makes no tool call, opens no MCP session and
-reads no `.env` or data home. A dropped, refused or unreachable stream
-reconnects with the shim's backoff (1 s doubling to 60 s, with jitter),
-through the same shared `shim.follow_events`, so the stream ignores
-proxy variables such as `HTTP_PROXY` and `ALL_PROXY` too. Events with a malformed
+headers, so it follows only the box's untagged mail. Only `claude_code`
+deliveries are ever tagged (`mail.REPO_ADDRESSED_BOXES`): a letter addressed
+`claude_code@repo` is not pushed, while one addressed `grok@repo` or
+`hermes@repo` is delivered untagged and pushed with its `repo_id`. It learns
+the token's box from that response's `X-Postoffice-Box` header. It makes no
+tool call, opens no MCP session and reads no `.env` or data home. A dropped,
+refused or unreachable stream reconnects with the shim's backoff (1 s
+doubling to 60 s, with jitter), through the same shared
+`shim.follow_events`, so the stream ignores proxy variables such as
+`HTTP_PROXY` and `ALL_PROXY` too. Events with a malformed
 `message_id`, `sender_box` or `kind`, and any `message_id` already seen in
 the process, are skipped.
 
@@ -974,11 +987,15 @@ if the letter did not exist (`message not found`). The sender still sees its
 own letter. A released letter is visible as usual.
 
 A held send (see Dev server) is screened before delivery by
-`screener.screen_held`, in a worker thread from the app's held-screening
-limiter (`anyio.to_thread.run_sync` with `limiter=`, abandoned on cancel) on
-its own `db.connect` transaction, so the server
-keeps serving during the model call. It runs `postmaster.screen` with
-`replaceable=("certified",)`. A `clear` verdict leaves the row `clear`, and
+`screener.screen_held`, which `screener.screen_held_async` runs in a worker
+thread from the app's held-screening limiter (`anyio.to_thread.run_sync`
+with `limiter=`, abandoned on cancel) on its own `db.connect` transaction,
+so the server keeps serving during the model call. It runs
+`postmaster.screen` with `replaceable=("certified",)` and
+`without_reason=True`, so a held verdict is written only over a `certified`
+row with no reason, checked before the letter is read and again in the
+write; a row that has a reason is settled (`Refused`, nothing written). A
+`clear` verdict leaves the row `clear`, and
 the letter's events are published after the commit. A `flagged` or
 `unscreened` verdict puts the row back to `certified` (keeping its rules and
 reason) and, in the same transaction, writes one `postmaster_certified` audit
@@ -991,7 +1008,14 @@ the alert. A letter Troy releases or rejects during the call gets nothing
 more. Any other failure rolls back, then, only while the row is still
 `certified` with no reason, sets reason `screening failed` with
 `cause=unscreened rules=` and the alert in its own transaction; if that
-fails too the letter stays held with no reason. Each letter that becomes
+fails too the letter stays held with no reason. A held send cancelled
+while it waits for a slot or during the model call (a client that goes
+away) gets, in a shielded cleanup on the default thread limiter, the same
+treatment: only while its row is still `certified` with no reason, reason
+`screening failed` with `cause=unscreened rules=` and the certified alert,
+handed in after the commit; the cancellation then still reaches the caller,
+and the send returns no result. A screening that finishes after that cleanup
+writes nothing, since the row now has a reason. Each letter that becomes
 Certified gets exactly one `postmaster_certified` row and one certified
 alert row, and a Certified or rejected letter never sets `notified_at`.
 

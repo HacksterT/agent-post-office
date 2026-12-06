@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-06
 priority: should-have
 ---
@@ -18,15 +18,15 @@ A held send runs `screener.screen_held` through `anyio.to_thread.run_sync(..., a
 
 ## Acceptance Criteria
 
-- [ ] A held send cancelled while waiting for a slot or during screening ends with its screening row `certified`, reason `screening failed` (or another fixed reason), exactly one `postmaster_certified` audit row (`cause=unscreened rules=`) and one certified `postmaster_alert` row.
-- [ ] The alert is handed in after the commit, as for other Certified letters.
-- [ ] A letter Troy released or rejected meanwhile, or one a finished screening already settled, gets nothing more.
-- [ ] The letter is still never delivered unscreened.
+- [x] A held send cancelled while waiting for a slot or during screening ends with its screening row `certified`, reason `screening failed` (or another fixed reason), exactly one `postmaster_certified` audit row (`cause=unscreened rules=`) and one certified `postmaster_alert` row.
+- [x] The alert is handed in after the commit, as for other Certified letters.
+- [x] A letter Troy released or rejected meanwhile, or one a finished screening already settled, gets nothing more.
+- [x] The letter is still never delivered unscreened.
 
 ## Tasks
 
-- [ ] Handle cancellation in the held-send path (a shielded cleanup that sets the reason, audit row and alert, only while the row is still `certified` with no reason).
-- [ ] Add a test that cancels a held send mid-wait and mid-screening against a gated stub model.
+- [x] Handle cancellation in the held-send path (a shielded cleanup that sets the reason, audit row and alert, only while the row is still `certified` with no reason).
+- [x] Add a test that cancels a held send mid-wait and mid-screening against a gated stub model.
 
 ## Technical Notes
 
