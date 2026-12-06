@@ -230,6 +230,61 @@ A released letter is not pushed at once: the release runs outside the
 server. `check_box` and the SessionStart hook list it straight away, and a
 running session's `/events` stream gets it when it next reconnects.
 
+### Tune the postal rules
+
+Every screened letter is kept with its verdict, so you can check how strict
+the rules are and tune them. These commands run in Terminal against the
+store, work whether or not the postmaster is on, and only `review` writes
+anything.
+
+1. List what the postmaster decided, newest first, one line per letter.
+   Filter by status, rule, door or date, or add `--json`:
+
+   ```bash
+   postoffice postmaster log
+   postoffice postmaster log --status flagged --since 2026-12-01 --limit 20
+   ```
+
+   Each line shows the time, sender, recipients, door, kind, status, the
+   verdict that held a Certified letter, your release or reject, the rules,
+   the model's latency, the rules-file hash, the model, your mark, the
+   reason and your note. The reason is the model's text about untrusted
+   mail, so it is printed with every control character escaped.
+
+2. Review a sample of verdicts: mark each `agree`, `too-strict` or
+   `too-lenient`, with an optional note of up to 200 characters for
+   yourself:
+
+   ```bash
+   postoffice postmaster review <message_id> too-strict --note "a plain build log"
+   ```
+
+   Reviewing a letter again replaces its mark and note.
+
+3. Read the totals per rules-file version and door: counts by status, the
+   flag rate, how often each rule fired, the median and 95th-percentile
+   model latency, your marks, and how many letters were held by a flag and
+   then released without an `agree`:
+
+   ```bash
+   postoffice postmaster stats
+   ```
+
+4. Edit the rules that fire too often or too seldom:
+
+   ```bash
+   nano ~/PostOffice/postal-rules.md
+   ```
+
+5. Let mail come in, then run `postoffice postmaster stats` again and compare
+   the new group with the old one. Every edit of the rules file starts a new
+   group, named by the first 8 characters of the file's hash, so the old
+   rules and the new rules are counted apart.
+
+The door is read when you run the command, not when the letter was sent: if
+you later move a box to the other door with `postoffice admin set-door`, its
+past letters move to that door in the log and the stats.
+
 ## 3. Boxes, tokens and repos
 
 ### Which agents can connect today

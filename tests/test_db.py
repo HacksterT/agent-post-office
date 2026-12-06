@@ -25,6 +25,7 @@ TABLES = {
     "screenings",
     "allowed_recipients",
     "settings",
+    "screening_reviews",
 }
 SCREENINGS_COLUMNS = [
     "message_id",
@@ -143,7 +144,7 @@ def test_version_2_store_migrates_to_active_repos(tmp_path, with_active):
     conn = db.connect(home)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
-        assert db.SCHEMA_VERSION == 6
+        assert db.SCHEMA_VERSION == 7
         rows = conn.execute(
             "SELECT repo_id, path, remote, description, active FROM repos"
         ).fetchall()
@@ -227,6 +228,67 @@ def test_version_4_store_gains_the_settings_table(tmp_path):
         conn.close()
 
 
+def screening_reviews_columns(conn: sqlite3.Connection) -> list[str]:
+    return [row[1] for row in conn.execute("PRAGMA table_info(screening_reviews)")]
+
+
+def test_new_store_has_version_7_and_the_screening_reviews_table(tmp_path):
+    conn = db.connect(tmp_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert screening_reviews_columns(conn) == [
+            "message_id",
+            "mark",
+            "note",
+            "reviewed_at",
+        ]
+    finally:
+        conn.close()
+
+
+def test_version_6_store_gains_the_screening_reviews_table(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("DROP TABLE screening_reviews")
+        conn.execute(
+            "INSERT INTO boxes (box_id, display_name, door) VALUES ('duet', 'Duet',"
+            " 'tunnel')"
+        )
+        conn.execute(
+            "INSERT INTO messages (message_id, thread_id, sender_box, origin, kind,"
+            " summary, parts_json, created_at) VALUES ('m1', 'm1', 'duet', 'agent',"
+            " 'note', 'hi', '[]', '2026-01-01T00:00:00.000Z')"
+        )
+        conn.execute(
+            "INSERT INTO screenings (message_id, status, rules, screened_at)"
+            " VALUES ('m1', 'flagged', '[\"R1\"]', '2026-01-01T00:00:01.000Z')"
+        )
+        conn.execute(
+            "INSERT INTO audit_log (at, action, message_id, detail) VALUES"
+            " ('2026-01-01T00:00:01.000Z', 'postmaster_screen', 'm1', 'status=flagged')"
+        )
+        conn.execute("PRAGMA user_version = 6")
+    before = {
+        table: conn.execute(f"SELECT * FROM {table}").fetchall()
+        for table in ("boxes", "messages", "screenings", "audit_log")
+    }
+    conn.close()
+    conn = db.connect(tmp_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert screening_reviews_columns(conn) == [
+            "message_id",
+            "mark",
+            "note",
+            "reviewed_at",
+        ]
+        assert conn.execute("SELECT * FROM screening_reviews").fetchall() == []
+        for table, rows in before.items():
+            assert conn.execute(f"SELECT * FROM {table}").fetchall() == rows
+    finally:
+        conn.close()
+
+
 def test_active_column_check_runs_under_the_write_lock(tmp_path, monkeypatch):
     home = tmp_path / "store"
     version_2_store(home)
@@ -280,10 +342,10 @@ def boxes_columns(conn: sqlite3.Connection) -> dict[str, Any]:
     return {row[1]: row for row in conn.execute("PRAGMA table_info(boxes)")}
 
 
-def test_new_store_has_version_6_and_the_door_column(tmp_path):
+def test_new_store_has_the_door_column(tmp_path):
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         _, _, col_type, notnull, default, _ = boxes_columns(conn)["door"]
         assert (col_type, notnull, default) == ("TEXT", 1, "'internal'")
         assert conn.execute("SELECT DISTINCT door FROM boxes").fetchall() == [
@@ -302,7 +364,7 @@ def test_version_5_store_migrates_to_doors(tmp_path):
     conn.close()
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         doors = conn.execute("SELECT box_id, door FROM boxes ORDER BY box_id")
         assert doors.fetchall() == [
             ("claude_code", "internal"),
@@ -361,7 +423,7 @@ def test_two_connections_upgrade_a_version_5_store_at_once(tmp_path, monkeypatch
     assert errors == []
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         assert "door" in boxes_columns(conn)
     finally:
         conn.close()
