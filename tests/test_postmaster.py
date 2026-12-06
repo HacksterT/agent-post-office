@@ -5,6 +5,7 @@ each request and answers with a status, body and delay the test sets. The
 rules file is written at 0600 in the temporary data home.
 """
 
+import gzip
 import hashlib
 import json
 import logging
@@ -12,6 +13,7 @@ import os
 import re
 import sqlite3
 import threading
+import zlib
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -304,6 +306,84 @@ def test_an_endless_body_is_cut_at_the_cap(conn, letter, rules, monkeypatch):
     assert result == postmaster.Verdict(
         "flagged", [], "unparseable verdict", RULES_SHA, CONFIGURED_MODEL
     )
+
+
+def encoded_screen(
+    conn: sqlite3.Connection,
+    message_id: str,
+    monkeypatch: pytest.MonkeyPatch,
+    raw: bytes,
+    encoding: str,
+) -> tuple[postmaster.Verdict, list[str | None], list[tuple[int, bytes]]]:
+    """Screen against a stub that answers `raw` with `Content-Encoding: encoding`.
+
+    Returns the verdict, each request's `Accept-Encoding` and what `_post`
+    returned.
+    """
+    accepted: list[str | None] = []
+    returned: list[tuple[int, bytes]] = []
+
+    async def handle(request: Request) -> Response:
+        accepted.append(request.headers.get("accept-encoding"))
+        return Response(
+            raw, media_type="application/json", headers={"Content-Encoding": encoding}
+        )
+
+    post = postmaster._post
+
+    async def spy(url: str, body: dict[str, Any]) -> tuple[int, bytes]:
+        result = await post(url, body)
+        returned.append(result)
+        return result
+
+    monkeypatch.setattr(postmaster, "_post", spy)
+    app = Starlette(routes=[Route("/{path:path}", handle, methods=["POST"])])
+    with serve(app) as base:
+        monkeypatch.setenv("POSTOFFICE_POSTMASTER_URL", base)
+        monkeypatch.setenv("POSTOFFICE_POSTMASTER_MODEL", CONFIGURED_MODEL)
+        result = screen(conn, message_id)
+    return result, accepted, returned
+
+
+def test_a_gzip_body_far_over_the_cap_is_never_decoded(
+    conn, letter, rules, monkeypatch
+):
+    decoded = completion(verdict()).ljust(4 * 1024 * 1024).encode()
+    raw = gzip.compress(decoded)
+    result, accepted, returned = encoded_screen(conn, letter, monkeypatch, raw, "gzip")
+    assert result == postmaster.Verdict(
+        "flagged", [], "unparseable verdict", RULES_SHA, CONFIGURED_MODEL
+    )
+    assert screening(conn, letter)[:3] == ("flagged", "[]", "unparseable verdict")
+    assert accepted == ["identity"]
+    [(status, content)] = returned
+    assert status == 200
+    assert content.startswith(b"\x1f\x8b")
+    assert content == raw[: len(content)]
+    # At most the cap plus one raw read (httpcore reads up to 64 KiB at once).
+    assert len(content) <= postmaster.RESPONSE_MAX_BYTES + 65536
+    assert len(content) * 100 < len(decoded)
+
+
+@pytest.mark.parametrize(
+    ("encoding", "compress"),
+    [("gzip", gzip.compress), ("deflate", zlib.compress)],
+    ids=["gzip", "deflate"],
+)
+def test_a_small_compressed_valid_answer_is_flagged(
+    conn, letter, rules, monkeypatch, encoding, compress
+):
+    raw = compress(completion(verdict()).encode())
+    assert len(raw) <= postmaster.RESPONSE_MAX_BYTES
+    result, accepted, returned = encoded_screen(
+        conn, letter, monkeypatch, raw, encoding
+    )
+    assert result == postmaster.Verdict(
+        "flagged", [], "unparseable verdict", RULES_SHA, CONFIGURED_MODEL
+    )
+    assert screening(conn, letter)[:3] == ("flagged", "[]", "unparseable verdict")
+    assert accepted == ["identity"]
+    assert returned == [(200, raw)]
 
 
 @pytest.mark.parametrize(

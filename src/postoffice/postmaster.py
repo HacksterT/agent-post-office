@@ -4,9 +4,10 @@
 `<home>/postal-rules.md`, sends both to the model at
 `$POSTOFFICE_POSTMASTER_URL` (OpenAI-compatible, loopback only) and turns the
 answer into a `Verdict` that fails closed: an answer that is not exactly the
-asked-for JSON (a `clear` naming rules, or a response body over
-`RESPONSE_MAX_BYTES`, included) is `flagged`, and a model that is down, slow,
-refusing or reporting an Ollama cloud model gives `unscreened`. The letter
+asked-for JSON (a `clear` naming rules, a response body over
+`RESPONSE_MAX_BYTES` as received, or a compressed one, included) is
+`flagged`, and a model that is down, slow, refusing or reporting an Ollama
+cloud model gives `unscreened`. The letter
 goes to the model only as quoted JSON data; a letter whose quoted block is
 over `LETTER_MAX_BYTES`, or whose files hold over `FILES_CONTENT_MAX_BYTES`,
 is `flagged` as too long to screen without a request. Each verdict is written
@@ -322,23 +323,27 @@ def parse_answer(content: str) -> tuple[str, list[str], str] | None:
 async def _post(url: str, body: dict[str, Any]) -> tuple[int, bytes]:
     """POST `body` as JSON and return the status and the response body.
 
-    The body is streamed and reading stops as soon as more than
-    `RESPONSE_MAX_BYTES` have arrived, so a body over the cap comes back
-    longer than the cap but never whole; a non-200 body is not read. The
-    whole exchange ends within `DEADLINE_SECONDS`, or raises TimeoutError.
-    Proxy variables are ignored, so the request goes straight to the loopback
-    host.
+    The request asks for an uncompressed body (`Accept-Encoding: identity`).
+    The body is streamed as received, never decompressed, and reading stops
+    as soon as more than `RESPONSE_MAX_BYTES` raw bytes have arrived, so a
+    body over the cap comes back longer than the cap but never whole, and a
+    compressed answer comes back as its raw bytes; a non-200 body is not
+    read. The whole exchange ends within `DEADLINE_SECONDS`, or raises
+    TimeoutError. Proxy variables are ignored, so the request goes straight
+    to the loopback host.
     """
     with anyio.fail_after(DEADLINE_SECONDS):
         async with (
             httpx.AsyncClient(timeout=DEADLINE_SECONDS, trust_env=False) as http,
-            http.stream("POST", url, json=body) as response,
+            http.stream(
+                "POST", url, json=body, headers={"Accept-Encoding": "identity"}
+            ) as response,
         ):
             if response.status_code != 200:
                 return response.status_code, b""
             chunks: list[bytes] = []
             size = 0
-            async for chunk in response.aiter_bytes():
+            async for chunk in response.aiter_raw():
                 chunks.append(chunk)
                 size += len(chunk)
                 if size > RESPONSE_MAX_BYTES:
@@ -350,9 +355,10 @@ def _ask(url: str, model: str, prompt: str) -> tuple[str, list[str], str, str]:
     """Ask the model; return (status, rules, reason, model) before the id filter.
 
     A transport failure, the deadline or a non-200 is `unscreened` with the
-    configured model. A 200 body over `RESPONSE_MAX_BYTES` is `flagged` /
-    `UNPARSEABLE`. A 200 JSON object whose `model` ends in a cloud suffix is
-    `unscreened` / `REPORTED_CLOUD` with that name, whatever its answer. Any
+    configured model. A 200 body over `RESPONSE_MAX_BYTES` as received, or a
+    compressed one (never decoded), is `flagged` / `UNPARSEABLE`. A 200 JSON
+    object whose `model` ends in a cloud suffix is `unscreened` /
+    `REPORTED_CLOUD` with that name, whatever its answer. Any
     other body that is not a chat completion with a valid answer is `flagged`
     / `UNPARSEABLE` with the configured model.
     """
