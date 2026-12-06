@@ -1,7 +1,7 @@
 ---
 type: prd
 feature: F02
-status: draft
+status: completed
 created: 2026-12-04
 priority: high
 ---
@@ -29,10 +29,10 @@ One user-scope configuration serves every repo, so nothing is installed into oth
 
 | ID | Title | Priority | Status |
 |----|-------|----------|--------|
-| F02-S01 | File handoff (put_file, get_file) | Must-Have | Backlog |
-| F02-S02 | stdio shim with repo resolution | Must-Have | Backlog |
-| F02-S03 | Channel push into running Claude Code sessions | Must-Have | Backlog |
-| F02-S04 | SessionStart hook, setup guide and the Phase 1 gate | Must-Have | Backlog |
+| F02-S01 | File handoff (put_file, get_file) | Must-Have | completed |
+| F02-S02 | stdio shim with repo resolution | Must-Have | completed |
+| F02-S03 | Channel push into running Claude Code sessions | Must-Have | completed |
+| F02-S04 | SessionStart hook, setup guide and the Phase 1 gate | Must-Have | completed |
 
 The stories build on each other in order, after F01.
 
