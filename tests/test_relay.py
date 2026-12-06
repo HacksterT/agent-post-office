@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import anyio
+import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -40,6 +41,7 @@ from tests.helpers import (
     git_init,
     issue,
     mcp_session,
+    send,
     serve,
 )
 
@@ -60,6 +62,12 @@ PAYLOAD_KEYS = {
     "count",
 }
 AT = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
+TROY_TOKEN = (
+    "postoffice relay: refusing a troy token: the relay never relays troy's mail"
+)
+NO_BOX = (
+    "postoffice relay: refusing the stream: the server did not name the token's box"
+)
 UNUSABLE = f"postoffice relay: {relay.UNUSABLE}"
 BAD_SHAPE = f"postoffice relay: {relay.BAD_SHAPE}"
 BAD_URL = f"postoffice relay: {relay.BAD_URL}"
@@ -74,11 +82,15 @@ class Hit:
 
 @dataclass
 class FakeWebhook:
-    """Records each request; `/hook` answers `status`, `/cookie` sets a cookie."""
+    """Records each request; `/hook` answers `status`, `/cookie` sets a cookie.
+
+    `/events` streams `events`, naming `box` in `X-Postoffice-Box` when set.
+    """
 
     status: int = 200
     hits: list[Hit] = field(default_factory=list)
     events: list[bytes] = field(default_factory=list)
+    box: str | None = None
     base: str = ""
 
     def paths(self, path: str) -> list[Hit]:
@@ -116,7 +128,10 @@ class FakeWebhook:
                     yield chunk
                 await anyio.sleep_forever()
 
-            return StreamingResponse(body(), media_type="text/event-stream")
+            headers = {} if self.box is None else {"X-Postoffice-Box": self.box}
+            return StreamingResponse(
+                body(), media_type="text/event-stream", headers=headers
+            )
 
         return Starlette(
             routes=[
@@ -565,6 +580,7 @@ async def test_held_post_goes_out_at_window_end(tmp_path, webhook, capsys, monke
         blocks.append(f"data: {json.dumps(data)}\n\n".encode())
     blocks.append(blocks[0])
     webhook.events = blocks
+    webhook.box = "grok"
     stderr = Stderr(capsys)
     hook = relay.Webhook(f"{webhook.base}/hook", KEY, "bearer")
     async with anyio.create_task_group() as tasks:
@@ -760,6 +776,87 @@ async def test_failing_webhook_is_retried_twice_then_dropped(
     finally:
         conn.close()
     assert acked_at is None
+
+
+def relay_until_exit(
+    tmp_path: Path, env: dict[str, str], hook: str
+) -> tuple[int, str, str, Path]:
+    """Run the relay until it exits on its own, within 20 seconds.
+
+    Returns its exit code, stdout, stderr and the secret file's path.
+    """
+    path = write_secret(tmp_path / "relay-secret.json", secret_json(hook))
+    stdout_path = tmp_path / "relay-stdout.log"
+    stderr_path = tmp_path / "relay-stderr.log"
+    argv = [POSTOFFICE, "relay", "--secret-file", str(path)]
+    with relay_process(argv, env, stdout_path, stderr_path) as process:
+        code = process.wait(timeout=20)
+    return code, stdout_path.read_text(), stderr_path.read_text(), path
+
+
+@pytest.mark.parametrize("box", [None, "grok"])
+def test_troy_token_is_refused_once_the_stream_names_troy(
+    box, url, tmp_path, webhook, capsys
+):
+    if box is not None:
+        add_grok(capsys)
+    troy_token = issue("troy")
+    conn = db.connect()
+    try:
+        send(conn, "claude_code", to="troy")
+    finally:
+        conn.close()
+    hook = f"{webhook.base}/hook"
+    env = {**os.environ, "POSTOFFICE_TOKEN": troy_token, "POSTOFFICE_URL": f"{url}/mcp"}
+    if box is not None:
+        env["POSTOFFICE_BOX"] = box
+    code, out, err, path = relay_until_exit(tmp_path, env, hook)
+    assert code == 2
+    assert out == ""
+    assert err == f"{TROY_TOKEN}\n"
+    assert webhook.paths("/hook") == []
+    assert_clean(err, troy_token, str(path), hook, url)
+
+
+def test_stream_naming_no_box_is_refused(tmp_path, webhook):
+    data = {
+        "message_id": "01JMSG1",
+        "thread_id": "01JTHREAD1",
+        "sender_box": "claude_code",
+        "kind": "note",
+        "repo_id": None,
+        "summary": "hello",
+        "response_expected": None,
+    }
+    webhook.events = [f"data: {json.dumps(data)}\n\n".encode()]
+    hook = f"{webhook.base}/hook"
+    env = {
+        **os.environ,
+        "POSTOFFICE_BOX": "grok",
+        "POSTOFFICE_TOKEN": TOKEN,
+        "POSTOFFICE_URL": f"{webhook.base}/mcp",
+    }
+    code, out, err, path = relay_until_exit(tmp_path, env, hook)
+    assert code == 2
+    assert out == ""
+    assert err == f"{NO_BOX}\n"
+    assert len(webhook.paths("/events")) == 1
+    assert webhook.paths("/hook") == []
+    assert_clean(err, str(path), hook, webhook.base)
+
+
+@pytest.mark.parametrize(
+    "box, refusal",
+    [("troy", TROY_TOKEN), ("Grok", NO_BOX), ("", NO_BOX), ("grok", None)],
+)
+def test_accept_checks_the_named_box(box, refusal):
+    target = relay.Relay(
+        relay.Webhook("https://example.invalid/hook", KEY, "bearer"), "grok"
+    )
+    accepted = target.accept(httpx.Headers({"X-Postoffice-Box": box}))
+    assert accepted is (refusal is None)
+    expected = None if refusal is None else refusal.removeprefix(relay.PREFIX)
+    assert target.refusal == expected
 
 
 def counting(app: ASGIApp, times: list[float]) -> ASGIApp:

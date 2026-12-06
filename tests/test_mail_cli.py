@@ -144,7 +144,7 @@ def test_help_lists_the_subcommands():
         [POSTOFFICE, "mail", "--help"], capture_output=True, text=True, check=False
     )
     assert finished.returncode == 0
-    for name in ("whoami", "check", "read", "ack", "send", "get-file"):
+    for name in ("whoami", "boxes", "check", "read", "ack", "send", "get-file"):
         assert name in finished.stdout
     top = subprocess.run(
         [POSTOFFICE, "--help"], capture_output=True, text=True, check=False
@@ -406,6 +406,21 @@ async def test_grok_box_from_the_keychain(url, shim, plain_dir):
 
 
 @pytest.mark.anyio
+async def test_boxes_as_grok(url, shim, plain_dir):
+    """`boxes` prints the server's own `list_boxes` result as one JSON line."""
+    assert cli.main(["admin", "add-box", "grok", "--name", "GrokBot"]) == 0
+    shim.fake_security(FAKE_SECURITY)
+    shim.env["FAKE_KEYCHAIN_TOKEN"] = shim.token("grok")
+    shim.env["EXPECT_BOX"] = "grok"
+    shim.env["POSTOFFICE_BOX"] = "grok"
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    listed = ok(run_mail(shim, plain_dir, "boxes"))
+    assert listed == await tool(url, "grok", "list_boxes")
+    ids = [box["box_id"] for box in listed["boxes"]]
+    assert {"claude_code", "grok", "troy"} <= set(ids)
+
+
+@pytest.mark.anyio
 async def test_get_file_inline_and_over_the_limit(url, repo_a, wired):
     line = "0123456789abcdef" * 4 + "\n"
     edge = (line * (INLINE_LIMIT // len(line) + 1))[:INLINE_LIMIT]
@@ -477,14 +492,15 @@ def test_get_file_save_to_outside_a_repo(url, wired, plain_dir):
     assert not [row for row in audit_rows() if row[1] == "get_file"]
 
 
-def test_no_token(shim, plain_dir):
+@pytest.mark.parametrize("command", ["whoami", "boxes"])
+def test_no_token(shim, plain_dir, command):
     """No token: the fixed line, and the listening server is never connected to."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         sock.listen(16)
         sock.setblocking(False)
         shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
-        line = failed(run_mail(shim, plain_dir, "whoami"))
+        line = failed(run_mail(shim, plain_dir, command))
         with pytest.raises(BlockingIOError):
             sock.accept()
     assert line == (
@@ -585,6 +601,7 @@ SERVER_REFUSED = (
     "args",
     [
         ["whoami"],
+        ["boxes"],
         ["check"],
         ["read", "some-message"],
         ["ack", "some-message"],
@@ -661,6 +678,7 @@ TROY_REFUSED = (
     "args",
     [
         ["whoami"],
+        ["boxes"],
         ["check"],
         ["read", "some-message"],
         ["ack", "some-message"],
