@@ -669,7 +669,8 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/postoffice-relay-grok.pl
 The log should say `postoffice relay: connected`. It then gets one line per
 change: `stream lost` when the server goes away (the relay reconnects by
 itself), `webhook failed (HTTP <code>)` or `webhook failed (no answer)` for
-a failed POST, and `webhook event dropped`. A line that starts `refusing`
+a failed POST, `webhook event dropped`, and `alert failed` when the alert
+command below fails. A line that starts `refusing`
 or names the secret file or the token means the relay did not start: fix
 what it says, then `launchctl kickstart -k gui/$(id -u)/postoffice-relay-grok`.
 A `refusing` line can also appear after start, in place of `connected`
@@ -680,6 +681,26 @@ when the token it found is `troy`'s (whatever `POSTOFFICE_BOX` says), or
 anything; give it the right box's token, or restart the server, and
 `KeepAlive` starts the relay again. Send the agent a test letter from the
 window to see it wake. The relay never relays `troy`'s mail.
+
+**A Telegram note when a wake is dropped.** A dropped wake usually means
+the agent is off, and its letter then waits in the box until someone
+checks. To hear about it, give each relay the Telegram alert script ("Send
+alerts to Telegram" in section 2) by adding `POSTOFFICE_ALERT_COMMAND` to
+its LaunchAgent's `EnvironmentVariables`, beside `POSTOFFICE_BOX`:
+
+```xml
+    <key>POSTOFFICE_ALERT_COMMAND</key>
+    <string>/Users/<you>/<checkout>/scripts/telegram-alert.sh</string>
+```
+
+Reload it (`launchctl bootout`, then `launchctl bootstrap`). Each dropped
+wake then sends one `wake_dropped` alert, `Post office: wake dropped
+<message_id> from <sender> to grok ...`, at most one message per 5 minutes
+(later drops in that window arrive as one message with a count). The relay
+does nothing more for that letter: it never re-sends or reminds. It runs
+the script without `POSTOFFICE_TOKEN` in its environment and writes
+nothing to the store. A script that fails or runs past 10 seconds adds the
+log line `alert failed`, and the relay goes on relaying.
 
 ## 6. Open the window
 
