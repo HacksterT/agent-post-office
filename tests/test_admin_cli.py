@@ -507,6 +507,102 @@ def test_keychain_and_env_file_both_written(tmp_path, capsys, monkeypatch):
     assert resolve(token) == "claude_code"
 
 
+TROY_STILL_LIVE = (
+    "postoffice: an earlier troy credential is still live; find it with"
+    " postoffice admin tokens and revoke it with postoffice admin revoke"
+    " <hash-prefix>\n"
+)
+
+
+def stub_tokens(stub: KeychainStub) -> list[str]:
+    tokens = []
+    for _, kwargs in stub.calls:
+        match = re.search(r"-w (po_\S+)\n", kwargs["input"])
+        assert match
+        tokens.append(match.group(1))
+    return tokens
+
+
+def test_second_troy_keychain_token_warns_the_first_is_live(capsys, monkeypatch):
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    argv = ("admin", "issue-token", "troy", "--keychain")
+    code, first_out, first_err = run(capsys, *argv)
+    assert code == 0
+    assert first_err == ""
+    code, out, err = run(capsys, *argv)
+    assert code == 0
+    assert first_out == "token for troy stored in the Keychain (service postoffice)\n"
+    assert out == first_out
+    assert err == TROY_STILL_LIVE
+    assert "postoffice admin revoke" in err
+    first, second = stub_tokens(stub)
+    assert resolve(first) == resolve(second) == "troy"
+    assert not TOKEN_PATTERN.search(first_out + first_err + out + err)
+    assert audit_rows() == [
+        (
+            None,
+            "admin_issue_token",
+            f"box=troy label= hash={auth.hash_token(token)[:8]}",
+        )
+        for token in (first, second)
+    ]
+
+
+def test_other_box_keychain_reissue_does_not_warn(capsys, monkeypatch):
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    argv = ("admin", "issue-token", "claude_code", "--keychain")
+    assert run(capsys, *argv)[0] == 0
+    code, out, err = run(capsys, *argv)
+    assert code == 0
+    assert out == "token for claude_code stored in the Keychain (service postoffice)\n"
+    assert err == ""
+
+
+def test_plain_troy_reissue_does_not_warn(capsys):
+    argv = ("admin", "issue-token", "troy")
+    assert run(capsys, *argv)[0] == 0
+    code, out, err = run(capsys, *argv)
+    assert code == 0
+    assert TOKEN_PATTERN.fullmatch(out.strip())
+    assert err == "postoffice: this token is not shown again; store it now\n"
+
+
+def test_troy_reissue_after_revoke_does_not_warn(capsys, monkeypatch):
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    argv = ("admin", "issue-token", "troy", "--keychain")
+    assert run(capsys, *argv)[0] == 0
+    [first] = stub_tokens(stub)
+    assert run(capsys, "admin", "revoke", auth.hash_token(first)[:8])[0] == 0
+    code, _, err = run(capsys, *argv)
+    assert code == 0
+    assert err == ""
+
+
+def test_failed_troy_keychain_reissue_prints_only_the_failure(capsys, monkeypatch):
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    argv = ("admin", "issue-token", "troy", "--keychain")
+    assert run(capsys, *argv)[0] == 0
+    stub.returncode = 1
+    code, out, err = run(capsys, *argv)
+    assert code == 1
+    assert out == ""
+    first, second = stub_tokens(stub)
+    prefix = auth.hash_token(second)[:8]
+    assert err == f"postoffice: Keychain write failed; credential {prefix} revoked\n"
+    assert not TOKEN_PATTERN.search(out + err)
+    assert resolve(first) == "troy"
+    assert resolve(second) is None
+    assert audit_rows()[-1] == (
+        None,
+        "admin_issue_token",
+        f"box=troy label= hash={prefix} failed; revoked",
+    )
+
+
 # --- --token-file -----------------------------------------------------------
 
 
@@ -638,6 +734,30 @@ def test_replacing_a_token_file_keeps_the_old_credential_live(token_folder, caps
     assert first not in second_err and second not in second_err
     assert resolve(first) == resolve(second) == "claude_code"
     assert os.listdir(token_folder) == ["claude_code.token"]
+
+
+def test_troy_keychain_and_token_file_reissue_prints_both_notices(
+    token_folder, capsys, monkeypatch
+):
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    argv = ("admin", "issue-token", "troy", "--keychain", "--token-file")
+    code, _, first_err = run(capsys, *argv)
+    assert code == 0
+    assert first_err == ""
+    code, out, err = run(capsys, *argv)
+    assert code == 0
+    path = token_folder / "troy.token"
+    assert out == (
+        "token for troy stored in the Keychain (service postoffice)\n"
+        f"token for troy written to {path}\n"
+    )
+    assert err == (
+        f"postoffice: {path} held an earlier token, which is still live;"
+        " find it with postoffice admin tokens and revoke it with"
+        " postoffice admin revoke <hash-prefix>\n" + TROY_STILL_LIVE
+    )
+    assert not TOKEN_PATTERN.search(out + err)
 
 
 @pytest.mark.parametrize("mode", [0o755, 0o750, 0o777, 0o701])
