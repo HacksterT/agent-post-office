@@ -279,6 +279,20 @@ def test_window_js_shows_admin_mail():
     ) in lines
 
 
+def test_window_js_names_unread_and_unacked_times():
+    javascript = _read("window.js")
+    lines = _function_body(javascript, "toLines")
+    assert 'delivery.read_at == null ? "not read"' in lines
+    assert 'delivery.acked_at == null ? "not acked"' in lines
+    assert '"read " + absoluteTime(delivery.read_at)' in lines
+    assert '"acked " + absoluteTime(delivery.acked_at)' in lines
+    assert not re.search(r'", read " \+\s*absoluteTime', lines)
+    assert not re.search(r'", acked " \+\s*absoluteTime', lines)
+    assert 'line.className = "to-row"' in lines
+    assert "line.textContent =" in lines
+    assert 'if (value == null) return "";' in _function_body(javascript, "absoluteTime")
+
+
 def test_window_css_dims_a_disabled_compose_select():
     css = _read("window.css")
     start = css.index('[id="compose-open"]:disabled,')

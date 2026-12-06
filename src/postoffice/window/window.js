@@ -432,10 +432,10 @@
         asText(delivery.recipient_box) +
         ", repo " +
         (delivery.recipient_repo == null ? "none" : asText(delivery.recipient_repo)) +
-        ", read " +
-        absoluteTime(delivery.read_at) +
-        ", acked " +
-        absoluteTime(delivery.acked_at);
+        ", " +
+        (delivery.read_at == null ? "not read" : "read " + absoluteTime(delivery.read_at)) +
+        ", " +
+        (delivery.acked_at == null ? "not acked" : "acked " + absoluteTime(delivery.acked_at));
       wrap.append(line);
     }
     return wrap;
