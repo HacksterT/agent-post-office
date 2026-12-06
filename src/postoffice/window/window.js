@@ -526,7 +526,9 @@
     addFieldNode(fields, "To", toLines(message.deliveries));
     addField(fields, "Repo", message.repo_id == null ? "none" : asText(message.repo_id));
     addField(fields, "Kind", message.kind === "admin" ? "Admin" : asText(message.kind));
-    addField(fields, "Task state", asText(message.task_state));
+    if (message.task_state != null) {
+      addField(fields, "Task state", asText(message.task_state));
+    }
     addField(fields, "Thread", asText(message.thread_id));
     addField(fields, "In reply to", asText(message.in_reply_to));
     addField(fields, "Sent", absoluteTime(message.created_at));
