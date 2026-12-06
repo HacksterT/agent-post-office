@@ -24,6 +24,7 @@ TABLES = {
     "audit_log",
     "screenings",
     "allowed_recipients",
+    "settings",
 }
 SCREENINGS_COLUMNS = [
     "message_id",
@@ -142,7 +143,7 @@ def test_version_2_store_migrates_to_active_repos(tmp_path, with_active):
     conn = db.connect(home)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
-        assert db.SCHEMA_VERSION == 5
+        assert db.SCHEMA_VERSION == 6
         rows = conn.execute(
             "SELECT repo_id, path, remote, description, active FROM repos"
         ).fetchall()
@@ -166,7 +167,7 @@ def test_new_store_has_the_screenings_table(tmp_path):
     conn = db.connect(tmp_path)
     try:
         assert screenings_columns(conn) == SCREENINGS_COLUMNS
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     finally:
         conn.close()
 
@@ -184,8 +185,42 @@ def test_version_3_store_gains_the_screenings_table(tmp_path):
     conn.close()
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         assert screenings_columns(conn) == SCREENINGS_COLUMNS
+        for table, rows in before.items():
+            assert conn.execute(f"SELECT * FROM {table}").fetchall() == rows
+    finally:
+        conn.close()
+
+
+def settings_columns(conn: sqlite3.Connection) -> list[str]:
+    return [row[1] for row in conn.execute("PRAGMA table_info(settings)")]
+
+
+def test_new_store_has_the_settings_table(tmp_path):
+    conn = db.connect(tmp_path)
+    try:
+        assert settings_columns(conn) == ["key", "value"]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    finally:
+        conn.close()
+
+
+def test_version_4_store_gains_the_settings_table(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("DROP TABLE settings")
+        conn.execute("INSERT INTO repos (repo_id, path) VALUES ('demo', '/srv/demo')")
+        conn.execute("PRAGMA user_version = 4")
+    before = {
+        table: conn.execute(f"SELECT * FROM {table}").fetchall()
+        for table in ("boxes", "repos", "screenings", "audit_log")
+    }
+    conn.close()
+    conn = db.connect(tmp_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert settings_columns(conn) == ["key", "value"]
         for table, rows in before.items():
             assert conn.execute(f"SELECT * FROM {table}").fetchall() == rows
     finally:
@@ -207,8 +242,8 @@ def test_active_column_check_runs_under_the_write_lock(tmp_path, monkeypatch):
     assert held == [True, True]
 
 
-def version_4_store(home: Path) -> None:
-    """Build a version-4 store: no boxes.door column and no allowed_recipients."""
+def version_5_store(home: Path) -> None:
+    """Build a version-5 store: no boxes.door column and no allowed_recipients."""
     conn = db.connect(home)
     with conn:
         conn.execute("INSERT INTO repos (repo_id, path) VALUES ('demo', '/srv/demo')")
@@ -224,12 +259,12 @@ def version_4_store(home: Path) -> None:
         )
         conn.execute("DROP TABLE allowed_recipients")
         conn.execute("ALTER TABLE boxes DROP COLUMN door")
-        conn.execute("PRAGMA user_version = 4")
+        conn.execute("PRAGMA user_version = 5")
     conn.close()
 
 
 def snapshot(conn: sqlite3.Connection) -> dict[str, list[Any]]:
-    """Return every row of each table version 4 has, boxes without the door."""
+    """Return every row of each table version 5 has, boxes without the door."""
     tables = sorted(TABLES - {"boxes", "allowed_recipients"})
     rows = {
         table: conn.execute(f"SELECT * FROM {table}").fetchall() for table in tables
@@ -245,10 +280,10 @@ def boxes_columns(conn: sqlite3.Connection) -> dict[str, Any]:
     return {row[1]: row for row in conn.execute("PRAGMA table_info(boxes)")}
 
 
-def test_new_store_has_version_5_and_the_door_column(tmp_path):
+def test_new_store_has_version_6_and_the_door_column(tmp_path):
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         _, _, col_type, notnull, default, _ = boxes_columns(conn)["door"]
         assert (col_type, notnull, default) == ("TEXT", 1, "'internal'")
         assert conn.execute("SELECT DISTINCT door FROM boxes").fetchall() == [
@@ -259,15 +294,15 @@ def test_new_store_has_version_5_and_the_door_column(tmp_path):
         conn.close()
 
 
-def test_version_4_store_migrates_to_doors(tmp_path):
-    version_4_store(tmp_path)
+def test_version_5_store_migrates_to_doors(tmp_path):
+    version_5_store(tmp_path)
     conn = sqlite3.connect(tmp_path / "postoffice.db")
     assert "door" not in boxes_columns(conn)
     before = snapshot(conn)
     conn.close()
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         doors = conn.execute("SELECT box_id, door FROM boxes ORDER BY box_id")
         assert doors.fetchall() == [
             ("claude_code", "internal"),
@@ -282,7 +317,7 @@ def test_version_4_store_migrates_to_doors(tmp_path):
 
 
 def test_door_column_check_runs_under_the_write_lock(tmp_path, monkeypatch):
-    version_4_store(tmp_path)
+    version_5_store(tmp_path)
     held: list[tuple[str, bool]] = []
     has_column = db._has_column
 
@@ -295,9 +330,9 @@ def test_door_column_check_runs_under_the_write_lock(tmp_path, monkeypatch):
     assert held == [("boxes", True)]
 
 
-def test_two_connections_upgrade_a_version_4_store_at_once(tmp_path, monkeypatch):
-    """The second reads version 4, then waits for the first's lock and its column."""
-    version_4_store(tmp_path)
+def test_two_connections_upgrade_a_version_5_store_at_once(tmp_path, monkeypatch):
+    """The second reads version 5, then waits for the first's lock and its column."""
+    version_5_store(tmp_path)
     first_in_lock = threading.Event()
     has_column = db._has_column
 
@@ -326,7 +361,7 @@ def test_two_connections_upgrade_a_version_4_store_at_once(tmp_path, monkeypatch
     assert errors == []
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert "door" in boxes_columns(conn)
     finally:
         conn.close()

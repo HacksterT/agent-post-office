@@ -2,16 +2,19 @@
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
-changes nothing and writes no row.
+changes nothing and writes no row, except that `set-pin`'s wrong current PIN
+still commits its `pin_fail` count.
 """
 
 import argparse
+import getpass
 import json
 import os
 import secrets
 import sqlite3
 import subprocess
 import sys
+import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,6 +29,7 @@ from postoffice import (
     config,
     db,
     hook,
+    pin,
     postmaster,
     server,
     shim,
@@ -337,6 +341,60 @@ def disallow_recipient(conn: sqlite3.Connection, args: argparse.Namespace) -> in
     return 0
 
 
+def has_terminal() -> bool:
+    """Return whether the controlling terminal can be opened read-write."""
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        return False
+    os.close(fd)
+    return True
+
+
+def read_pin(prompt: str) -> str:
+    """Read one entry from the terminal; getpass's stdin fallback is refused."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except (EOFError, getpass.GetPassWarning):
+            raise Refused("no PIN entered") from None
+
+
+def set_pin(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Set or change the release PIN, typed at the terminal only."""
+    if not has_terminal():
+        raise Refused(
+            "set-pin needs a terminal: run postoffice admin set-pin yourself"
+            " in a terminal"
+        )
+    state = pin.status(conn)
+    if state.is_set:
+        if state.locked_until is not None:
+            raise Refused(f"PIN entry is locked until {state.locked_until}")
+        if not pin.verify(conn, read_pin("Current PIN: ")):
+            raise Refused("the current PIN is wrong")
+    new = read_pin("New PIN: ")
+    if not pin.valid_pin(new):
+        raise Refused("the PIN must be exactly 4 digits")
+    if read_pin("New PIN again: ") != new:
+        raise Refused("the two PINs differ")
+    pin.set_pin(conn, new)
+    print("PIN set")
+    return 0
+
+
+def pin_status(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    state = pin.status(conn)
+    is_set = "yes" if state.is_set else "no"
+    locked = "yes" if state.locked_until is not None else "no"
+    audit.record(conn, None, "admin_pin_status", detail=f"set={is_set} locked={locked}")
+    print("set" if state.is_set else "not set")
+    if state.locked_until is not None:
+        print(f"locked until {state.locked_until}")
+    return 0
+
+
 def loopback_only(host: str) -> bool:
     """Return whether `host` is a loopback host; print the refusal when not."""
     if host in LOOPBACK_HOSTS:
@@ -547,7 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="group", metavar="{admin,serve,window,shim,hook,setup,mail,postmaster}"
     )
     admin = groups.add_parser(
-        "admin", help="local administration: tokens, boxes and repos"
+        "admin", help="local administration: tokens, boxes, repos and the release PIN"
     )
     commands = admin.add_subparsers(dest="command", required=True)
 
@@ -646,6 +704,16 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument("box_id")
     cmd.add_argument("recipient")
     cmd.set_defaults(handler=disallow_recipient)
+
+    cmd = commands.add_parser(
+        "set-pin", help="set or change the release PIN, typed at the terminal"
+    )
+    cmd.set_defaults(handler=set_pin)
+
+    cmd = commands.add_parser(
+        "pin-status", help="show whether a release PIN is set and whether it is locked"
+    )
+    cmd.set_defaults(handler=pin_status)
 
     cmd = groups.add_parser("serve", help="run the MCP server on localhost")
     cmd.add_argument(

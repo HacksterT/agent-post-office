@@ -106,6 +106,11 @@ CREATE TABLE IF NOT EXISTS screenings (
   decided_at    TEXT
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  key           TEXT PRIMARY KEY,          -- 'pin_hash' | 'pin_failures' | 'pin_locked_until'
+  value         TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id            INTEGER PRIMARY KEY,
   at            TEXT NOT NULL,

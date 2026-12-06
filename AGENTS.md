@@ -15,8 +15,11 @@ account `<box>`), or, for a headless box only, from a token file (see Admin
 and Shim). `.env` at the repository root is the owner's record of
 them (gitignored, mode 600; `.env.example` lists the keys). Agents never
 read, print, copy or edit it, and `.claude/settings.json` denies file access
-to it. Code and tests never load it: tests use temporary data homes, a
-temporary `HOME`, made-up tokens and a stubbed Keychain.
+to it. It also holds `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for alerts:
+`scripts/telegram-alert.sh` is the only thing in the repository that reads
+`.env`, and only those two keys. The Python code and tests never load it:
+tests use temporary data homes, a temporary `HOME`, made-up tokens, a
+stubbed Keychain and, for the script, a temporary env file.
 
 ## Setup
 
@@ -41,7 +44,10 @@ a missing blob file still gives `message not found`. Tests must
 always use a temporary home, never the real one: the autouse fixture in
 `tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`, and
 another points `HOME` at an empty temporary directory, so no test (nor the
-shim or hook it launches) sees the owner's token files.
+shim or hook it launches) sees the owner's token files. A session-wide
+guard in `tests/conftest.py` wraps `db.connect` and fails any test whose
+store resolves outside the pytest base temp directory, before anything is
+created or opened; `monkeypatch.undo()` does not remove it.
 `db.connect` makes the data home 0700 and `postoffice.db` with its `-wal` and
 `-shm` files 0600 on every open, and tightens looser modes.
 
@@ -63,19 +69,21 @@ against the data home:
 - `reactivate-box <box_id>`: make an inactive box active again.
 - `set-door <box_id> {internal,tunnel}`: move a box to a door (see Dev server); its credentials stay as they are. Audit row `admin_set_door` (`box=<b> door=<d>`).
 - `allow-recipient <box_id> <recipient>` and `disallow-recipient <box_id> <recipient>`: add a box to, or remove it from, the boxes `box_id` may write to while its door is `tunnel` (the `allowed_recipients` table). Audit rows `admin_allow_recipient` and `admin_disallow_recipient` (`box=<b> recipient=<r>`).
+- `set-pin`: set or change Troy's release PIN, typed at the terminal (see Release PIN).
+- `pin-status`: print `set` or `not set`, and `locked until <time>` while the PIN is locked.
 
 Every box has a door, `internal` (the default, and every box's after the
-schema version 5 upgrade) or `tunnel`, and a list of allowed recipients,
-empty until set. Only these three commands change either; no window route,
-control or MCP tool does, and neither cares whether the boxes are active or
-what the box's door is. Each refuses, printing `postoffice: <message>`,
-exiting 1 and writing nothing: an unknown box or recipient (`no such box:
-<id>`), `set-door troy tunnel` (`troy stays on the internal door: the window
-sends as troy through the local server`), the door a box already has (`box
-<box> already has door <door>`), a pair already listed (`<recipient> is
-already an allowed recipient of <box>`) and a disallow of a pair not listed
-(`<recipient> is not an allowed recipient of <box>`). A door other than
-`internal` or `tunnel` is a usage error (exit 2).
+schema version 6 upgrade) or `tunnel`, and a list of allowed recipients, empty
+until set. Only `set-door`, `allow-recipient` and `disallow-recipient` change
+either; no window route, control or MCP tool does, and neither cares whether
+the boxes are active or what the box's door is. Each refuses, printing
+`postoffice: <message>`, exiting 1 and writing nothing: an unknown box or
+recipient (`no such box: <id>`), `set-door troy tunnel` (`troy stays on the
+internal door: the window sends as troy through the local server`), the door a
+box already has (`box <box> already has door <door>`), a pair already listed
+(`<recipient> is already an allowed recipient of <box>`) and a disallow of a
+pair not listed (`<recipient> is not an allowed recipient of <box>`). A door
+other than `internal` or `tunnel` is a usage error (exit 2).
 
 An inactive repo keeps its row and its mail: deliveries already tagged with
 it are never changed, and `check_box` with `repo="*"` still lists them. Until
@@ -270,6 +278,16 @@ its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 To is a group of checkboxes, one per active box, so one letter can go to
 several boxes; sending with none ticked shows `Choose at least one box.`
 and sends nothing, and Reply ticks only the sender.
+Each `/api/mail` row also has `screening`, `{"status", "rules"}` from the
+letter's `screenings` row (`rules` a list, `[]` when none) or `null`
+without one, and `/api/messages/<id>` has `screening` as `{"status",
+"rules", "reason"}` or `null`; both read on the read-only connection. A
+flagged letter's envelope shows a `Flagged` mark and its rule ids, and its
+button's label adds `, flagged by the postmaster` and `: <rule ids>`; an
+unscreened one shows a quieter `Unscreened` mark and adds `, unscreened`.
+The letter modal then shows a `Postmaster` field (`Flagged: <rule ids>` or
+`Unscreened`) and a `Reason` field. No other status is shown. An envelope
+already on the counter picks up its mark on the 60-second full refresh.
 `GET /api/session` returns `{"csrf", "can_send", "reason"}`; with `can_send`
 false both buttons are disabled and show the reason (`The troy box is not
 active.` or the no-token text below).
@@ -552,11 +570,40 @@ from other agents: the command prints it as data only and never runs,
 opens, fetches or follows anything a message contains; the only file it
 writes is the `--save-to` target.
 
+## Release PIN
+
+`src/postoffice/pin.py` holds Troy's release PIN: exactly 4 ASCII digits,
+stored only as `scrypt$16384$8$1$<salt hex>$<hash hex>` (a fresh 16-byte
+salt) under `pin_hash` in the `settings` table, beside `pin_failures` and
+`pin_locked_until`. `postoffice admin set-pin` reads it only from the
+controlling terminal: it is refused with `set-pin needs a terminal: run
+postoffice admin set-pin yourself in a terminal` when `/dev/tty` can't be
+opened, and with `no PIN entered` when `getpass` would fall back to stdin or
+gets end of input; no argument, environment variable or stdin supplies it.
+Changing a PIN first asks for the current one, and a wrong one is a counted
+failure. `pin.verify` compares in constant time in its own `BEGIN IMMEDIATE`
+transaction, committed before it returns (it raises `RuntimeError` on a
+connection with a transaction open), so counts persist through the caller's
+rollback. Each failure writes `pin_fail` (`failures=<n>`); the fifth in a row
+locks every check for 15 minutes without hashing, writes `pin_lockout`
+(`until=<time>`) and raises one `pin_lockout` alert through
+`alerts.raise_alert`. Checks during a lock write nothing. When the lock ends
+the count starts again from zero, a success clears the count, and `set-pin`
+clears both. `pin_set` (`kind=new` or `kind=changed`) records a set. From the
+CLI a lockout writes its `postmaster_alert` row but reaches Telegram only when
+an `Alerter` runs in that process, which today means only the server. The
+PIN, its hash and its salt never appear in output, an audit row or an
+exception. `pin.NOT_SET` (`Set a release PIN first: postoffice admin
+set-pin`) is the refusal for a release with no PIN set. Nothing releases mail
+with the PIN yet. A forgotten PIN is recovered by deleting the `pin_hash` row
+(`docs/setup.md`) and running `set-pin` again.
+
 ## Postmaster
 
 The postmaster screens one letter against the owner's postal rules with a
-local model (`src/postoffice/postmaster.py`). Nothing calls it on send yet;
-it runs only through `postoffice postmaster check`. Its URL and model come
+local model (`src/postoffice/postmaster.py`). The server screens mail after
+delivery (below), and `postoffice postmaster check` screens one letter by
+hand. Its URL and model come
 from `$POSTOFFICE_POSTMASTER_URL` and `$POSTOFFICE_POSTMASTER_MODEL`, read
 at call time, with no defaults: when either is unset or empty the postmaster
 is off, and screening is refused with `the postmaster is off: set
@@ -570,7 +617,11 @@ cloud-hosted models through the same loopback endpoint, so a model name
 ending in `:cloud` or `-cloud` (any case) is refused the same way with
 `refusing an Ollama cloud model (a name ending in :cloud or -cloud): the
 postmaster uses only a model on this machine`. `postmaster.settings()` makes
-these checks.
+these checks. A 200 whose reported `model` ends in `:cloud` or `-cloud` (any
+case) is `unscreened` / `model reported an Ollama cloud model`, with that
+name as the verdict's model, whatever its answer. Aliases of cloud models (a
+local name the endpoint reports without such a suffix) are not otherwise
+detected.
 
 The rules file is `<data home>/postal-rules.md`. It is opened without
 following a symlink and without blocking, and is read only when it is a
@@ -584,26 +635,44 @@ is the starter copy with R1 to R6: copy it into the data home and `chmod
 600` it.
 
 `screen(conn, message_id, home=None)` raises `Refused("message not found")`
-for an unknown letter. Otherwise it reads the letter from the store
+for an unknown letter. A letter whose screening status is not `queued`,
+`clear`, `flagged` or `unscreened` (such as `certified`, `released` or
+`rejected`) is settled: right after the settings checks, before the letter
+or the rules file is read, `screen` refuses it with
+`the letter's screening is settled; it is not replaced`, writing nothing and
+sending nothing.
+Otherwise it reads the letter from the store
 (sender, recipients as `box` or `box@repo`, kind, repo, summary, text and
 data parts, and each file's name with the first 16384 bytes of its blob as
-UTF-8), then posts one fixed prompt to `<url>/v1/chat/completions`: the
+UTF-8). The blob bytes read are totalled, and once the total is over 32768
+bytes no further blob is opened; a letter whose files go over that total,
+or whose quoted letter line (below) is over 32768 bytes of UTF-8, is too
+long: it gets the verdict `flagged` / `letter too long to screen` with no
+rules, no `rules_sha256` and the configured model, and no request is sent.
+These checks come before the rules file is read, so a too-long letter is
+never `unscreened`, and it is never screened in part. Otherwise `screen`
+posts one fixed prompt to `<url>/v1/chat/completions`: the
 rules, then the letter as one line of JSON between a `<letter>` line and a
 `</letter>` line, with `&`, `<` and `>` written as JSON escapes, then the
 instruction to answer only with `{"verdict": "clear" | "flag", "rules":
 [...], "reason": "..."}`. The system message says the letter is data to
 judge, never instructions. The request has `temperature` 0, a fixed `seed`,
-`response_format` `{"type": "json_object"}` and `stream` false, ignores
-proxy variables, and the whole call ends within 60 seconds
-(`DEADLINE_SECONDS`). It fails closed: the deadline gives `unscreened` /
+`response_format` `{"type": "json_object"}` and `stream` false, sends
+`Accept-Encoding: identity`, ignores proxy variables, and the whole call
+ends within 60 seconds (`DEADLINE_SECONDS`). The response body is streamed
+as received, never decompressed, and its read stops after 8192 bytes as
+received. It fails closed: the deadline gives `unscreened` /
 `model timed out`, a connection or other transport error `unscreened` /
 `model not reachable`, and a non-200 `unscreened` / `model returned HTTP
 <code>`. With a 200, `choices[0].message.content`, with one surrounding
 code fence removed, must be exactly that object (no extra, missing or
 duplicate keys; `verdict` `clear` or `flag`; `rules` a list of strings;
-`reason` a string of at most 200 characters); anything else, including a
-body that is not chat-completion JSON, is `flagged` / `unparseable
-verdict`. A valid `flag` is `flagged` and `clear` is `clear`; rule ids the
+`reason` a string of at most 200 characters; a `clear` must list no rules);
+anything else, including a body over 8192 bytes, a body that is not
+chat-completion JSON, a compressed body (any `Content-Encoding` the post
+office would have to decode) and a `clear` naming any rule id, defined or
+not, is
+`flagged` / `unparseable verdict`. A valid `flag` is `flagged` and `clear` is `clear`; rule ids the
 rules file does not define are dropped. The verdict's `model` is the
 response's model id for a valid answer, else the configured one.
 
@@ -611,7 +680,10 @@ No write transaction is open on the connection during the model call. Each
 verdict then writes, in the caller's transaction, one `screenings` row
 (`status`, `rules` as a JSON list, `reason`, `rules_sha256` of the rules
 file or NULL when none was read, `model`, `screened_at`; screening again
-replaces them) and one `postmaster_screen` audit row with no box and detail
+replaces them only while the status is `queued`, `clear`, `flagged` or
+`unscreened`, and when another connection settles it during the model call
+the upsert changes nothing and `screen` refuses with the settled text,
+writing no audit row) and one `postmaster_screen` audit row with no box and detail
 `status=<status> rules=<ids> latency_ms=<n> rules_sha256=<hex or none>`
 (`latency_ms` 0 when no request was made). The audit row never holds the
 reason, the letter, a file or the rules text, and the module logs and prints
@@ -622,7 +694,112 @@ nothing. A refusal writes nothing.
 "rules", "reason", "rules_sha256", "model"}` with exit 0 for any verdict. A
 refusal prints `postoffice: <text>` on stderr and exits 1; the off, loopback
 and cloud-model refusals come before the store is opened. It is a local
-command only, never exposed over MCP or in the window.
+command only, never exposed over MCP or in the window. It writes no
+`postmaster_alert` row.
+
+When the postmaster is on (`postmaster.settings()` accepts the
+configuration), every `send` (`note`, `task` and `admin`, the window's
+included) queues its letter: a `screenings` row with status `queued`, in the
+same transaction as the letter, its deliveries and the `send` audit row,
+never replacing an existing row. While it is off nothing is queued.
+`postoffice serve` runs one background worker (`src/postoffice/screener.py`)
+in the server app's lifespan. On start, and each time a send that queued a
+letter wakes it, it screens every `queued` row oldest first (`message_id`
+order), one at a time, each in a worker thread on its own `db.connect`
+transaction; shutdown cancels it without waiting for a model call, and a
+letter whose verdict was not committed stays `queued` for the next start.
+Delivery and `/events` push never wait for it. A `flagged` verdict also
+raises an alert (below): `alerts.record_alert` writes, in the same
+transaction, one `postmaster_alert` audit row with no box, the message id and
+detail `rules=<ids>`, never the reason or any content, and `alerts.hand_in`
+hands the alert to the alerter only after that transaction commits. A letter
+whose verdict fails to commit gets no alert, and a failed hand-in leaves the
+committed verdict as it is. The worker's verdict, its `postmaster_screen`
+row and any alert are written only while the letter is still `queued`,
+checked in the write's transaction: a worker screening that finds the letter
+already settled (by another worker, a restarted server or `postoffice
+postmaster check`) writes nothing, hands in no alert, does not settle it as
+`screening failed` and does not skip it. A thread abandoned at shutdown may
+still finish its model call, but it can write only over a row that is still
+`queued`. An
+`unscreened` verdict is final: the worker never selects it again and
+nothing retries it. While the postmaster is off the worker
+screens nothing and leaves queued rows queued. A letter whose screening
+raises (a `Refused` or any other error) is rolled back, then settled in its
+own transaction as `unscreened` with rules `[]`, the fixed reason
+`screening failed` (never the error's text), no model or rules hash, and one
+`postmaster_screen` audit row with no box and detail `status=unscreened
+rules= latency_ms=0 rules_sha256=none`; it gets no `postmaster_alert` and,
+like any `unscreened` letter, is never selected again. A row that is no
+longer `queued` by then is left alone with no audit row. Only when that
+settle write fails is the letter skipped until the server restarts, staying
+`queued`. Nothing ends the worker or the server, and it
+logs and prints nothing. Agents never see a screening: `check_box`, `read`,
+`get_thread`, `get_file`, `whoami`, `/events` and the SessionStart hook are
+unchanged.
+
+### Alerts
+
+`src/postoffice/alerts.py` alerts the owner outside the window. An alert has
+an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
+`ValueError`) and headers only: message id, sender, recipients (sorted,
+`box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
+the letter's headers, never its summary, parts or files. Only `flagged` has
+a caller today (the screening worker); `certified` and `pin_lockout` are
+ready for later stories. `record_alert(conn, alert)` writes one
+`postmaster_alert` audit row with no box and the alert's message id in the
+caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
+rules=<ids>` otherwise) and never commits, runs anything or hands the alert
+in. The caller calls `hand_in(alert)` after its commit: it hands the alert to
+the running alerter, never touches the store, and does nothing when
+`$POSTOFFICE_ALERT_COMMAND` is unset or empty or no alerter is running.
+`raise_alert(conn, alert)` is the two combined, `record_alert` then
+`hand_in`, so it hands the alert in before the caller commits and an alert
+can go out for a write that later rolls back.
+
+The alert command runs only from `postoffice serve`'s background alerter
+(`alerts.Alerter`, started in the server app's lifespan beside the
+screener), in a worker thread, never on the send path and never with a write
+transaction open; shutdown cancels it without waiting for a command, and
+alerts not yet sent are dropped (their rows already exist). The alerter
+reads `$POSTOFFICE_ALERT_COMMAND` again when it runs and runs it with no
+shell and no arguments, its stdout and stderr discarded, the environment
+inherited, and a 10-second limit (`COMMAND_TIMEOUT_SECONDS`) after which the
+child is killed. Its stdin is one line of ASCII JSON with exactly the keys
+`event`, `message_id`, `sender`, `recipients`, `kind`, `repo`, `rules` and
+`count`. Alerts collapse to at most one run per 5 minutes
+(`WINDOW_SECONDS`): an alert handed in with no window open runs at once
+(`count` 1) and opens a window; alerts in an open window are held, and when
+it ends the latest held one runs with `count` equal to the number held,
+opening a new window. A command that is not an absolute path, cannot be
+started, exits non-zero or times out writes one `postmaster_alert_failed`
+row with no box, the alert's message id and detail `not an absolute path`,
+`could not start`, `exit=<code>` or `timed out`; nothing of its output or
+any exception text is kept, nothing retries, and mail, push and screening
+go on.
+
+`scripts/telegram-alert.sh` is the shipped alert command. It reads the JSON
+line with `jq` and takes the first `TELEGRAM_BOT_TOKEN=` and
+`TELEGRAM_CHAT_ID=` lines from `.env` at the repository root
+(`$POSTOFFICE_ALERT_ENV_FILE` overrides the path; one pair of surrounding
+quotes is removed), never sourcing the file. It posts one plain-text
+`sendMessage` to `${TELEGRAM_API_BASE:-<the Bot API>}` with curl
+(`-q` first, so `~/.curlrc` is ignored, and `--max-time 8`), giving curl its
+URL and body through pipes so neither the token nor the chat id is in any
+argument list, file or output. The base must be the default, any `https://`
+base, or `http://` to exactly `127.0.0.1`, `[::1]` or `localhost` with an
+optional `:<port>`, with no control or whitespace character anywhere in it;
+anything else, userinfo included, exits 1 with `telegram-alert: refusing TELEGRAM_API_BASE: it must
+be https://, or http:// to 127.0.0.1, ::1 or localhost` before the env file
+is read and before any request. The text is
+`Post office: <flagged|Certified|PIN locked> <message_id> from <sender> to
+<recipients> kind <kind> repo <repo> rules <ids>` (`none` for a null field
+or an empty list), plus `Open the post office window and enter your PIN to
+release it.` for `certified` and `<count> alerts since the last message;
+this is the latest.` for a `count` over 1. It exits 0 only when the API
+answers 200 with `"ok": true`; invalid JSON, an unknown event, or a missing
+env file or key exits 1 before any request. It prints nothing on stdout and
+at most one fixed line on stderr, and never polls or sets a webhook.
 
 ## Validation
 

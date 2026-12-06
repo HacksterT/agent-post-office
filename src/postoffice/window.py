@@ -156,7 +156,8 @@ DELIVERY_KEYS = (
 )
 THREAD_KEYS = ("message_id", "sender_box", "summary", "created_at")
 # Per active box: every unacked delivery, plus the ACKED_PER_BOX deliveries
-# with the latest acked_at. The ranking runs before the `since` filter.
+# with the latest acked_at. The ranking runs before the `since` filter. Each
+# row ends with parts_json and the letter's screening status and rules.
 MAIL_SQL = f"""
 WITH ranked AS (
   SELECT d.*, ROW_NUMBER() OVER (
@@ -167,9 +168,10 @@ WITH ranked AS (
 )
 SELECT d.message_id, m.thread_id, m.sender_box, d.recipient_box,
   d.recipient_repo, m.kind, m.summary, m.task_state, m.created_at,
-  d.read_at, d.acked_at, d.notified_at, m.parts_json
+  d.read_at, d.acked_at, d.notified_at, m.parts_json, s.status, s.rules
 FROM ranked d
 JOIN messages m ON m.message_id = d.message_id
+LEFT JOIN screenings s ON s.message_id = d.message_id
 JOIN boxes b ON b.box_id = d.recipient_box AND b.active = 1
 WHERE (d.acked_at IS NULL OR d.acked_rank <= {ACKED_PER_BOX})
   AND d.message_id > ?
@@ -423,6 +425,13 @@ def has_files(parts_json: str) -> bool:
     return any("url" in part for part in json.loads(parts_json))
 
 
+def screening(status: str | None, rules: str | None) -> dict[str, Any] | None:
+    """Return a letter's screening as `{status, rules}`, or None without a row."""
+    if status is None:
+        return None
+    return {"status": status, "rules": [] if rules is None else json.loads(rules)}
+
+
 def window_part(conn: sqlite3.Connection, part: dict[str, Any]) -> dict[str, Any]:
     """Return a stored part tagged by kind; a file part shows blob metadata only."""
     if "text" in part:
@@ -516,7 +525,11 @@ def build_window_app(
             rows = conn.execute(MAIL_SQL, (since or "",)).fetchall()
         return JSONResponse(
             [
-                {**dict(zip(HEADER_KEYS, row[:-1])), "has_files": has_files(row[-1])}
+                {
+                    **dict(zip(HEADER_KEYS, row[:-3])),
+                    "has_files": has_files(row[-3]),
+                    "screening": screening(row[-2], row[-1]),
+                }
                 for row in rows
             ]
         )
@@ -553,6 +566,14 @@ def build_window_app(
                     (found["thread_id"],),
                 )
             ]
+            screened = conn.execute(
+                "SELECT status, rules, reason FROM screenings WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+            summary = None if screened is None else screening(*screened[:2])
+            found["screening"] = (
+                None if summary is None else {**summary, "reason": screened[2]}
+            )
         return JSONResponse(found)
 
     def admin_write(

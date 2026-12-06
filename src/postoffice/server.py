@@ -9,7 +9,10 @@ A send, ack or put_file rejected for a secret pattern writes a
 record_rejection in create_app), and a send a tunnel box makes against a
 layer 1 rule likewise, per rule. After a send commits, its deliveries'
 headers are published to the app's `events.Hub`, which pushes them to the
-matching `/events` streams.
+matching `/events` streams. A send also queues its letter for the
+postmaster, when it is on, in the same transaction, and wakes the app's
+`screener.Screener`, which the app's lifespan runs in the background beside
+the `alerts.Alerter` that sends the postmaster's alerts.
 
 Each app listens on one door, `internal` or `tunnel`: a token works only on
 the listener whose door its box's stored door names. Each app keeps its own
@@ -19,18 +22,21 @@ streams; the other's streams get it by replay when they reconnect.
 
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, TypedDict, TypeVar
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import audit, auth, blobs, context, db, events, mail
+from postoffice import alerts, audit, auth, blobs, context, db, events, mail
 
 HEALTH_PATH = "/healthz"
 MCP_PATH = "/mcp"
@@ -390,11 +396,16 @@ def create_app(
 ) -> ASGIApp:
     """Return the post office ASGI app, backed by the store in `home`.
 
-    `clock` times the coalescing of rejection audit rows. `door` is the
-    listener's door: only tokens of boxes on that door are served.
+    `clock` times the coalescing of rejection audit rows and the alerter's
+    collapse window. `door` is the listener's door: only tokens of boxes on
+    that door are served.
     """
     if door not in auth.DOORS:
         raise ValueError(f"door must be one of {', '.join(auth.DOORS)}")
+    # Imported here: postmaster imports client, which imports shim, which
+    # reads this module's INSTRUCTIONS while it loads.
+    from postoffice import postmaster, screener
+
     server = PostOfficeMCP(
         "postoffice",
         instructions=INSTRUCTIONS,
@@ -402,6 +413,8 @@ def create_app(
         max_request_body_size=MAX_REQUEST_BODY_BYTES,
     )
     hub = events.Hub()
+    worker = screener.Screener(home)
+    alerter = alerts.Alerter(home, clock)
 
     async def stream_events(request: Request) -> Response:
         identity: context.Identity = request.scope[context.SCOPE_KEY]
@@ -524,6 +537,7 @@ def create_app(
         """
         caller = context.current_caller()
         published: list[mail.DeliveryEvent] = []
+        queued: list[bool] = []
 
         def deliver(conn: sqlite3.Connection) -> mail.SendResult:
             result = mail.send(
@@ -550,6 +564,7 @@ def create_app(
                     message_id=message_id,
                     detail=f"hour={counts[0]} day={counts[1]}",
                 )
+            queued.append(postmaster.queue(conn, message_id))
             published.extend(mail.message_events(conn, message_id))
             return result
 
@@ -563,6 +578,8 @@ def create_app(
             raise
         # Only after the commit: a stream never sees a send that rolled back.
         hub.publish(published)
+        if any(queued):
+            worker.wake()
         return result
 
     @server.tool(annotations=READ_ONLY)
@@ -715,4 +732,17 @@ def create_app(
 
         return call("get_file", fetched, detail=f"blob={blob_id}")
 
-    return AuthMiddleware(server.streamable_http_app(), home, door)
+    app = server.streamable_http_app()
+    session_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        """Run FastMCP's session manager and, beside it, the screener and alerter."""
+        async with session_lifespan(app), anyio.create_task_group() as group:
+            group.start_soon(worker.run)
+            group.start_soon(alerter.run)
+            yield
+            group.cancel_scope.cancel()
+
+    app.router.lifespan_context = lifespan
+    return AuthMiddleware(app, home, door)
