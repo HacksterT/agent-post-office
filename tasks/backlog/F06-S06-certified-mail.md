@@ -41,6 +41,7 @@ Editing a Certified letter. Releasing from Telegram. Releasing in bulk.
 - [ ] A wrong PIN releases nothing and counts toward the lockout; release without a PIN set is refused.
 - [ ] The window release needs the admin guard and the PIN; the PIN is not in any response or log.
 - [ ] A grep test shows only the admin release and reject functions set `released` or `rejected`.
+- [ ] A lockout caused by 5 wrong PINs through the window's release route runs a stub alert command (`$POSTOFFICE_ALERT_COMMAND`) once and writes exactly one `postmaster_alert` row with detail `event=pin_lockout rules=` (carried from F03-S69).
 
 ## Test Plan
 
