@@ -3,6 +3,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -57,9 +58,12 @@ def resolve(token: str) -> str | None:
 class KeychainStub:
     """Stands in for subprocess.run: records `security` calls, runs git for real."""
 
-    def __init__(self, returncode: int = 0, error: OSError | None = None) -> None:
+    def __init__(
+        self, returncode: int = 0, error: OSError | None = None, hang: bool = False
+    ) -> None:
         self.returncode = returncode
         self.error = error
+        self.hang = hang
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def __call__(self, args: list[str], **kwargs: Any) -> Any:
@@ -68,6 +72,14 @@ class KeychainStub:
         self.calls.append((list(args), kwargs))
         if self.error is not None:
             raise self.error
+        if self.hang:
+            # Output and stderr carry the command, so a leak of either would show.
+            raise subprocess.TimeoutExpired(
+                args,
+                kwargs["timeout"],
+                output="out " + kwargs["input"],
+                stderr="err " + kwargs["input"],
+            )
         return subprocess.CompletedProcess(args, self.returncode, "", "")
 
 
@@ -409,15 +421,38 @@ def test_keychain_gets_the_token_on_stdin_only(capsys, monkeypatch):
     assert match
     token = match.group(1)
     assert kwargs["capture_output"] is True
+    assert kwargs["timeout"] == admin.KEYCHAIN_WRITE_TIMEOUT_SECONDS
     assert token not in " ".join(args)
     assert token not in out
     assert token not in err
     assert resolve(token) == "claude_code"
 
 
+def test_keychain_write_timeout_kills_a_hanging_security(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pid_file = tmp_path / "security.pid"
+    security = bin_dir / "security"
+    security.write_text(f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
+    security.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(admin, "KEYCHAIN_WRITE_TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    assert admin.write_keychain("claude_code", "po_made_up") is False
+    assert time.monotonic() - started < 10
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
 @pytest.mark.parametrize(
     "stub",
-    [KeychainStub(returncode=1), KeychainStub(error=FileNotFoundError("security"))],
+    [
+        KeychainStub(returncode=1),
+        KeychainStub(error=FileNotFoundError("security")),
+        KeychainStub(hang=True),
+    ],
+    ids=["non-zero", "oserror", "timeout"],
 )
 def test_keychain_failure_revokes_and_leaves_env_file_untouched(
     tmp_path, capsys, monkeypatch, stub
