@@ -17,6 +17,10 @@ hook treats a run as Claude Code's only when the input's `hook_event_name` is
 neither `$POSTOFFICE_BOX` nor `$POSTOFFICE_TOKEN` set returns before git, the
 Keychain or the network, printing nothing, so it never falls back to the
 `claude_code` box for another tool.
+
+With `$POSTOFFICE_BOX` set to `troy` the hook refuses before anything else,
+even with `$POSTOFFICE_TOKEN` set: it reads no token and makes no git or
+network call, since only the post office window sends as troy.
 """
 
 import json
@@ -113,6 +117,9 @@ def context(messages: list[dict[str, Any]]) -> str:
 
 def run(data: bytes) -> str | None:
     """Return the hook's stdout JSON, or None with no mail; raise Failed."""
+    # Only the post office window sends as troy.
+    if token.box_id() == "troy":
+        raise Failed("refusing the troy box: only the post office window sends as troy")
     cwd, claude_code = parse_input(data)
     explicit = os.environ.get("POSTOFFICE_BOX") or os.environ.get("POSTOFFICE_TOKEN")
     if not claude_code and not explicit:
