@@ -1,4 +1,8 @@
-"""The window's admin API: listing, adding, deactivating and reactivating repos and boxes."""
+"""The window's admin API: listing, adding, deactivating and reactivating repos and boxes.
+
+The guard tests also cover the token routes, whose own tests are in
+`test_window_tokens.py`.
+"""
 
 import json
 import os
@@ -14,6 +18,7 @@ from starlette.testclient import TestClient
 
 from postoffice import cli, db, shim, token, window
 from tests.helpers import audit_rows, issue, mcp_session
+from tests.test_admin_cli import KeychainStub
 from tests.test_window import snapshot
 from tests.test_window_send import admitted, chunks_of, csrf_of, guarded
 
@@ -32,6 +37,8 @@ WRITE_ROUTES = [
     "/api/admin/boxes",
     "/api/admin/boxes/claude_desktop/deactivate",
     "/api/admin/boxes/claude_desktop/reactivate",
+    "/api/admin/tokens",
+    "/api/admin/tokens/abcdef12/revoke",
 ]
 
 
@@ -51,6 +58,14 @@ def isolated_git(user_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def no_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
     """`/api/session` asks the Keychain for troy's token; never ask the real one."""
     monkeypatch.setattr(token, "load_keychain_token", lambda box_id: None)
+
+
+@pytest.fixture(autouse=True)
+def security(monkeypatch: pytest.MonkeyPatch) -> KeychainStub:
+    """A token write's `security` call goes to a stub that records it."""
+    stub = KeychainStub()
+    monkeypatch.setattr(subprocess, "run", stub)
+    return stub
 
 
 @pytest.fixture
@@ -522,13 +537,20 @@ def bodies(route: str) -> dict[str, Any]:
         return {"path": "/nowhere"}
     if route == "/api/admin/boxes":
         return {"box_id": "hermes", "name": "Hermes"}
+    if route == "/api/admin/tokens":
+        return {"box_id": "claude_code", "keychain": True, "token_file": True}
     return {}
+
+
+def untouched(security: KeychainStub, user_home: Path) -> bool:
+    """Whether no token was written: no `security` call and no token folder."""
+    return security.calls == [] and not (user_home / ".config").exists()
 
 
 @pytest.mark.parametrize("route", WRITE_ROUTES)
 @pytest.mark.parametrize("brake", GUARD_BREAKS.values(), ids=GUARD_BREAKS.keys())
 def test_guard_refuses_before_the_store_is_opened(
-    client, postoffice_home, connects, route, brake
+    client, postoffice_home, user_home, connects, security, route, brake
 ):
     headers = guarded(csrf_of(client))
     brake(headers)
@@ -539,6 +561,7 @@ def test_guard_refuses_before_the_store_is_opened(
     assert response.text == "Refused."
     assert connects.calls == []
     assert snapshot(postoffice_home) == before
+    assert untouched(security, user_home)
 
 
 OVER_CAP = b" " * (window.ADMIN_BODY_MAX_BYTES + 1)
@@ -552,7 +575,7 @@ OVERSIZED = {
 @pytest.mark.parametrize("route", WRITE_ROUTES)
 @pytest.mark.parametrize("case", OVERSIZED.values(), ids=OVERSIZED.keys())
 def test_body_over_the_cap_is_refused_before_the_store_is_opened(
-    client, postoffice_home, connects, route, case
+    client, postoffice_home, user_home, connects, security, route, case
 ):
     extra, body = case
     headers = {**guarded(csrf_of(client)), **extra}
@@ -567,6 +590,7 @@ def test_body_over_the_cap_is_refused_before_the_store_is_opened(
     assert response.json() == TOO_LARGE
     assert connects.calls == []
     assert snapshot(postoffice_home) == before
+    assert untouched(security, user_home)
 
 
 def test_body_at_the_cap_is_accepted(client, capsys):
@@ -579,7 +603,7 @@ def test_body_at_the_cap_is_accepted(client, capsys):
 
 @pytest.mark.parametrize("route", WRITE_ROUTES)
 def test_no_cookie_gets_401_before_the_store_is_opened(
-    client, postoffice_home, connects, route
+    client, postoffice_home, user_home, connects, security, route
 ):
     headers = guarded(csrf_of(client))
     client.cookies.clear()
@@ -590,9 +614,12 @@ def test_no_cookie_gets_401_before_the_store_is_opened(
     assert response.text == ADMIT
     assert connects.calls == []
     assert snapshot(postoffice_home) == before
+    assert untouched(security, user_home)
 
 
-@pytest.mark.parametrize("route", ["/api/admin/repos", "/api/admin/boxes"])
+@pytest.mark.parametrize(
+    "route", ["/api/admin/repos", "/api/admin/boxes", "/api/admin/tokens"]
+)
 def test_admin_lists_need_the_cookie(client, route):
     client.cookies.clear()
     response = client.get(route)
@@ -631,6 +658,9 @@ MALFORMED = [
     ("/api/admin/boxes/claude_desktop/deactivate", b"null", NOT_OBJECT),
     ("/api/admin/boxes/troy/deactivate", b"nope", NOT_OBJECT),
     ("/api/admin/boxes/claude_desktop/reactivate", b"1", NOT_OBJECT),
+    ("/api/admin/tokens", b"[]", NOT_OBJECT),
+    ("/api/admin/tokens", b"", NOT_OBJECT),
+    ("/api/admin/tokens/abcdef12/revoke", b"null", NOT_OBJECT),
 ]
 
 
