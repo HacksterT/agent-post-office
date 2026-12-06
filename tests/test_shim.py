@@ -12,26 +12,31 @@ import subprocess
 from typing import Any
 
 import anyio
+import httpx
 import pytest
 from mcp import ClientSession
 from mcp.shared.context import RequestContext
 from mcp.types import (
     ElicitRequestParams,
     ElicitResult,
+    JSONRPCNotification,
     ServerNotification,
     ToolListChangedNotification,
 )
 
 from postoffice import db, server
-from postoffice.shim import LOOPBACK_HOSTS, TOOL_NAMES
+from postoffice.shim import LOOPBACK_HOSTS, TOOL_NAMES, Named, named_box
 from tests.helpers import (
     FAKE_SECURITY,
     POSTOFFICE,
+    audit_rows,
     call,
+    counting,
     free_port,
     issue,
     mcp_session,
     read_line,
+    send,
     serve,
     text_of,
 )
@@ -41,6 +46,7 @@ TROY_REFUSED = (
     "postoffice: refusing the troy box: only the post office window sends as troy"
 )
 OFF_MACHINE = "postoffice: refusing to send the token to a server off this machine"
+UNNAMED = "postoffice: refusing the server: it did not name the token's box"
 # Leaves $KEYCHAIN_MARKER behind, then answers as FAKE_SECURITY does.
 RECORDING_SECURITY = FAKE_SECURITY.replace(
     "#!/bin/sh\n", '#!/bin/sh\n: > "$KEYCHAIN_MARKER"\n', 1
@@ -219,6 +225,106 @@ async def test_troy_box_is_refused(repo_a, shim, with_token):
         assert result.isError
         assert text_of(result) == TROY_REFUSED
     assert not marker.exists()
+
+
+def test_named_box():
+    def named(*values: str) -> Named:
+        return named_box(httpx.Headers([("X-Postoffice-Box", v) for v in values]))
+
+    assert named("troy") is Named.TROY
+    assert named_box(httpx.Headers()) is Named.UNNAMED
+    for value in ("Troy", "", "a, b", "a" * 65, " troy"):
+        assert named(value) is Named.UNNAMED, value
+    assert named("a", "b") is Named.UNNAMED
+    assert named("claude_code") is Named.ACCEPTED
+    assert named("a" * 64) is Named.ACCEPTED
+
+
+def troy_tool_rows() -> list[Any]:
+    """Audit rows with box troy, except the notify rows of the /events race."""
+    return [row for row in audit_rows() if row[0] == "troy" and row[1] != "notify"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("box", [None, "claude_code"])
+async def test_troy_token_is_refused(postoffice_home, repo_a, shim, box):
+    """A troy token, whatever POSTOFFICE_BOX says: refused once the server names troy.
+
+    The shim opens at most one MCP session and one /events stream, calls
+    no tool as troy, pushes none of troy's mail and keeps running.
+    """
+    conn = db.connect()
+    try:
+        send(conn, "claude_code", to="troy", summary="waiting for troy")
+    finally:
+        conn.close()
+    shim.env["POSTOFFICE_TOKEN"] = shim.token("troy")
+    if box is not None:
+        shim.env["POSTOFFICE_BOX"] = box
+    requests: list[tuple[str, str, bool]] = []
+    seen: list[JSONRPCNotification] = []
+    with serve(counting(server.create_app(postoffice_home), requests)) as base:
+        async with shim.session(
+            repo_a, "--server", f"{base}/mcp", notifications=seen
+        ) as session:
+            listed = [tool.name for tool in (await session.list_tools()).tools]
+            results = [
+                await shim.call(session, "whoami"),
+                await shim.call(
+                    session,
+                    "send",
+                    {"to": "claude_code", "summary": "hi", "parts": [{"text": "x"}]},
+                ),
+            ]
+            await anyio.sleep(3)
+            results += [
+                await shim.call(session, "whoami"),
+                await shim.call(session, "get_file", {"blob_id": "0" * 64}),
+                await shim.call(session, "list_boxes"),
+            ]
+            relisted = [tool.name for tool in (await session.list_tools()).tools]
+    assert sorted(listed) == sorted(relisted) == sorted(TOOL_NAMES)
+    for result in results:
+        assert result.isError
+        assert text_of(result) == TROY_REFUSED
+    assert [n for n in seen if n.method == "notifications/claude/channel"] == []
+    assert troy_tool_rows() == []
+    assert message_count() == 1
+    events = [r for r in requests if r[:2] == ("GET", "/events")]
+    opened = [r for r in requests if r == ("POST", "/mcp", False)]
+    assert len(events) <= 1
+    assert len(opened) <= 1
+    assert events or opened
+    assert shim.stderr() == ""
+
+
+@pytest.mark.anyio
+async def test_unnamed_box_is_refused(unnamed_url, repo_a, shim):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    async with shim.session(repo_a, "--server", f"{unnamed_url}/mcp") as session:
+        results = [
+            await shim.call(session, "whoami"),
+            await shim.call(session, "whoami"),
+        ]
+    for result in results:
+        assert result.isError
+        assert text_of(result) == UNNAMED
+    assert [row for row in audit_rows() if row[1] == "whoami"] == []
+    assert shim.stderr() == ""
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("box", [None, "claude_desktop"])
+async def test_other_token_works_whatever_the_box(url, repo_a, shim, box):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    if box is not None:
+        shim.env["POSTOFFICE_BOX"] = box
+    async with shim.session(repo_a, "--server", f"{url}/mcp") as session:
+        whoami = await shim.call(session, "whoami")
+    assert whoami.structuredContent == {
+        "box_id": "claude_code",
+        "current_repo": "repo-a",
+    }
 
 
 @pytest.mark.anyio

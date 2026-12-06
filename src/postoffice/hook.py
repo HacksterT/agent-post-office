@@ -20,7 +20,11 @@ Keychain or the network, printing nothing, so it never falls back to the
 
 With `$POSTOFFICE_BOX` set to `troy` the hook refuses before anything else,
 even with `$POSTOFFICE_TOKEN` set: it reads no token and makes no git or
-network call, since only the post office window sends as troy. A
+network call, since only the post office window sends as troy. A troy
+token supplied any other way is refused too: when the `X-Postoffice-Box`
+header of the server's `initialize` response names `troy`, or names no
+valid box (an older server), the hook calls no tool and prints its fixed
+refusal line. A
 `$POSTOFFICE_URL` whose host is not `127.0.0.1`, `::1` or `localhost` is
 refused before git, the Keychain or the network, so the token never leaves
 this machine.
@@ -36,6 +40,7 @@ import anyio
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import CallToolResult
 
 from postoffice import shim, token
 
@@ -66,12 +71,18 @@ def parse_input(data: bytes) -> tuple[str, bool]:
 
 
 async def check_box(url: str, headers: dict[str, str]) -> list[dict[str, Any]]:
-    """Return the headers `check_box` lists for the box, under the deadline."""
+    """Return the headers `check_box` lists for the box, under the deadline.
+
+    An initialize response whose `X-Postoffice-Box` names `troy` or no valid
+    box (`shim.named_box`) raises Failed, and check_box is not called.
+    """
     timeout = httpx.Timeout(DEADLINE_SECONDS)
-    statuses: list[int] = []
+    responses: list[httpx.Response] = []
+    named: shim.Named | None = None
+    result: CallToolResult | None = None
 
     async def record(response: httpx.Response) -> None:
-        statuses.append(response.status_code)
+        responses.append(response)
 
     try:
         with anyio.fail_after(DEADLINE_SECONDS):
@@ -82,15 +93,29 @@ async def check_box(url: str, headers: dict[str, str]) -> list[dict[str, Any]]:
             ):
                 http.event_hooks["response"].append(record)
                 await session.initialize()
-                result = await session.call_tool("check_box", {"limit": CHECK_LIMIT})
+                # The first response answers initialize and names the token's
+                # box; check_box is called only for an accepted one.
+                named = shim.named_box(responses[0].headers)
+                if named is shim.Named.ACCEPTED:
+                    result = await session.call_tool(
+                        "check_box", {"limit": CHECK_LIMIT}
+                    )
     except TimeoutError as exc:
-        raise Failed("server did not answer in time") from exc
+        if named in (None, shim.Named.ACCEPTED):
+            raise Failed("server did not answer in time") from exc
     except Exception as exc:
         # Transport failures arrive as exception groups whose text may name
         # the URL; none of it is printed.
-        if 401 in statuses:
-            raise Failed("token refused") from exc
-        raise Failed("server not reachable") from exc
+        if named in (None, shim.Named.ACCEPTED):
+            if 401 in (response.status_code for response in responses):
+                raise Failed("token refused") from exc
+            raise Failed("server not reachable") from exc
+    if result is None:
+        if named is shim.Named.TROY:
+            raise Failed(
+                "refusing the troy box: only the post office window sends as troy"
+            )
+        raise Failed("refusing the server: it did not name the token's box")
     if result.isError:
         raise Failed("check_box failed")
     messages = (result.structuredContent or {}).get("messages")
