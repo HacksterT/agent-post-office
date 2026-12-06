@@ -223,6 +223,16 @@ its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 To is a group of checkboxes, one per active box, so one letter can go to
 several boxes; sending with none ticked shows `Choose at least one box.`
 and sends nothing, and Reply ticks only the sender.
+Each `/api/mail` row also has `screening`, `{"status", "rules"}` from the
+letter's `screenings` row (`rules` a list, `[]` when none) or `null`
+without one, and `/api/messages/<id>` has `screening` as `{"status",
+"rules", "reason"}` or `null`; both read on the read-only connection. A
+flagged letter's envelope shows a `Flagged` mark and its rule ids, and its
+button's label adds `, flagged by the postmaster` and `: <rule ids>`; an
+unscreened one shows a quieter `Unscreened` mark and adds `, unscreened`.
+The letter modal then shows a `Postmaster` field (`Flagged: <rule ids>` or
+`Unscreened`) and a `Reason` field. No other status is shown. An envelope
+already on the counter picks up its mark on the 60-second full refresh.
 `GET /api/session` returns `{"csrf", "can_send", "reason"}`; with `can_send`
 false both buttons are disabled and show the reason (`The troy box is not
 active.` or the no-token text below).
@@ -508,8 +518,9 @@ writes is the `--save-to` target.
 ## Postmaster
 
 The postmaster screens one letter against the owner's postal rules with a
-local model (`src/postoffice/postmaster.py`). Nothing calls it on send yet;
-it runs only through `postoffice postmaster check`. Its URL and model come
+local model (`src/postoffice/postmaster.py`). The server screens mail after
+delivery (below), and `postoffice postmaster check` screens one letter by
+hand. Its URL and model come
 from `$POSTOFFICE_POSTMASTER_URL` and `$POSTOFFICE_POSTMASTER_MODEL`, read
 at call time, with no defaults: when either is unset or empty the postmaster
 is off, and screening is refused with `the postmaster is off: set
@@ -597,7 +608,31 @@ nothing. A refusal writes nothing.
 "rules", "reason", "rules_sha256", "model"}` with exit 0 for any verdict. A
 refusal prints `postoffice: <text>` on stderr and exits 1; the off, loopback
 and cloud-model refusals come before the store is opened. It is a local
-command only, never exposed over MCP or in the window.
+command only, never exposed over MCP or in the window. It writes no
+`postmaster_alert` row.
+
+When the postmaster is on (`postmaster.settings()` accepts the
+configuration), every `send` (`note`, `task` and `admin`, the window's
+included) queues its letter: a `screenings` row with status `queued`, in the
+same transaction as the letter, its deliveries and the `send` audit row,
+never replacing an existing row. While it is off nothing is queued.
+`postoffice serve` runs one background worker (`src/postoffice/screener.py`)
+in the server app's lifespan. On start, and each time a send that queued a
+letter wakes it, it screens every `queued` row oldest first (`message_id`
+order), one at a time, each in a worker thread on its own `db.connect`
+transaction; shutdown cancels it without waiting for a model call, and a
+letter whose verdict was not committed stays `queued` for the next start.
+Delivery and `/events` push never wait for it. A `flagged` verdict also
+writes, in the same transaction, one `postmaster_alert` audit row with no
+box, the message id and detail `rules=<ids>`, never the reason or any
+content. An `unscreened` verdict is final: the worker never selects it
+again and nothing retries it. While the postmaster is off the worker
+screens nothing and leaves queued rows queued. A letter whose screening
+raises (a `Refused` or any other error) is rolled back and skipped until the
+server restarts; nothing ends the worker or the server, and it logs and
+prints nothing. Agents never see a screening: `check_box`, `read`,
+`get_thread`, `get_file`, `whoami`, `/events` and the SessionStart hook are
+unchanged.
 
 ## Validation
 

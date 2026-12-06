@@ -82,6 +82,37 @@ curl http://127.0.0.1:7311/healthz
 
 To stop it, run `launchctl bootout gui/$(id -u)/postoffice`.
 
+### Turn on the postmaster
+
+The postmaster screens each letter after delivery with a local model and
+marks flagged letters in the window. It needs the postal rules in the data
+home and a model served by Ollama on this machine. Copy the starter rules
+and make them private:
+
+```bash
+cp docs/postal-rules.example.md ~/PostOffice/postal-rules.md
+chmod 600 ~/PostOffice/postal-rules.md
+```
+
+Then give `postoffice serve` the model's URL and name by adding an
+`EnvironmentVariables` entry to the LaunchAgent's `<dict>`:
+
+```xml
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>POSTOFFICE_POSTMASTER_URL</key>
+    <string>http://127.0.0.1:11434</string>
+    <key>POSTOFFICE_POSTMASTER_MODEL</key>
+    <string>gemma4:26b-a4b-it-q8_0</string>
+  </dict>
+```
+
+Reload the LaunchAgent (`launchctl bootout`, then `launchctl bootstrap` as
+above). Without both variables the postmaster is off: nothing is queued and
+mail is delivered unscreened, as before. If the model is not running,
+mail is still delivered and pushed at once, and each letter is marked
+Unscreened in the window.
+
 ## 3. Boxes, tokens and repos
 
 ### Which agents can connect today
