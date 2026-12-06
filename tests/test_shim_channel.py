@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import anyio
+import httpx
 import pytest
 from mcp.types import LATEST_PROTOCOL_VERSION, JSONRPCNotification
 from starlette.applications import Starlette
@@ -20,7 +21,7 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from postoffice import db, server
-from postoffice.shim import CHANNEL_INSTRUCTIONS
+from postoffice.shim import CHANNEL_INSTRUCTIONS, follow_events
 from tests.helpers import (
     POSTOFFICE,
     call,
@@ -366,3 +367,34 @@ async def test_reconnect_after_restart(postoffice_home, repo_a, shim):
     stderr = shim.stderr()
     assert f"{base}/events" not in stderr
     assert shim.env["POSTOFFICE_TOKEN"] not in stderr
+
+
+@pytest.mark.anyio
+async def test_follow_events_returns_unread_when_refused():
+    requests: list[dict[str, str]] = []
+    data: list[str] = []
+    calls: list[str] = []
+    seen: list[httpx.Headers] = []
+
+    async def on_data(value: str) -> None:
+        data.append(value)
+
+    def accept(headers: httpx.Headers) -> bool:
+        seen.append(headers)
+        return False
+
+    with serve(stub_events([block(FIRST)], requests)) as base:
+        with anyio.fail_after(10):
+            await follow_events(
+                f"{base}/events",
+                {"Authorization": f"Bearer {STUB_TOKEN}"},
+                on_data,
+                on_open=lambda: calls.append("open"),
+                on_end=lambda: calls.append("end"),
+                accept=accept,
+            )
+    assert len(requests) == 1
+    assert len(seen) == 1
+    assert seen[0]["content-type"].startswith("text/event-stream")
+    assert data == []
+    assert calls == []

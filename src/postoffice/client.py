@@ -44,6 +44,7 @@ SEND_DEADLINE_SECONDS = 75.0
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 TOOLS = {
     "whoami": "whoami",
+    "boxes": "list_boxes",
     "check": "check_box",
     "read": "read",
     "ack": "ack",

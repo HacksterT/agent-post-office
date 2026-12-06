@@ -10,6 +10,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -564,6 +565,9 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     cmd = commands.add_parser("whoami", help="show your box and current repo")
     mail_server(cmd)
 
+    cmd = commands.add_parser("boxes", help="list the active boxes you can write to")
+    mail_server(cmd)
+
     cmd = commands.add_parser("check", help="list headers of your un-acked mail")
     mail_server(cmd)
     cmd.add_argument("--repo", help="a repo id, or * for every repo")
@@ -733,7 +737,7 @@ POSTMASTER_COMMANDS = {
 def utc_date(value: str) -> str:
     """Accept exactly `YYYY-MM-DD`, a real date."""
     try:
-        if len(value) != 10:
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
             raise ValueError
         date.fromisoformat(value)
     except ValueError:

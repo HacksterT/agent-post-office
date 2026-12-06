@@ -423,6 +423,25 @@ async def test_response_headers(url):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("box", ["grok", "troy"])
+async def test_response_names_the_callers_box(url, box):
+    if box == "grok":
+        conn = db.connect()
+        try:
+            with conn:
+                admin.add_box(conn, "grok", "GrokBot")
+        finally:
+            conn.close()
+    headers = {"Authorization": f"Bearer {issue(box)}"}
+    async with (
+        httpx.AsyncClient(timeout=10) as client,
+        client.stream("GET", f"{url}/events", headers=headers) as response,
+    ):
+        assert response.status_code == 200
+        assert response.headers["x-postoffice-box"] == box
+
+
+@pytest.mark.anyio
 async def test_heartbeat(url, monkeypatch):
     assert events.HEARTBEAT_SECONDS == 30
     monkeypatch.setattr(events, "HEARTBEAT_SECONDS", 0.1)
