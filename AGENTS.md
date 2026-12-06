@@ -852,6 +852,71 @@ fails too the letter stays held with no reason. Each letter that becomes
 Certified gets exactly one `postmaster_certified` row and one certified
 alert row, and a Certified or rejected letter never sets `notified_at`.
 
+### Screening log and review
+
+`postoffice postmaster log`, `review` and `stats` let the owner see how
+strict the postal rules are (`src/postoffice/screening_log.py`). They are
+local commands only, never exposed over MCP or in the window; no server,
+shim, window, client, hook or mail module imports the module. They open
+`db.connect()`, never call `postmaster.settings()` (so they work with the
+postmaster off), and never read a letter's summary, parts or files.
+Definitions:
+
+- A letter is screened when its `screenings` status is not `queued` and it has a `postmaster_screen` or `postmaster_certified` audit row. Only screened letters are logged, counted or reviewable; a hold still being screened, or one released before its screening finished, is not.
+- Its screened time is `screenings.screened_at`, else the `at` of its earliest `postmaster_certified` row.
+- Its door is `tunnel` when the sender or any recipient has `boxes.door = 'tunnel'` when the command runs, else `internal`. A box moved to the other door later moves its past letters to that door in the log and stats.
+- Its held verdict, for status `certified`, `released` or `rejected` only, is the `status=` of its latest `postmaster_screen` row (for `released` and `rejected`, the latest one before its `postmaster_release` or `postmaster_reject` row), else the `cause=` of its `postmaster_certified` row (`flagged`, `unscreened` or `over_limit`). Its decision is `released` or `rejected` for those statuses.
+- Its latency is the `latency_ms=` of its latest `postmaster_screen` row, or null; its `rules_sha8` the first 8 characters of `rules_sha256`, or null.
+
+`log [--since YYYY-MM-DD] [--status S] [--rule Rn] [--door internal|tunnel]
+[--limit N] [--json]` prints one line per screened letter, newest first by
+screened time (ties by `message_id` descending), no header, nothing when
+none match. `--status` is one of `clear`, `flagged`, `unscreened`,
+`certified`, `released` or `rejected`; `--rule` keeps letters whose `rules`
+list holds the id; `--since` keeps letters screened on or after that UTC
+date; `--limit N` (N >= 1) keeps the newest N after the other filters. A bad
+date, a limit below 1 or a value outside the choices is an argparse error
+(exit 2) before the store is opened. The fields are `screened_at`,
+`message_id`, `sender`, `recipients` (sorted, `box` or `box@repo`), `door`,
+`kind`, `status`, `held`, `decision`, `rules`, `latency_ms`, `rules_sha8`,
+`model`, `mark`, `reason` and `note` (`mark` and `note` from
+`screening_reviews`). Text output separates them by one tab, writes a null,
+an empty string or an empty list as `-`, joins lists with `,`, and writes
+every string as its ASCII JSON escape without the quotes, so the
+model-written reason and the note can't break the line or reach the
+terminal as control characters. `--json` prints one compact ASCII JSON
+object per line with exactly those keys.
+
+`review <message_id> {agree,too-strict,too-lenient} [--note TEXT]` refuses,
+printing `postoffice: <text>`, exiting 1 and writing nothing, in this order:
+a note over 200 characters (`the note is over 200 characters`, before the
+store is opened), an unknown id (`message not found`) and a letter that is
+not screened (`the letter has no verdict to review`). Any mark is accepted
+on any screened letter, `unscreened` ones included. In one transaction it
+inserts or replaces the letter's `screening_reviews` row (`mark`, `note`
+or NULL, `reviewed_at`; the table came with schema version 7) and writes one
+`postmaster_review` audit row with no box, the message id and detail
+`mark=<mark>`, never the note, then prints `reviewed <message_id> <mark>`.
+Reviewing again replaces the mark, note and time.
+
+`stats [--since YYYY-MM-DD] [--json]` groups screened letters by
+`rules_sha8` (letters with no hash form one group whose prefix is null),
+groups oldest first by their earliest screened time, each split by door
+(`internal` before `tunnel`), one line per group and door with any letters.
+Its keys, in order: `rules_sha8`, `door`, `screened`, the counts `clear`,
+`flagged`, `unscreened`, `certified`, `released` and `rejected`,
+`flag_rate` (letters whose status or held verdict is `flagged`, over
+`screened`, rounded to 3 decimals), `rules` (each rule id to the number of
+letters listing it, in rule-number order), `latency_median_ms`
+(`statistics.median_low`) and `latency_p95_ms` (nearest rank: index
+`ceil(0.95 * n) - 1` of the sorted list), both over latencies above 0 only
+and null when there are none, `reviewed`, `agree`, `too_strict`,
+`too_lenient`, and `held_then_released` (status `released`, held verdict
+`flagged`, mark not `agree`). Text output is `key=value` pairs joined by
+tabs, a null as `none` and `rules` as `R1:2,R4:1` or `-`; `--json` prints
+one compact ASCII JSON object per line. `log` and `stats` write nothing,
+no audit row included.
+
 ### Alerts
 
 `src/postoffice/alerts.py` alerts the owner outside the window. An alert has
