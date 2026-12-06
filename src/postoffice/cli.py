@@ -189,7 +189,10 @@ def prepare_token_dir() -> Path:
     other bits is tightened to 0700. A symlink, a non-directory or a folder
     owned by another user is refused and left as it is.
     """
-    folder = token.token_dir()
+    try:
+        folder = token.token_dir()
+    except RuntimeError as exc:
+        raise Refused("cannot find your home folder for ~/.config/postoffice") from exc
     try:
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
