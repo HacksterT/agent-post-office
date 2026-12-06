@@ -63,7 +63,24 @@ hot spots (`docs/design.md`, Auth and identity, Security):
 
 ## UI
 
-None. The surfaces are MCP tools and the admin CLI.
+The post office window (`postoffice window`) is the one browser surface:
+an owner-only page on loopback, served from `src/postoffice/window/`
+(`index.html`, `window.css`, `window.js`). It is a brass-and-wood post office
+counter: one column per box, envelopes for deliveries, a letter modal, a
+compose modal, and the admin page for repos, boxes and tokens. The other
+surfaces are MCP tools and the admin CLI.
+
+- Look: the CSS variables in `window.css` (`--wood`, `--brass`, `--paper`,
+  `--ink`, `--stamp-red`) and its serif `--font`. New UI reuses them; no new
+  palette, fonts or frameworks.
+- Code: plain HTML, CSS and JavaScript, no build step and no dependencies.
+  Content from the store or from agents is set with `textContent`, never
+  `innerHTML`. The CSP (`default-src 'none'; script-src 'self'; style-src
+  'self'`) is not loosened: no inline scripts or styles.
+- Behavior: every control is reachable and usable by keyboard, modals trap
+  and return focus, errors from the API are shown as text near the control,
+  destructive actions (deactivating a box, revoking a token) ask to confirm,
+  and the narrow-screen and reduced-motion rules in `window.css` keep working.
 
 ## Users
 
