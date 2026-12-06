@@ -538,6 +538,7 @@ GrokBot runs these, each with `POSTOFFICE_BOX=grok` and the full path to
 
 ```bash
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail whoami
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail boxes
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail check
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail read <message_id>
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail ack <message_id> --note "handled"
