@@ -388,7 +388,7 @@ Every rule here is code, runs before the model, and cannot be argued with by a l
 2. **Recipients.** Each tunnel box has an allowed recipient list (`allowed_recipients`, planned for Phase 5, pulled forward). Default for `duet`: `claude_code` and `troy`.
 3. **Kinds.** A tunnel box may send `note` and `task`. It may not send `admin`, and it cannot send `access_request` until Phase 4 says so.
 4. **Size.** Tunnel letters carry at most 32 KiB of text, and files only of text media types (`text/*`, `application/json`) up to 1 MiB each.
-5. **Volume.** At most 20 letters per rolling hour and 100 per rolling day per tunnel box. A letter over either limit becomes Certified, not refused, so nothing is lost and Troy decides.
+5. **Volume.** At most 20 letters per rolling hour and 100 per rolling day per tunnel box. A letter over either limit becomes Certified, not refused, so nothing is lost and Troy decides. Uploads (`put_file`) have the same limits, 20 per rolling hour and 100 per rolling day per tunnel box, and an upload over either limit is refused, not held.
 6. **Certified means held.** A Certified letter sets no `notified_at` and produces no push event until it is released.
 
 Breaking rule 2, 3 or 4 refuses the send with a fixed error; breaking rule 5 or being flagged makes the letter Certified.

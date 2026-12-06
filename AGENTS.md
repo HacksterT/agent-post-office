@@ -221,7 +221,18 @@ in the day, ending at its `created_at` (counting every message the box sent
 in that window, this one included) is still stored, delivered and pushed,
 and gets a `tunnel_over_limit` audit row (the box, the message id, detail
 `hour=<n> day=<n>`) in the send's transaction; `mail.over_limit` is the seam
-where a hold can go. Internal boxes get none of these rules or counts.
+where a hold can go.
+
+A tunnel box's `put_file` is refused once the box already has 20 successful
+`put_file` calls in the past hour, or 100 in the past day, counted from its
+`put_file` audit rows (a refused call writes none, so it is not counted; a
+repeat of identical content is). The door and the count are read in the
+upload's transaction, before the content is decoded, and the refusal is the
+tool error `tunnel boxes may store at most 20 files an hour and 100 a day`:
+nothing is stored and no `put_file` row is written, and a `put_file_rejected`
+row with detail `rule=hour_limit` (or `rule=day_limit` when only the day
+limit is reached) is written, coalesced per box, action and rule like the
+other rejection rows. Internal boxes get none of these rules or counts.
 
 `send` takes three kinds: `note` (the default), `task` and `admin`.
 `access_request` and `access_result` are reserved and can't be sent. Admin

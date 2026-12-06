@@ -339,6 +339,8 @@ def test_tunnel_refusal_texts():
         "text_size": "tunnel mail carries at most 32768 bytes of text",
         "file_type": "tunnel mail files must be text/* or application/json",
         "file_size": "tunnel mail files must be at most 1048576 bytes (1 MiB)",
+        "hour_limit": "tunnel boxes may store at most 20 files an hour and 100 a day",
+        "day_limit": "tunnel boxes may store at most 20 files an hour and 100 a day",
     }
 
 
@@ -551,6 +553,169 @@ def test_over_limit_counts_only_tunnel_boxes(doors):
         assert mail.over_limit(conn, "duet", latest["duet"]) == (30, 30)
     finally:
         conn.close()
+
+
+# --- put_file volume ----------------------------------------------------------
+
+UPLOAD_LIMIT = (
+    "Error executing tool put_file:"
+    " tunnel boxes may store at most 20 files an hour and 100 a day"
+)
+
+
+def seed_audit(
+    box_id: str, action: str, count: int, age: timedelta, detail: str = "seeded"
+) -> None:
+    """Write `count` audit rows for `box_id` and `action`, each `age` old."""
+    at = (datetime.now(UTC) - age).isoformat(timespec="milliseconds")
+    at = at.replace("+00:00", "Z")
+    conn = db.connect()
+    try:
+        with conn:
+            conn.executemany(
+                "INSERT INTO audit_log (at, box_id, action, detail)"
+                " VALUES (?, ?, ?, ?)",
+                [(at, box_id, action, detail)] * count,
+            )
+    finally:
+        conn.close()
+
+
+def blob_store(home: Path) -> tuple[int, int, list[str]]:
+    """Return the blobs and blob_uploads row counts and the files under blobs/."""
+    conn = db.connect()
+    try:
+        stored = conn.execute("SELECT COUNT(*) FROM blobs").fetchone()[0]
+        uploads = conn.execute("SELECT COUNT(*) FROM blob_uploads").fetchone()[0]
+    finally:
+        conn.close()
+    folder = home / "blobs"
+    files = sorted(path.name for path in folder.iterdir()) if folder.exists() else []
+    return stored, uploads, files
+
+
+async def put_refused(session: ClientSession, **arguments: str) -> None:
+    arguments.setdefault("filename", "f.txt")
+    arguments.setdefault("media_type", "text/plain")
+    arguments.setdefault("content", "a file")
+    result = await session.call_tool("put_file", arguments)
+    assert result.isError
+    assert text_of(result) == UPLOAD_LIMIT
+
+
+@pytest.mark.anyio
+async def test_a_tunnel_box_at_the_hour_limit_stores_nothing(doors, postoffice_home):
+    seed_audit("duet", "put_file", 20, timedelta(minutes=30))
+    before = audit_entries()
+    store = blob_store(postoffice_home)
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        await put_refused(session)
+        # Refused before decoding: bad base64 gets the limit text too.
+        await put_refused(session, content="not base64!", encoding="base64")
+    new = audit_entries()[len(before) :]
+    assert new == [("duet", "put_file_rejected", None, "rule=hour_limit")]
+    assert len(rows("put_file")) == 20
+    assert blob_store(postoffice_home) == store
+
+
+@pytest.mark.anyio
+async def test_the_20th_upload_in_an_hour_is_stored_and_the_21st_refused(doors):
+    seed_audit("duet", "put_file", 19, timedelta(minutes=30))
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        stored = await call(
+            session,
+            "put_file",
+            {"filename": "f.txt", "media_type": "text/plain", "content": "twentieth"},
+        )
+        assert stored["size_bytes"] == len("twentieth")
+        await put_refused(session)
+    blob_id = stored["blob_id"]
+    assert rows("put_file")[-1] == ("duet", "put_file", None, f"blob={blob_id}")
+    assert rows("put_file_rejected") == [
+        ("duet", "put_file_rejected", None, "rule=hour_limit")
+    ]
+
+
+@pytest.mark.anyio
+async def test_the_100th_upload_in_a_day_is_stored_and_the_101st_refused(doors):
+    seed_audit("duet", "put_file", 99, timedelta(hours=2))
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        await put(session, "text/plain", "hundredth")
+        await put_refused(session)
+    assert len(rows("put_file")) == 100
+    assert rows("put_file_rejected") == [
+        ("duet", "put_file_rejected", None, "rule=day_limit")
+    ]
+
+
+@pytest.mark.anyio
+async def test_uploads_count_only_inside_the_hour_and_the_day(doors):
+    seed_audit("duet", "put_file", 200, timedelta(hours=25))
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        await put(session, "text/plain", "old rows are not counted")
+        seed_audit("duet", "put_file", 25, timedelta(minutes=61))
+        seed_audit("duet", "put_file", 24, timedelta(hours=23))
+        await put(session, "text/plain", "day rows count toward the day only")
+    assert rows("put_file_rejected") == []
+
+
+@pytest.mark.anyio
+async def test_upload_limit_rows_coalesce_per_rule(doors):
+    seed_audit("duet", "put_file", 20, timedelta(minutes=30))
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        await put_refused(session)
+        await put_refused(session)
+        doors.clock.now += server.REJECTION_WINDOW_SECONDS
+        await put_refused(session)
+    assert rows("put_file_rejected") == [
+        ("duet", "put_file_rejected", None, "rule=hour_limit"),
+        ("duet", "put_file_rejected", None, "rule=hour_limit suppressed=1"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_twenty_identical_uploads_reach_the_hour_limit(doors):
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        blob_ids = {await put(session, "text/plain", "same") for _ in range(20)}
+        await put_refused(session, content="same")
+    assert len(blob_ids) == 1
+    assert len(rows("put_file")) == 20
+    assert rows("put_file_rejected") == [
+        ("duet", "put_file_rejected", None, "rule=hour_limit")
+    ]
+
+
+@pytest.mark.anyio
+async def test_only_the_boxes_own_stored_uploads_count(doors):
+    seed_audit("duet", "put_file_rejected", 25, timedelta(minutes=10))
+    seed_audit("claude_code", "put_file", 25, timedelta(minutes=10))
+    seed_audit("duet", "send", 25, timedelta(minutes=10))
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        await put(session, "text/plain", "still allowed")
+    assert rows("put_file")[-1][0] == "duet"
+
+
+@pytest.mark.anyio
+async def test_internal_uploads_are_not_limited(doors):
+    seed_audit("claude_desktop", "put_file", 150, timedelta(minutes=10))
+    async with mcp_session(doors.internal, issue("claude_desktop")) as (session, _):
+        for number in range(25):
+            await put(session, "text/plain", f"file {number}")
+    assert len(rows("put_file")) == 175
+    assert rows("put_file_rejected") == []
+
+
+@pytest.mark.anyio
+async def test_the_door_is_read_at_upload_time(doors):
+    async with mcp_session(doors.internal, issue("claude_desktop")) as (session, _):
+        for number in range(20):
+            await put(session, "text/plain", f"file {number}")
+    admin("set-door", "claude_desktop", "tunnel")
+    async with mcp_session(doors.tunnel, issue("claude_desktop")) as (session, _):
+        await put_refused(session)
+    assert rows("put_file_rejected") == [
+        ("claude_desktop", "put_file_rejected", None, "rule=hour_limit")
+    ]
 
 
 # --- internal unchanged -------------------------------------------------------

@@ -6,8 +6,8 @@ an MCP session another box opened is refused there too. Tools are thin: they
 read the caller from `context`, call `mail`, write one audit row and commit.
 A send, ack or put_file rejected for a secret pattern writes a
 `<tool>_rejected` row instead, coalesced per box, action and pattern (see
-record_rejection in create_app), and a send a tunnel box makes against a
-layer 1 rule likewise, per rule. After a send commits, its deliveries'
+record_rejection in create_app), and a send or put_file a tunnel box makes
+against a layer 1 rule likewise, per rule. After a send commits, its deliveries'
 headers are published to the app's `events.Hub`, which pushes them to the
 matching `/events` streams. A send also queues its letter for the
 postmaster, when it is on, in the same transaction, and wakes the app's
@@ -683,12 +683,14 @@ def create_app(
         is cut to its base name, the part after the last / or \\; an empty
         name, `.`, `..`, control characters or a name over 255 bytes is
         rejected. Content or a filename matching a secret pattern is rejected.
-        Identical content gives the same blob_id. Attach it to `send` as a
+        Identical content gives the same blob_id. A box on the tunnel door may
+        store at most 20 files an hour and 100 a day. Attach it to `send` as a
         part `{"url": "blob:sha256:<blob_id>"}`.
         """
         caller = context.current_caller()
 
         def stored(conn: sqlite3.Connection) -> PutFileResult:
+            mail.check_put_limit(conn, caller)
             data = blobs.decode(content, encoding)
             blob_id = blobs.put(conn, home, caller, filename, media_type, data)
             return PutFileResult(blob_id=blob_id, size_bytes=len(data))
@@ -699,6 +701,9 @@ def create_app(
             )
         except mail.SecretFound as found:
             record_rejection("put_file_rejected", "pattern", found.pattern)
+            raise
+        except mail.TunnelRefused as refused:
+            record_rejection("put_file_rejected", "rule", refused.rule)
             raise
 
     @server.tool(annotations=READ_ONLY)
