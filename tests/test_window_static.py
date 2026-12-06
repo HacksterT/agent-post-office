@@ -48,6 +48,14 @@ JS_STRINGS = (
     "Refused.",
     "Re: ",
     "in_reply_to",
+    "flag-mark",
+    "flag-rules",
+    "unscreened-mark",
+    "Flagged",
+    "Unscreened",
+    "flagged by the postmaster",
+    "Postmaster",
+    "Reason",
 )
 ROOT_VALUES = {
     "--wood": "#3b2618",
@@ -342,6 +350,45 @@ def test_window_js_shows_admin_mail():
     assert (
         'delivery.recipient_repo == null ? "none" : asText(delivery.recipient_repo)'
     ) in lines
+
+
+def test_window_js_marks_flagged_and_unscreened_letters():
+    javascript = _read("window.js")
+    envelope = _function_body(javascript, "fillEnvelope")
+    assert "screeningLabel(screening)" in envelope
+    assert 'flag.className = "flag-mark";' in envelope
+    assert 'flag.textContent = "Flagged";' in envelope
+    assert 'rules.className = "flag-rules";' in envelope
+    assert "rules.textContent = screening.rules;" in envelope
+    assert 'quiet.className = "unscreened-mark";' in envelope
+    assert 'quiet.textContent = "Unscreened";' in envelope
+    label = _function_body(javascript, "screeningLabel")
+    assert 'if (!screening.flagged) return ", unscreened";' in label
+    assert 'let label = ", flagged by the postmaster";' in label
+    assert 'label += ": " + screening.rules;' in label
+    status = _function_body(javascript, "screeningOf")
+    assert 'screening.status !== "flagged" && screening.status !== "unscreened"' in (
+        status
+    )
+    assert 'rules.map(asText).join(", ")' in status
+    letter = _function_body(javascript, "renderLetter")
+    assert 'addField(fields, "Postmaster", verdict);' in letter
+    assert 'addField(fields, "Reason", screening.reason);' in letter
+    assert 'screening.flagged ? "Flagged" : "Unscreened"' in letter
+
+
+def test_window_css_styles_the_marks_with_the_palette():
+    css = _read("window.css")
+    for name in (".flag-mark", ".flag-rules", ".unscreened-mark"):
+        start = css.index(f"{name} {{")
+        rule = css[start : css.index("}", start)]
+        for variable in re.findall(r"var\((--[a-z0-9-]+)\)", rule):
+            assert variable in ROOT_VALUES
+        assert "#" not in rule
+    flag = css[css.index(".flag-mark {") :]
+    assert "var(--stamp-red)" in flag[: flag.index("}")]
+    quiet = css[css.index(".unscreened-mark {") :]
+    assert "--stamp-red" not in quiet[: quiet.index("}")]
 
 
 def test_window_js_names_unread_and_unacked_times():

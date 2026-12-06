@@ -105,12 +105,39 @@
     return "envelope-sealed";
   }
 
+  function screeningOf(item) {
+    const screening = item.screening;
+    if (screening == null) return null;
+    if (screening.status !== "flagged" && screening.status !== "unscreened") {
+      return null;
+    }
+    const rules = Array.isArray(screening.rules) ? screening.rules : [];
+    return {
+      flagged: screening.status === "flagged",
+      rules: rules.map(asText).join(", "),
+      reason: asText(screening.reason),
+    };
+  }
+
+  function screeningLabel(screening) {
+    if (screening == null) return "";
+    if (!screening.flagged) return ", unscreened";
+    let label = ", flagged by the postmaster";
+    if (screening.rules !== "") label += ": " + screening.rules;
+    return label;
+  }
+
   function fillEnvelope(button, row, dropIn) {
+    const screening = screeningOf(row);
     button.className = "envelope " + stateName(row);
     if (dropIn) button.className += " envelope-drop";
     button.setAttribute(
       "aria-label",
-      "From " + asText(row.sender_box) + ": " + asText(row.summary),
+      "From " +
+        asText(row.sender_box) +
+        ": " +
+        asText(row.summary) +
+        screeningLabel(screening),
     );
     clearChildren(button);
 
@@ -160,6 +187,24 @@
       stamp.className = "admin-stamp";
       stamp.textContent = "Admin";
       button.append(stamp);
+    }
+    if (screening != null && screening.flagged) {
+      const flag = document.createElement("span");
+      flag.className = "flag-mark";
+      flag.textContent = "Flagged";
+      button.append(flag);
+      if (screening.rules !== "") {
+        const rules = document.createElement("span");
+        rules.className = "flag-rules";
+        rules.textContent = screening.rules;
+        button.append(rules);
+      }
+    }
+    if (screening != null && !screening.flagged) {
+      const quiet = document.createElement("span");
+      quiet.className = "unscreened-mark";
+      quiet.textContent = "Unscreened";
+      button.append(quiet);
     }
     if (row.acked_at != null) {
       const mark = document.createElement("span");
@@ -536,6 +581,15 @@
     }
     addField(fields, "Sent", absoluteTime(message.created_at));
     addField(fields, "Message id", asText(message.message_id));
+    const screening = screeningOf(message);
+    if (screening != null) {
+      let verdict = screening.flagged ? "Flagged" : "Unscreened";
+      if (screening.flagged && screening.rules !== "") {
+        verdict += ": " + screening.rules;
+      }
+      addField(fields, "Postmaster", verdict);
+      addField(fields, "Reason", screening.reason);
+    }
     body.append(fields);
 
     const parts = message.parts || [];

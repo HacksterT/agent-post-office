@@ -479,3 +479,23 @@ def screen(
         f" latency_ms={latency_ms} rules_sha256={verdict.rules_sha256 or 'none'}",
     )
     return verdict
+
+
+def queue(conn: sqlite3.Connection, message_id: str) -> bool:
+    """Queue a letter for screening when the postmaster is on; the caller commits.
+
+    When `settings()` accepts the configuration, inserts a `queued`
+    screenings row, leaving any existing row as it is, and returns True.
+    When it refuses (off, not loopback, a cloud model), writes nothing and
+    returns False.
+    """
+    try:
+        settings()
+    except Refused:
+        return False
+    conn.execute(
+        "INSERT INTO screenings (message_id, status) VALUES (?, 'queued')"
+        " ON CONFLICT (message_id) DO NOTHING",
+        (message_id,),
+    )
+    return True

@@ -1,0 +1,321 @@
+"""The server's postmaster worker: queueing on send, screening after delivery.
+
+Each test runs `server.create_app` with uvicorn in a thread and the stub
+model from `test_postmaster`, with the rules file in the temporary home.
+"""
+
+import json
+import os
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import anyio
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from postoffice import db, mail, postmaster, server, window
+from tests import test_postmaster
+from tests.helpers import audit_entries, call, free_port, issue, mcp_session, serve
+from tests.helpers import send as send_direct
+from tests.test_events import EVENT_KEYS, send_as, subscribe
+from tests.test_postmaster import CONFIGURED_MODEL, verdict
+
+KEY = "test-launch-key"
+PORT = 7312
+REASON = "It asks for a password zebra-reason-5c2e."
+SCREENING_VARS = ("POSTOFFICE_POSTMASTER_URL", "POSTOFFICE_POSTMASTER_MODEL")
+
+# The stub model and the rules file, as fixtures here too.
+model = test_postmaster.model
+rules = test_postmaster.rules
+
+
+def screening(message_id: str) -> Any:
+    """Return the letter's (status, rules, reason), or None without a row."""
+    conn = db.connect()
+    try:
+        return conn.execute(
+            "SELECT status, rules, reason FROM screenings WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+async def wait_screened(message_id: str) -> Any:
+    """Return the letter's screening once it is no longer queued."""
+    with anyio.fail_after(10):
+        while True:
+            row = screening(message_id)
+            if row is not None and row[0] != "queued":
+                return row
+            await anyio.sleep(0.02)
+
+
+def entries(action: str, message_id: str | None = None) -> list[Any]:
+    return [
+        row
+        for row in audit_entries()
+        if row[1] == action and (message_id is None or row[2] == message_id)
+    ]
+
+
+def queue_letter(**kwargs: Any) -> str:
+    """Store a letter directly with a `queued` screenings row; return its id."""
+    conn = db.connect()
+    try:
+        message_id = send_direct(conn, "troy", **kwargs)["message_id"]
+        with conn:
+            conn.execute(
+                "INSERT INTO screenings (message_id, status) VALUES (?, 'queued')",
+                (message_id,),
+            )
+        return message_id
+    finally:
+        conn.close()
+
+
+@contextmanager
+def window_client(home: Path) -> Iterator[TestClient]:
+    app = window.build_window_app(home, KEY, PORT)
+    with TestClient(
+        app, base_url=f"http://127.0.0.1:{PORT}", follow_redirects=False
+    ) as client:
+        admitted = client.get("/", params={"key": KEY})
+        client.cookies.set("po_window", admitted.cookies["po_window"])
+        yield client
+
+
+@pytest.mark.anyio
+async def test_send_and_push_do_not_wait_for_the_model(url, model, rules):
+    model.answer(verdict("flag", ["R1"], REASON))
+    model.gate = threading.Event()
+    try:
+        async with subscribe(url, issue("claude_code")) as stream:
+            message_id = await send_as(
+                url, "troy", {"to": "claude_code", "summary": "slow model"}
+            )
+            event = await stream.event()
+        assert event["message_id"] == message_id
+        with anyio.fail_after(5):
+            while not model.requests:
+                await anyio.sleep(0.02)
+        assert screening(message_id) == ("queued", None, None)
+    finally:
+        model.gate.set()
+    assert await wait_screened(message_id) == ("flagged", '["R1"]', REASON)
+
+
+@pytest.mark.anyio
+async def test_a_flagged_letter_gets_one_alert_and_window_marks(
+    model, rules, postoffice_home
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    with serve(server.create_app(postoffice_home)) as base:
+        message_id = await send_as(
+            base, "troy", {"to": ["claude_code", "claude_desktop"], "summary": "pw?"}
+        )
+        assert (await wait_screened(message_id))[0] == "flagged"
+    assert entries("postmaster_alert") == [
+        (None, "postmaster_alert", message_id, "rules=R1")
+    ]
+    assert all("zebra-reason" not in str(row) for row in audit_entries())
+    with window_client(postoffice_home) as client:
+        rows = [
+            row
+            for row in client.get("/api/mail").json()
+            if row["message_id"] == message_id
+        ]
+        assert [row["recipient_box"] for row in rows] == [
+            "claude_code",
+            "claude_desktop",
+        ]
+        for row in rows:
+            assert row["screening"] == {"status": "flagged", "rules": ["R1"]}
+        letter = client.get(f"/api/messages/{message_id}").json()
+        assert letter["screening"] == {
+            "status": "flagged",
+            "rules": ["R1"],
+            "reason": REASON,
+        }
+    # A restart screens only queued rows: the next one, never the flagged one.
+    later = queue_letter(to="claude_code", summary="later")
+    with serve(server.create_app(postoffice_home)):
+        await wait_screened(later)
+    assert len(entries("postmaster_alert", message_id)) == 1
+    assert len(entries("postmaster_screen", message_id)) == 1
+
+
+@pytest.mark.anyio
+async def test_a_model_that_is_down_leaves_the_letter_delivered_and_unscreened(
+    url, rules, monkeypatch, postoffice_home
+):
+    monkeypatch.setenv("POSTOFFICE_POSTMASTER_URL", f"http://127.0.0.1:{free_port()}")
+    monkeypatch.setenv("POSTOFFICE_POSTMASTER_MODEL", CONFIGURED_MODEL)
+    async with subscribe(url, issue("claude_code")) as stream:
+        message_id = await send_as(url, "troy", {"to": "claude_code", "summary": "hi"})
+        assert (await stream.event())["message_id"] == message_id
+    assert await wait_screened(message_id) == (
+        "unscreened",
+        "[]",
+        postmaster.NOT_REACHABLE,
+    )
+    async with mcp_session(url, issue("claude_code")) as (session, _):
+        listed = await call(session, "check_box")
+    assert [item["message_id"] for item in listed["messages"]] == [message_id]
+    assert entries("postmaster_alert") == []
+    with window_client(postoffice_home) as client:
+        [row] = [
+            row
+            for row in client.get("/api/mail").json()
+            if row["message_id"] == message_id
+        ]
+    assert row["screening"] == {"status": "unscreened", "rules": []}
+    # Another send wakes the worker; the unscreened letter is not screened again.
+    second = await send_as(url, "troy", {"to": "claude_code", "summary": "again"})
+    await wait_screened(second)
+    assert screening(message_id)[0] == "unscreened"
+    assert len(entries("postmaster_screen", message_id)) == 1
+
+
+@pytest.mark.anyio
+async def test_a_new_server_screens_what_was_left_queued(model, rules, postoffice_home):
+    model.answer(verdict("clear", [], "Fine."))
+    message_id = queue_letter(to="claude_code", summary="left over")
+    with serve(server.create_app(postoffice_home)):
+        assert await wait_screened(message_id) == ("clear", "[]", "Fine.")
+    assert len(model.requests) == 1
+    assert entries("postmaster_alert") == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("unset", SCREENING_VARS)
+async def test_with_the_postmaster_off_nothing_is_queued(
+    model, rules, monkeypatch, postoffice_home, unset
+):
+    monkeypatch.delenv(unset)
+    waiting = queue_letter(to="claude_desktop", summary="waiting")
+    with serve(server.create_app(postoffice_home)) as base:
+        async with subscribe(base, issue("claude_code")) as stream:
+            async with mcp_session(base, issue("troy")) as (session, _):
+                sent = await call(
+                    session,
+                    "send",
+                    {"to": "claude_code", "summary": "off", "parts": [{"text": "hi"}]},
+                )
+            event = await stream.event()
+        message_id = sent["message_id"]
+        assert set(sent) == {"message_id", "thread_id", "recipients"}
+        assert sent["recipients"] == ["claude_code"]
+        assert event["message_id"] == message_id
+        await anyio.sleep(0.3)
+        assert screening(message_id) is None
+        assert screening(waiting) == ("queued", None, None)
+    assert [row[:3] for row in entries("send", message_id)] == [
+        ("troy", "send", message_id)
+    ]
+    assert model.requests == []
+    assert entries("postmaster_screen") == []
+
+
+async def agent_views(url: str, message_id: str) -> dict[str, Any]:
+    """Return what claude_code sees of one letter: header, envelope and thread."""
+    async with mcp_session(url, issue("claude_code")) as (session, _):
+        listed = await call(session, "check_box", {"include_read": True})
+        [header] = [m for m in listed["messages"] if m["message_id"] == message_id]
+        envelope = await call(session, "read", {"message_id": message_id})
+        thread = await call(session, "get_thread", {"thread_id": header["thread_id"]})
+    return {"header": header, "envelope": envelope, "thread": thread["messages"]}
+
+
+@pytest.mark.anyio
+async def test_agents_see_nothing_of_the_screening(url, model, rules, monkeypatch):
+    model.answer(verdict("flag", ["R1"], REASON))
+    saved = {name: os.environ[name] for name in SCREENING_VARS}
+    for name in SCREENING_VARS:
+        monkeypatch.delenv(name)
+    async with subscribe(url, issue("claude_code")) as stream:
+        plain = await send_as(url, "troy", {"to": "claude_code", "summary": "off"})
+        plain_event = await stream.event()
+        for name, value in saved.items():
+            monkeypatch.setenv(name, value)
+        flagged = await send_as(url, "troy", {"to": "claude_code", "summary": "on"})
+        flagged_event = await stream.event()
+    assert screening(plain) is None
+    assert (await wait_screened(flagged))[0] == "flagged"
+    before = await agent_views(url, plain)
+    after = await agent_views(url, flagged)
+    assert set(plain_event) == set(flagged_event) == EVENT_KEYS
+    assert (
+        set(before["header"])
+        == set(after["header"])
+        == set(mail.Header.__annotations__)
+    )
+    assert set(before["envelope"]) == set(after["envelope"])
+    assert set(after["envelope"]) == set(mail.Envelope.__annotations__)
+    assert [set(item) for item in before["thread"]] == [
+        set(item) for item in after["thread"]
+    ]
+    dumped = json.dumps([after, flagged_event])
+    for text in ("screening", "flagged", "zebra-reason", '"rules"', '"R1"'):
+        assert text not in dumped
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error", [RuntimeError("boom"), postmaster.Refused(postmaster.SETTLED)]
+)
+async def test_one_bad_letter_does_not_stop_the_worker(
+    model, rules, monkeypatch, postoffice_home, error
+):
+    bad = queue_letter(to="claude_code", summary="bad")
+    good = queue_letter(to="claude_code", summary="good")
+    original = postmaster.screen
+    calls: list[str] = []
+
+    def screen(conn: Any, message_id: str, home: Path | None = None) -> Any:
+        calls.append(message_id)
+        if message_id == bad:
+            raise error
+        return original(conn, message_id, home)
+
+    monkeypatch.setattr(postmaster, "screen", screen)
+    with serve(server.create_app(postoffice_home)) as base:
+        assert (await wait_screened(good))[0] == "clear"
+        assert screening(bad) == ("queued", None, None)
+        async with httpx.AsyncClient() as client:
+            health = await client.get(f"{base}/healthz")
+        assert health.json() == {"ok": True}
+        # A later send wakes the worker, which skips the bad letter this run.
+        later = await send_as(base, "troy", {"to": "claude_code", "summary": "later"})
+        await wait_screened(later)
+    assert calls == [bad, good, later]
+    assert screening(bad) == ("queued", None, None)
+    assert entries("postmaster_screen", bad) == []
+
+
+def test_queue_writes_only_while_the_postmaster_is_on(conn, monkeypatch):
+    message_id = send_direct(conn, "troy", to="claude_code")["message_id"]
+    with conn:
+        assert postmaster.queue(conn, message_id) is False
+    assert screening(message_id) is None
+    monkeypatch.setenv("POSTOFFICE_POSTMASTER_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("POSTOFFICE_POSTMASTER_MODEL", "gemma-cloud")
+    with conn:
+        assert postmaster.queue(conn, message_id) is False
+    assert screening(message_id) is None
+    monkeypatch.setenv("POSTOFFICE_POSTMASTER_MODEL", CONFIGURED_MODEL)
+    with conn:
+        assert postmaster.queue(conn, message_id) is True
+    assert screening(message_id) == ("queued", None, None)
+    with conn:
+        conn.execute(
+            "UPDATE screenings SET status = 'flagged' WHERE message_id = ?",
+            (message_id,),
+        )
+        assert postmaster.queue(conn, message_id) is True
+    assert screening(message_id)[0] == "flagged"
