@@ -686,6 +686,65 @@ def test_toggle_routes_ignore_body_fields(client, capsys):
     assert query("SELECT active FROM boxes WHERE box_id = 'troy'") == [(1,)]
 
 
+NOT_UNICODE = {"error": "The request body must be valid Unicode text."}
+LONE = "\ud800"
+SURROGATES = {
+    "box-id": ("/api/admin/boxes", {"box_id": LONE, "name": "Hermes"}),
+    "box-name": ("/api/admin/boxes", {"box_id": "hermes", "name": LONE}),
+    "box-key": ("/api/admin/boxes", {"box_id": "hermes", "name": "Hermes", LONE: 1}),
+    "box-list": ("/api/admin/boxes", {"box_id": "hermes", "name": "H", "x": [LONE]}),
+    "repo-path": ("/api/admin/repos", {"path": LONE}),
+    "repo-description": ("/api/admin/repos", {"path": "EXAMPLE", "description": LONE}),
+    "token-label": (
+        "/api/admin/tokens",
+        {"box_id": "claude_code", "keychain": True, "label": LONE},
+    ),
+    "box-deactivate": ("/api/admin/boxes/claude_desktop/deactivate", {"x": LONE}),
+    "token-revoke": ("/api/admin/tokens/abcdef12/revoke", {"x": LONE}),
+}
+
+
+@pytest.mark.parametrize("case", SURROGATES.values(), ids=SURROGATES.keys())
+def test_lone_surrogates_are_refused_before_git_the_keychain_or_the_store(
+    client, postoffice_home, user_home, projects, connects, gits, security, case
+):
+    route, body = case
+    if body.get("path") == "EXAMPLE":
+        body = {**body, "path": str(projects / "example")}
+    before = snapshot(postoffice_home)
+    connects.calls.clear()
+    response = post(client, route, body)
+    assert b"\\ud800" in response.request.content
+    assert response.status_code == 400
+    assert response.json() == NOT_UNICODE
+    assert gits.calls == []
+    assert untouched(security, user_home)
+    assert connects.calls == []
+    assert snapshot(postoffice_home) == before
+
+
+def test_raw_surrogate_bytes_are_refused_without_the_store(
+    client, postoffice_home, connects
+):
+    before = snapshot(postoffice_home)
+    connects.calls.clear()
+    content = b'{"box_id": "hermes", "name": "\xed\xa0\x80"}'
+    response = post(client, "/api/admin/boxes", content=content)
+    assert response.status_code == 400
+    assert response.json() == NOT_UNICODE
+    assert connects.calls == []
+    assert snapshot(postoffice_home) == before
+
+
+def test_a_surrogate_pair_is_stored_unchanged(client):
+    response = post(client, "/api/admin/boxes", {"box_id": "hermes", "name": "Mail 📨"})
+    assert b"\\ud83d\\udce8" in response.request.content
+    assert response.status_code == 200
+    assert query("SELECT display_name FROM boxes WHERE box_id = 'hermes'") == [
+        ("Mail \U0001f4e8",)
+    ]
+
+
 # --- reads ----------------------------------------------------------------------
 
 
