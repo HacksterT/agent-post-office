@@ -38,10 +38,13 @@ env_value() {
 
 # True for any https:// base, or an http:// base whose authority is exactly
 # 127.0.0.1, localhost or [::1] with an optional :<digits> port. Userinfo and
-# look-alike hosts leave something other than a port after the host.
+# look-alike hosts leave something other than a port after the host. A control
+# or whitespace character anywhere is refused first: a newline would start a
+# new directive in curl's --config.
 base_allowed() {
     local authority host port
     case "$1" in
+        *[[:cntrl:][:space:]]*) return 1 ;;
         https://*) return 0 ;;
         http://*) ;;
         *) return 1 ;;
@@ -95,10 +98,10 @@ BODY="$(printf '%s\n' "$LINE" | TELEGRAM_CHAT_ID="$CHAT_ID" jq -c '
 [ -n "$BODY" ] || fail "the alert is not a valid alert line"
 
 # Escape \ and " for curl's config syntax, through a pipe so the URL stays
-# out of sed's arguments.
+# out of sed's arguments. -q, first, keeps curl from reading a .curlrc.
 URL="$(printf '%s' "$API_BASE/bot$TOKEN/sendMessage" | sed 's/[\\"]/\\&/g')"
 
-RESPONSE="$(curl -s --max-time 8 -w '\n%{http_code}' \
+RESPONSE="$(curl -q -s --max-time 8 -w '\n%{http_code}' \
     --config <(printf 'url = "%s"\nheader = "Content-Type: application/json"\n' "$URL") \
     --data-binary @<(printf '%s' "$BODY"))" || fail "the Telegram request failed"
 STATUS="${RESPONSE##*$'\n'}"
