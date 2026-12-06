@@ -1,7 +1,7 @@
 ---
 type: prd
 feature: F06
-status: active
+status: completed
 created: 2026-12-05
 priority: high
 ---
