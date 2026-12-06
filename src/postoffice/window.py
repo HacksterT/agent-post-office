@@ -36,6 +36,7 @@ import secrets
 import sqlite3
 from collections.abc import Awaitable, Callable
 from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -66,7 +67,8 @@ T = TypeVar("T")
 STATIC_DIR = Path(__file__).parent / "window"
 COOKIE = "po_window"
 ADMIT_TEXT = "Open the link postoffice window printed."
-ACKED_PER_BOX = 20
+HANDLED_HOLD_HOURS = 8
+HANDLED_CAP_PER_BOX = 100
 SENDER = "troy"
 CSRF_HEADER = "x-window-csrf"
 REFUSED = "Refused."
@@ -159,10 +161,12 @@ DELIVERY_KEYS = (
     "notified_at",
 )
 THREAD_KEYS = ("message_id", "sender_box", "summary", "created_at")
-# Per active box: every unacked delivery, plus the ACKED_PER_BOX deliveries
-# with the latest acked_at. The ranking runs before the `since` filter. Each
-# row ends with parts_json and the letter's screening status and rules.
-# Certified and rejected letters are left out by mail.NOT_HELD.
+# Per active box: every unacked delivery, plus the deliveries acked at or after
+# the cutoff (the first parameter, HANDLED_HOLD_HOURS before the request), at
+# most the HANDLED_CAP_PER_BOX with the latest acked_at. The time filter and
+# the ranking run before the `since` filter. Each row ends with parts_json and
+# the letter's screening status and rules. Certified and rejected letters are
+# left out by mail.NOT_HELD.
 MAIL_SQL = f"""
 WITH ranked AS (
   SELECT d.*, ROW_NUMBER() OVER (
@@ -170,6 +174,7 @@ WITH ranked AS (
     ORDER BY d.acked_at DESC, d.message_id DESC
   ) AS acked_rank
   FROM deliveries d
+  WHERE d.acked_at IS NULL OR d.acked_at >= ?
 )
 SELECT d.message_id, m.thread_id, m.sender_box, d.recipient_box,
   d.recipient_repo, m.kind, m.summary, m.task_state, m.created_at,
@@ -178,11 +183,17 @@ FROM ranked d
 JOIN messages m ON m.message_id = d.message_id
 LEFT JOIN screenings s ON s.message_id = d.message_id
 JOIN boxes b ON b.box_id = d.recipient_box AND b.active = 1
-WHERE (d.acked_at IS NULL OR d.acked_rank <= {ACKED_PER_BOX})
+WHERE (d.acked_at IS NULL OR d.acked_rank <= {HANDLED_CAP_PER_BOX})
   AND d.message_id > ?
   AND {mail.NOT_HELD}
 ORDER BY d.message_id DESC, d.recipient_box
 """
+
+
+def handled_cutoff() -> str:
+    """Return the time HANDLED_HOLD_HOURS before now, formatted as db.utc_now."""
+    cutoff = datetime.fromisoformat(db.utc_now()) - timedelta(hours=HANDLED_HOLD_HOURS)
+    return cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def same_secret(given: str, secret: str) -> bool:
@@ -528,7 +539,7 @@ def build_window_app(
         if since is not None and not ids.valid_ulid(since):
             return JSONResponse({"error": "since must be a message id"}, 400)
         with closing(read_only(home)) as conn:
-            rows = conn.execute(MAIL_SQL, (since or "",)).fetchall()
+            rows = conn.execute(MAIL_SQL, (handled_cutoff(), since or "")).fetchall()
         return JSONResponse(
             [
                 {
