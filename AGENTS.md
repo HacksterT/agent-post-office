@@ -526,6 +526,11 @@ userinfo (user and password in a `scheme://` URL) removed; an scp-style
 0.5 seconds and the Keychain read to 0.5 seconds; one that runs longer counts
 as no repo or no token. With no token or the server down it
 keeps running and each tool returns an error; the next call reconnects.
+With `POSTOFFICE_BOX=troy` the shim reads no token (not `$POSTOFFICE_TOKEN`,
+the Keychain or the token file), makes no connection (no `/events` either)
+and every tool returns `postoffice: refusing the troy box: only the post
+office window sends as troy`, even with `POSTOFFICE_TOKEN` set: only the
+window sends as `troy`.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
 the repo and outside any `.git` directory, at any depth, and refused, with or
 without `overwrite`, for agent and tool configuration files: `.mcp.json`,
@@ -584,6 +589,12 @@ neither `$POSTOFFICE_BOX` nor `$POSTOFFICE_TOKEN` is set, it reads no token,
 makes no git or network call, prints nothing on stdout or stderr and exits 0:
 it never falls back to `claude_code` for another tool. With either variable
 set it runs as usual, whoever the caller is.
+
+With `POSTOFFICE_BOX=troy` the hook refuses before anything else, whoever
+the caller is and even with `POSTOFFICE_TOKEN` set: it reads no token, makes
+no git or network call, prints nothing on stdout and `postoffice hook:
+refusing the troy box: only the post office window sends as troy` on stderr,
+and exits 0.
 
 `postoffice setup claude-code` only prints the one-time user-scope wiring
 (the `issue-token` command, `claude mcp add`, the hook JSON for

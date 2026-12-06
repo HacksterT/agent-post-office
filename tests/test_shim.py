@@ -7,6 +7,7 @@ directory the shim must never create.
 
 import json
 import os
+import socket
 import subprocess
 from typing import Any
 
@@ -36,6 +37,13 @@ from tests.helpers import (
 )
 
 INLINE_LIMIT = 65536
+TROY_REFUSED = (
+    "postoffice: refusing the troy box: only the post office window sends as troy"
+)
+# Leaves $KEYCHAIN_MARKER behind, then answers as FAKE_SECURITY does.
+RECORDING_SECURITY = FAKE_SECURITY.replace(
+    "#!/bin/sh\n", '#!/bin/sh\n: > "$KEYCHAIN_MARKER"\n', 1
+)
 
 
 def message_count() -> int:
@@ -127,11 +135,16 @@ async def test_outside_a_repo_current_repo_is_null(url, repo_a, plain_dir, shim)
 async def test_keychain_token_for_postoffice_box(url, repo_a, shim):
     shim.fake_security(FAKE_SECURITY)
     shim.env.update(
-        POSTOFFICE_BOX="troy", EXPECT_BOX="troy", FAKE_KEYCHAIN_TOKEN=shim.token("troy")
+        POSTOFFICE_BOX="claude_desktop",
+        EXPECT_BOX="claude_desktop",
+        FAKE_KEYCHAIN_TOKEN=shim.token("claude_desktop"),
     )
     async with shim.session(repo_a, "--server", f"{url}/mcp") as session:
         whoami = await shim.call(session, "whoami")
-    assert whoami.structuredContent == {"box_id": "troy", "current_repo": "repo-a"}
+    assert whoami.structuredContent == {
+        "box_id": "claude_desktop",
+        "current_repo": "repo-a",
+    }
 
 
 @pytest.mark.anyio
@@ -147,7 +160,7 @@ async def test_keychain_default_box_is_claude_code(url, repo_a, shim):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("box", [None, "troy"])
+@pytest.mark.parametrize("box", [None, "claude_desktop"])
 async def test_no_token(url, repo_a, shim, box):
     if box is not None:
         shim.env["POSTOFFICE_BOX"] = box
@@ -166,6 +179,45 @@ async def test_no_token(url, repo_a, shim, box):
     for result in results:
         assert result.isError
         assert text_of(result) == message
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("with_token", [False, True])
+async def test_troy_box_is_refused(repo_a, shim, with_token):
+    """The troy box: no token read, no connection, /events included, every tool refused."""
+    marker = shim.tmp_path / "keychain-called"
+    shim.fake_security(RECORDING_SECURITY)
+    shim.env.update(
+        POSTOFFICE_BOX="troy",
+        EXPECT_BOX="troy",
+        KEYCHAIN_MARKER=str(marker),
+        FAKE_KEYCHAIN_TOKEN=shim.token("troy"),
+    )
+    if with_token:
+        shim.env["POSTOFFICE_TOKEN"] = shim.token("troy")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        server_url = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+        async with shim.session(repo_a, "--server", server_url) as session:
+            listed = [tool.name for tool in (await session.list_tools()).tools]
+            results = [
+                await shim.call(session, "whoami"),
+                await shim.call(
+                    session, "send", {"to": "claude_code", "summary": "hi"}
+                ),
+                await shim.call(session, "get_file", {"blob_id": "0" * 64}),
+                await shim.call(session, "list_boxes"),
+            ]
+            await anyio.sleep(1.5)
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert sorted(listed) == sorted(TOOL_NAMES)
+    for result in results:
+        assert result.isError
+        assert text_of(result) == TROY_REFUSED
+    assert not marker.exists()
 
 
 @pytest.mark.anyio
