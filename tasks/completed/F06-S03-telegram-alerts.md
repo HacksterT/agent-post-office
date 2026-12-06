@@ -1,7 +1,7 @@
 ---
 type: story
 feature: F06
-status: open
+status: completed
 created: 2026-12-05
 priority: high
 ---
@@ -33,12 +33,12 @@ Entering the PIN or releasing mail from Telegram. Reading Telegram replies. Any 
 
 ## Acceptance Criteria
 
-- [ ] A flag runs the alert command once with a JSON line holding only the header fields; no body, summary or reason.
-- [ ] Five alerts within a minute run the command once, then once more with a count line.
-- [ ] No `$POSTOFFICE_ALERT_COMMAND`: the audit row is written and nothing runs.
-- [ ] A failing or hanging command (stub) is cut off at 10 s and audited without its output.
-- [ ] `telegram-alert.sh` against a stub Bot API server and a temporary env file sends one `sendMessage` with the expected text, and never echoes the token; with a missing key it exits 1 without a request.
-- [ ] No Python module opens a file named `.env` (a grep test).
+- [x] A flag runs the alert command once with a JSON line holding only the header fields; no body, summary or reason.
+- [x] Five alerts within a minute run the command once, then once more with a count line.
+- [x] No `$POSTOFFICE_ALERT_COMMAND`: the audit row is written and nothing runs.
+- [x] A failing or hanging command (stub) is cut off at 10 s and audited without its output.
+- [x] `telegram-alert.sh` against a stub Bot API server and a temporary env file sends one `sendMessage` with the expected text, and never echoes the token; with a missing key it exits 1 without a request.
+- [x] No Python module opens a file named `.env` (a grep test).
 
 ## Test Plan
 
@@ -46,11 +46,11 @@ Automated with a stub alert command, a stub Bot API on loopback (the script take
 
 ## Tasks
 
-- [ ] `alerts.py` with collapse and audit.
-- [ ] Command runner with limit.
-- [ ] `scripts/telegram-alert.sh`.
-- [ ] Wire the S02 flag path.
-- [ ] Tests; `AGENTS.md`; `docs/setup.md`.
+- [x] `alerts.py` with collapse and audit.
+- [x] Command runner with limit.
+- [x] `scripts/telegram-alert.sh`.
+- [x] Wire the S02 flag path.
+- [x] Tests; `AGENTS.md`; `docs/setup.md`.
 
 ## Files Likely Touched
 

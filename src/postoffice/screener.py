@@ -5,16 +5,16 @@
 `wake` is called after a send that queued a letter; its first pass, at
 start, catches up on rows a stopped server left queued. Each screening runs
 in a worker thread on its own store connection, abandoned on cancel so
-shutdown never waits for the model. A `flagged` verdict also writes one
-`postmaster_alert` audit row (no box, the message id, `rules=<ids>`) in the
+shutdown never waits for the model. A `flagged` verdict also raises an alert
+with `alerts.raise_alert`, writing one `postmaster_alert` audit row in the
 verdict's transaction. The verdict is written only over a row still `queued`
 (`WORKER_REPLACEABLE`), checked in the write itself, so a screening that
 loses the race to another worker, a restarted server or `postoffice
-postmaster check` writes nothing; a thread abandoned at shutdown can write
-only over a row still `queued`. While the postmaster is off nothing is
-screened and queued rows stay queued. A row whose screening raises is rolled
-back, then, if still `queued`, settled `unscreened` with the fixed reason
-`SCREEN_FAILED` and one `postmaster_screen` audit row in its own
+postmaster check` writes nothing and raises no alert; a thread abandoned at
+shutdown can write only over a row still `queued`. While the postmaster is
+off nothing is screened and queued rows stay queued. A row whose screening
+raises is rolled back, then, if still `queued`, settled `unscreened` with the
+fixed reason `SCREEN_FAILED` and one `postmaster_screen` audit row in its own
 transaction; only when that settle write fails is it skipped for the rest of
 the server run. Nothing here logs or prints.
 """
@@ -25,7 +25,7 @@ from pathlib import Path
 
 import anyio
 
-from postoffice import audit, db, postmaster
+from postoffice import alerts, audit, db, postmaster
 
 QUEUED_SQL = (
     "SELECT message_id FROM screenings WHERE status = 'queued' ORDER BY message_id"
@@ -111,12 +111,11 @@ class Screener:
                         conn, message_id, self.home, replaceable=WORKER_REPLACEABLE
                     )
                     if verdict.status == "flagged":
-                        audit.record(
+                        alerts.raise_alert(
                             conn,
-                            None,
-                            "postmaster_alert",
-                            message_id,
-                            f"rules={','.join(verdict.rules)}",
+                            alerts.letter_event(
+                                conn, "flagged", message_id, verdict.rules
+                            ),
                         )
             except Exception:  # noqa: BLE001
                 try:

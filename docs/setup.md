@@ -113,6 +113,48 @@ mail is delivered unscreened, as before. If the model is not running,
 mail is still delivered and pushed at once, and each letter is marked
 Unscreened in the window.
 
+### Send alerts to Telegram
+
+The post office can alert you on your phone when the postmaster flags a
+letter. It runs an alert command with one line of headers (never the
+letter's content), at most once per 5 minutes with a count of the alerts in
+between. The repository ships `scripts/telegram-alert.sh`, which sends each
+alert as one message through the Telegram Bot API with the bot you already
+use for Ezra.
+
+Copy that bot's token and your chat id by hand into this checkout's `.env`
+(keep it at mode 600). The script reads only these two lines from it:
+
+```bash
+TELEGRAM_BOT_TOKEN=<the bot's token>
+TELEGRAM_CHAT_ID=<your chat id>
+```
+
+Then give `postoffice serve` the script's absolute path by adding
+`POSTOFFICE_ALERT_COMMAND` to the LaunchAgent's `EnvironmentVariables`,
+beside the postmaster's two entries:
+
+```xml
+    <key>POSTOFFICE_ALERT_COMMAND</key>
+    <string>/Users/<you>/<checkout>/scripts/telegram-alert.sh</string>
+```
+
+Reload the LaunchAgent (`launchctl bootout`, then `launchctl bootstrap` as
+above). Try the script once from the checkout by piping a sample alert
+into it. The script itself prints nothing; `sent` means the Bot API took
+the message, and it should arrive on your phone:
+
+```bash
+echo '{"event": "flagged", "message_id": "test", "sender": "troy", "recipients": ["claude_code"], "kind": "note", "repo": null, "rules": ["R1"], "count": 1}' \
+  | scripts/telegram-alert.sh && echo sent
+```
+
+The script only sends: nothing polls the bot or sets a webhook on it, so
+Ezra's own polling is undisturbed. Without `POSTOFFICE_ALERT_COMMAND`
+nothing is sent, and each alert is still in the audit log as a
+`postmaster_alert` row. A command that fails or runs past 10 seconds leaves
+a `postmaster_alert_failed` row.
+
 ## 3. Boxes, tokens and repos
 
 ### Which agents can connect today

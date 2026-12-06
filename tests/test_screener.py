@@ -18,10 +18,11 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from postoffice import cli, db, mail, postmaster, screener, server, window
+from postoffice import alerts, cli, db, mail, postmaster, screener, server, window
 from tests import test_postmaster
 from tests.helpers import audit_entries, call, free_port, issue, mcp_session, serve
 from tests.helpers import send as send_direct
+from tests.test_alerts import LINE_KEYS, Command
 from tests.test_events import EVENT_KEYS, send_as, subscribe
 from tests.test_postmaster import CONFIGURED_MODEL, verdict
 
@@ -149,6 +150,79 @@ async def test_a_flagged_letter_gets_one_alert_and_window_marks(
         await wait_screened(later)
     assert len(entries("postmaster_alert", message_id)) == 1
     assert len(entries("postmaster_screen", message_id)) == 1
+
+
+@pytest.mark.anyio
+async def test_a_flagged_letter_runs_the_alert_command_once(
+    model, rules, monkeypatch, postoffice_home
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    stub = Command(postoffice_home)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    with serve(server.create_app(postoffice_home)) as base:
+        async with mcp_session(base, issue("troy")) as (session, _):
+            sent = await call(
+                session,
+                "send",
+                {
+                    "to": ["claude_desktop", "claude_code"],
+                    "summary": "zebra-summary pw?",
+                    "parts": [{"text": "zebra-body"}],
+                },
+            )
+        message_id = sent["message_id"]
+        with anyio.fail_after(10):
+            while not stub.runs():
+                await anyio.sleep(0.05)
+        # Long enough for another dispatch, which must run nothing.
+        await anyio.sleep(1.5)
+    [run] = stub.runs()
+    assert "zebra" not in run["stdin"]
+    [line] = stub.lines()
+    assert set(line) == LINE_KEYS
+    assert line == {
+        "event": "flagged",
+        "message_id": message_id,
+        "sender": "troy",
+        "recipients": ["claude_code", "claude_desktop"],
+        "kind": "note",
+        "repo": None,
+        "rules": ["R1"],
+        "count": 1,
+    }
+    assert entries("postmaster_alert") == [
+        (None, "postmaster_alert", message_id, "rules=R1")
+    ]
+    assert entries("postmaster_alert_failed") == []
+
+
+@pytest.mark.anyio
+async def test_a_hanging_alert_command_never_delays_mail(
+    model, rules, monkeypatch, postoffice_home
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    monkeypatch.setattr(alerts, "COMMAND_TIMEOUT_SECONDS", 5)
+    stub = Command(postoffice_home, "time.sleep(30)\n")
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    with serve(server.create_app(postoffice_home)) as base:
+        first = await send_as(base, "troy", {"to": "claude_desktop", "summary": "a"})
+        with anyio.fail_after(10):
+            while not stub.runs():
+                await anyio.sleep(0.05)
+        # The command is hanging now: mail goes on without it.
+        async with subscribe(base, issue("claude_code")) as stream:
+            second = await send_as(base, "troy", {"to": "claude_code", "summary": "b"})
+            assert (await stream.event())["message_id"] == second
+        assert (await wait_screened(second))[0] == "flagged"
+        assert entries("postmaster_alert_failed") == []
+        with anyio.fail_after(10):
+            while not entries("postmaster_alert_failed"):
+                await anyio.sleep(0.05)
+    assert [line["message_id"] for line in stub.lines()] == [first]
+    assert entries("postmaster_alert_failed") == [
+        (None, "postmaster_alert_failed", first, "timed out")
+    ]
+    assert len(entries("postmaster_alert")) == 2
 
 
 @pytest.mark.anyio
@@ -446,9 +520,23 @@ def start_worker(worker: screener.Screener, results: list[bool]) -> threading.Th
     return thread
 
 
+def spy_alerts(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """Record the message id of every alert raised; return the list."""
+    original = alerts.raise_alert
+    raised: list[str | None] = []
+
+    def raise_alert(conn: Any, alert: alerts.Alert) -> None:
+        raised.append(alert.message_id)
+        original(conn, alert)
+
+    monkeypatch.setattr(alerts, "raise_alert", raise_alert)
+    return raised
+
+
 def test_two_worker_screenings_of_one_letter_write_one_verdict(
-    model, rules, postoffice_home
+    model, rules, monkeypatch, postoffice_home
 ):
+    raised = spy_alerts(monkeypatch)
     model.answer(verdict("flag", ["R1"], REASON))
     model.gate = threading.Event()
     message_id = queue_letter(to="claude_code", summary="raced")
@@ -468,12 +556,14 @@ def test_two_worker_screenings_of_one_letter_write_one_verdict(
     assert entries("postmaster_alert", message_id) == [
         (None, "postmaster_alert", message_id, "rules=R1")
     ]
+    assert raised == [message_id]
     assert all(worker.skipped == set() for worker in workers)
 
 
 def test_a_worker_finishing_after_the_check_writes_nothing(
     model, rules, monkeypatch, postoffice_home, capsys
 ):
+    raised = spy_alerts(monkeypatch)
     model.answer(verdict("flag", ["R1"], REASON))
     model.gate = threading.Event()
     message_id = queue_letter(to="claude_code", summary="checked meanwhile")
@@ -500,6 +590,7 @@ def test_a_worker_finishing_after_the_check_writes_nothing(
         "status=clear"
     ]
     assert entries("postmaster_alert", message_id) == []
+    assert raised == []
     assert worker.skipped == set()
 
 

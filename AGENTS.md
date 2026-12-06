@@ -15,8 +15,11 @@ account `<box>`), or, for a headless box only, from a token file (see Admin
 and Shim). `.env` at the repository root is the owner's record of
 them (gitignored, mode 600; `.env.example` lists the keys). Agents never
 read, print, copy or edit it, and `.claude/settings.json` denies file access
-to it. Code and tests never load it: tests use temporary data homes, a
-temporary `HOME`, made-up tokens and a stubbed Keychain.
+to it. It also holds `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` for alerts:
+`scripts/telegram-alert.sh` is the only thing in the repository that reads
+`.env`, and only those two keys. The Python code and tests never load it:
+tests use temporary data homes, a temporary `HOME`, made-up tokens, a
+stubbed Keychain and, for the script, a temporary env file.
 
 ## Setup
 
@@ -626,16 +629,18 @@ order), one at a time, each in a worker thread on its own `db.connect`
 transaction; shutdown cancels it without waiting for a model call, and a
 letter whose verdict was not committed stays `queued` for the next start.
 Delivery and `/events` push never wait for it. A `flagged` verdict also
-writes, in the same transaction, one `postmaster_alert` audit row with no
-box, the message id and detail `rules=<ids>`, never the reason or any
-content. The worker's verdict, its `postmaster_screen` row and any
-`postmaster_alert` row are written only while the letter is still `queued`,
-checked in the write's transaction: a worker screening that finds the letter
-already settled (by another worker, a restarted server or `postoffice
-postmaster check`) writes nothing, does not settle it as `screening failed`
-and does not skip it. A thread abandoned at shutdown may still finish its
-model call, but it can write only over a row that is still `queued`. An `unscreened` verdict is final: the worker never selects it
-again and nothing retries it. While the postmaster is off the worker
+raises an alert through `alerts.raise_alert` (below), which writes, in the
+same transaction, one `postmaster_alert` audit row with no box, the message
+id and detail `rules=<ids>`, never the reason or any content. The worker's
+verdict, its `postmaster_screen` row and any alert are written only while the
+letter is still `queued`, checked in the write's transaction: a worker
+screening that finds the letter already settled (by another worker, a
+restarted server or `postoffice postmaster check`) writes nothing, raises no
+alert, does not settle it as `screening failed` and does not skip it. A
+thread abandoned at shutdown may still finish its model call, but it can
+write only over a row that is still `queued`. An
+`unscreened` verdict is final: the worker never selects it again and
+nothing retries it. While the postmaster is off the worker
 screens nothing and leaves queued rows queued. A letter whose screening
 raises (a `Refused` or any other error) is rolled back, then settled in its
 own transaction as `unscreened` with rules `[]`, the fixed reason
@@ -649,6 +654,59 @@ settle write fails is the letter skipped until the server restarts, staying
 logs and prints nothing. Agents never see a screening: `check_box`, `read`,
 `get_thread`, `get_file`, `whoami`, `/events` and the SessionStart hook are
 unchanged.
+
+### Alerts
+
+`src/postoffice/alerts.py` alerts the owner outside the window. An alert has
+an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
+`ValueError`) and headers only: message id, sender, recipients (sorted,
+`box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
+the letter's headers, never its summary, parts or files. Only `flagged` has
+a caller today (the screening worker); `certified` and `pin_lockout` are
+ready for later stories. `raise_alert(conn, alert)` writes one
+`postmaster_alert` audit row with no box and the alert's message id in the
+caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
+rules=<ids>` otherwise) and never commits or runs anything. It then hands the
+alert to the running alerter, unless `$POSTOFFICE_ALERT_COMMAND` is unset or
+empty, in which case only the row is written.
+
+The alert command runs only from `postoffice serve`'s background alerter
+(`alerts.Alerter`, started in the server app's lifespan beside the
+screener), in a worker thread, never on the send path and never with a write
+transaction open; shutdown cancels it without waiting for a command, and
+alerts not yet sent are dropped (their rows already exist). The alerter
+reads `$POSTOFFICE_ALERT_COMMAND` again when it runs and runs it with no
+shell and no arguments, its stdout and stderr discarded, the environment
+inherited, and a 10-second limit (`COMMAND_TIMEOUT_SECONDS`) after which the
+child is killed. Its stdin is one line of ASCII JSON with exactly the keys
+`event`, `message_id`, `sender`, `recipients`, `kind`, `repo`, `rules` and
+`count`. Alerts collapse to at most one run per 5 minutes
+(`WINDOW_SECONDS`): an alert handed in with no window open runs at once
+(`count` 1) and opens a window; alerts in an open window are held, and when
+it ends the latest held one runs with `count` equal to the number held,
+opening a new window. A command that is not an absolute path, cannot be
+started, exits non-zero or times out writes one `postmaster_alert_failed`
+row with no box, the alert's message id and detail `not an absolute path`,
+`could not start`, `exit=<code>` or `timed out`; nothing of its output or
+any exception text is kept, nothing retries, and mail, push and screening
+go on.
+
+`scripts/telegram-alert.sh` is the shipped alert command. It reads the JSON
+line with `jq` and takes the first `TELEGRAM_BOT_TOKEN=` and
+`TELEGRAM_CHAT_ID=` lines from `.env` at the repository root
+(`$POSTOFFICE_ALERT_ENV_FILE` overrides the path; one pair of surrounding
+quotes is removed), never sourcing the file. It posts one plain-text
+`sendMessage` to `${TELEGRAM_API_BASE:-<the Bot API>}` with curl
+(`--max-time 8`), giving curl its URL and body through pipes so neither the
+token nor the chat id is in any argument list, file or output. The text is
+`Post office: <flagged|Certified|PIN locked> <message_id> from <sender> to
+<recipients> kind <kind> repo <repo> rules <ids>` (`none` for a null field
+or an empty list), plus `Open the post office window and enter your PIN to
+release it.` for `certified` and `<count> alerts since the last message;
+this is the latest.` for a `count` over 1. It exits 0 only when the API
+answers 200 with `"ok": true`; invalid JSON, an unknown event, or a missing
+env file or key exits 1 before any request. It prints nothing on stdout and
+at most one fixed line on stderr, and never polls or sets a webhook.
 
 ## Validation
 
