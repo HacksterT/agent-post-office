@@ -410,6 +410,7 @@ def screen(
     home: Path | None = None,
     *,
     replaceable: tuple[str, ...] = REPLACEABLE,
+    without_reason: bool = False,
 ) -> Verdict:
     """Screen one letter and record the verdict; the caller commits.
 
@@ -426,13 +427,16 @@ def screen(
     raised and nothing is written. The server's worker passes `("queued",)`,
     so it writes only over a still-`queued` row and a screening that loses
     the race to another worker or `postoffice postmaster check` writes
-    nothing.
+    nothing. With `without_reason`, as for a held letter, a row that already
+    has a reason is settled too, in the check and in the write alike.
     """
     url, model = settings()
     existing = conn.execute(
-        "SELECT status FROM screenings WHERE message_id = ?", (message_id,)
+        "SELECT status, reason FROM screenings WHERE message_id = ?", (message_id,)
     ).fetchone()
-    if existing is not None and existing[0] not in replaceable:
+    if existing is not None and (
+        existing[0] not in replaceable or (without_reason and existing[1] is not None)
+    ):
         raise Refused(SETTLED)
     home = Path(home) if home is not None else config.data_home()
     try:
@@ -465,7 +469,8 @@ def screen(
         " rules = excluded.rules, reason = excluded.reason,"
         " rules_sha256 = excluded.rules_sha256, model = excluded.model,"
         " screened_at = excluded.screened_at"
-        f" WHERE screenings.status IN ({', '.join('?' * len(replaceable))})",
+        f" WHERE screenings.status IN ({', '.join('?' * len(replaceable))})"
+        + (" AND screenings.reason IS NULL" if without_reason else ""),
         (
             message_id,
             verdict.status,

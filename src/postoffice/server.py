@@ -18,7 +18,9 @@ before `send` returns, in a worker thread so the loop keeps serving. The
 thread comes from the app's own limiter of `screener.HELD_SCREENING_THREADS`,
 apart from the default one, and further held sends wait for a slot while
 held. It is published only when its verdict is `clear`, and otherwise stays
-Certified for Troy and returns `certified: true`.
+Certified for Troy and returns `certified: true`. A held send cancelled before
+its verdict (a client that goes away) is Certified with reason `screening
+failed` and the certified alert, in `screener.screen_held_async`.
 
 Each app listens on one door, `internal` or `tunnel`: a token works only on
 the listener whose door its box's stored door names. Each app keeps its own
@@ -31,7 +33,6 @@ import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, TypedDict, TypeVar
 
@@ -615,10 +616,8 @@ def create_app(
                 with contextlib.suppress(Exception):
                     alerts.hand_in(alert)
                 return send_result(result, certified=True)
-            clear = await anyio.to_thread.run_sync(
-                partial(screener.screen_held, home, result["message_id"]),
-                abandon_on_cancel=True,
-                limiter=held_limiter,
+            clear = await screener.screen_held_async(
+                home, result["message_id"], held_limiter
             )
             if clear is None:
                 return send_result(result, certified=True)
