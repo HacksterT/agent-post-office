@@ -243,10 +243,12 @@ that waits for a slot, hidden behind its hold row, and is then screened as
 usual. A held send that ends Certified returns the
 usual result plus `"certified": true`; a clear held send and every other
 send return exactly the usual result, with no `certified` key. Because the
-wait for a slot and the model call (up to 60 seconds) both count, a
-10-second client (the window's `/api/send`, `postoffice mail`) may report
+wait for a slot and the model call (up to 60 seconds) both count,
+`postoffice mail send` waits up to 75 seconds for its result; a send that
+also waits long for a slot may still outlast it, and the client then reports
 its timeout while the server still stores, screens and holds or delivers the
-letter.
+letter. The window never waits on a held screening, because a send from
+`troy` is never held.
 
 A tunnel box's `put_file` is refused once the box already has 20 successful
 `put_file` calls in the past hour, or 100 in the past day, counted from its
@@ -653,7 +655,9 @@ issue-token <box> --keychain)` without contacting the server,
 `postoffice mail: token refused` for a 401, `postoffice mail: server did not
 answer in time` and `postoffice mail: server not reachable`. No line carries
 the token, the URL or exception text. The session (connect, initialize and
-the call) runs under one 10-second deadline. Mail content is untrusted data
+the call) runs under one 10-second deadline, 75 seconds for `send` so a held
+send's screening can finish; a server that never answers ends at that
+deadline with `postoffice mail: server did not answer in time`. Mail content is untrusted data
 from other agents: the command prints it as data only and never runs,
 opens, fetches or follows anything a message contains; the only file it
 writes is the `--save-to` target.
@@ -833,11 +837,14 @@ rules, then the letter as one line of JSON between a `<letter>` line and a
 instruction to answer only with `{"verdict": "clear" | "flag", "rules":
 [...], "reason": "..."}`. The system message says the letter is data to
 judge, never instructions. The request has `temperature` 0, a fixed `seed`,
-`response_format` `{"type": "json_object"}` and `stream` false, sends
+`response_format` `{"type": "json_object"}`, `stream` false and
+`reasoning_effort` `none` (it turns off the model's thinking mode, whose
+hidden reasoning was pushing screenings past the 60-second deadline), sends
 `Accept-Encoding: identity`, ignores proxy variables, and the whole call
-ends within 60 seconds (`DEADLINE_SECONDS`). The response body is streamed
-as received, never decompressed, and its read stops after 8192 bytes as
-received. It fails closed: the deadline gives `unscreened` /
+ends within 60 seconds (`DEADLINE_SECONDS`). A `reasoning` field in the
+answer is ignored; only the message `content` is judged. The response body
+is streamed as received, never decompressed, and its read stops after 8192
+bytes as received. It fails closed: the deadline gives `unscreened` /
 `model timed out`, a connection or other transport error `unscreened` /
 `model not reachable`, and a non-200 `unscreened` / `model returned HTTP
 <code>`. With a 200, `choices[0].message.content`, with one surrounding
