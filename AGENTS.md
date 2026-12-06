@@ -563,10 +563,11 @@ rules, then the letter as one line of JSON between a `<letter>` line and a
 instruction to answer only with `{"verdict": "clear" | "flag", "rules":
 [...], "reason": "..."}`. The system message says the letter is data to
 judge, never instructions. The request has `temperature` 0, a fixed `seed`,
-`response_format` `{"type": "json_object"}` and `stream` false, ignores
-proxy variables, and the whole call ends within 60 seconds
-(`DEADLINE_SECONDS`). The response body is streamed and its read stops after
-8192 bytes. It fails closed: the deadline gives `unscreened` /
+`response_format` `{"type": "json_object"}` and `stream` false, sends
+`Accept-Encoding: identity`, ignores proxy variables, and the whole call
+ends within 60 seconds (`DEADLINE_SECONDS`). The response body is streamed
+as received, never decompressed, and its read stops after 8192 bytes as
+received. It fails closed: the deadline gives `unscreened` /
 `model timed out`, a connection or other transport error `unscreened` /
 `model not reachable`, and a non-200 `unscreened` / `model returned HTTP
 <code>`. With a 200, `choices[0].message.content`, with one surrounding
@@ -574,7 +575,9 @@ code fence removed, must be exactly that object (no extra, missing or
 duplicate keys; `verdict` `clear` or `flag`; `rules` a list of strings;
 `reason` a string of at most 200 characters; a `clear` must list no rules);
 anything else, including a body over 8192 bytes, a body that is not
-chat-completion JSON and a `clear` naming any rule id, defined or not, is
+chat-completion JSON, a compressed body (any `Content-Encoding` the post
+office would have to decode) and a `clear` naming any rule id, defined or
+not, is
 `flagged` / `unparseable verdict`. A valid `flag` is `flagged` and `clear` is `clear`; rule ids the
 rules file does not define are dropped. The verdict's `model` is the
 response's model id for a valid answer, else the configured one.
