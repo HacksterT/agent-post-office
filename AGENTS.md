@@ -244,7 +244,10 @@ this order: the session cookie (401), the `/api/send` guard (CSRF value,
 exact `Origin`, JSON `Content-Type`; 403 `Refused.`) before the body is read,
 a body over 16384 bytes, by `Content-Length` or by the bytes read (413
 `{"error": "The request body is over 16384 bytes."}`), then a malformed body
-(400 with a fixed text); none of these opens the store. `POST
+(400 with a fixed text), then a body holding text that is not valid Unicode,
+such as a lone surrogate (400
+`{"error": "The request body must be valid Unicode text."}`); none of these
+opens the store. `POST
 /api/admin/repos` then refuses, before git runs or the store is opened, a
 path that is not absolute (`repo path must be absolute`), does not exist
 (`repo path does not exist`), is not a directory (`repo path is not a

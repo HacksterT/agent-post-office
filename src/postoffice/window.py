@@ -79,6 +79,7 @@ TOKEN_REFUSED = (
     " Run: postoffice admin issue-token troy --keychain"
 )
 NOT_OBJECT = "The request body must be a JSON object."
+NOT_UNICODE = "The request body must be valid Unicode text."
 SEND_BODY_MAX_BYTES = 512 * 1024
 SEND_TOO_LARGE = f"The request body is over {SEND_BODY_MAX_BYTES} bytes."
 SEND_FIELDS = ("to", "kind", "summary", "text")
@@ -299,6 +300,10 @@ async def admin_fields(request: Request, csrf: str) -> dict[str, Any] | Response
         return JSONResponse({"error": NOT_OBJECT}, 400)
     if not isinstance(fields, dict):
         return JSONResponse({"error": NOT_OBJECT}, 400)
+    try:
+        json.dumps(fields, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return JSONResponse({"error": NOT_UNICODE}, 400)
     return fields
 
 
