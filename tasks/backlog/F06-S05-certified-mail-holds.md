@@ -8,7 +8,7 @@ priority: high
 
 # F06-S05: Certified mail: hold, then release or reject from the window
 
-**Feature:** F06 — Postmaster (v2)
+**Feature:** F06: Postmaster (v2)
 **Priority:** Must-Have
 
 ## Summary

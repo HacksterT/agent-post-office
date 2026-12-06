@@ -8,7 +8,7 @@ priority: high
 
 # F06-S04: Doors per box and tunnel layer 1
 
-**Feature:** F06 — Postmaster (v2)
+**Feature:** F06: Postmaster (v2)
 **Priority:** Must-Have
 
 ## Summary

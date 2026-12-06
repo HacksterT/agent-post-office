@@ -8,7 +8,7 @@ priority: high
 
 # F06-S02: Screen internal mail after delivery and mark flags in the window
 
-**Feature:** F06 — Postmaster (v2)
+**Feature:** F06: Postmaster (v2)
 **Priority:** Must-Have
 
 ## Summary

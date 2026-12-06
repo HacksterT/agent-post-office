@@ -8,7 +8,7 @@ priority: high
 
 # F06-S01: Postal rules and the screening call
 
-**Feature:** F06 — Postmaster (v2)
+**Feature:** F06: Postmaster (v2)
 **Priority:** Must-Have
 
 ## Summary

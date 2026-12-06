@@ -8,7 +8,7 @@ priority: medium
 
 # F06-S03: Telegram alerts for flags
 
-**Feature:** F06 — Postmaster (v2)
+**Feature:** F06: Postmaster (v2)
 **Priority:** Should-Have
 
 ## Summary
