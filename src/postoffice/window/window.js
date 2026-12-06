@@ -25,6 +25,8 @@
   let confirmSection = null;
   let confirmGo = false;
   let repoBeforeAdmin = null;
+  let releaseId = null;
+  let releaseOpener = null;
 
   function asText(value) {
     if (value == null) return "";
@@ -451,6 +453,7 @@
     epoch += 1;
     fullWaiting = true;
     if (!busy) runFull();
+    loadCertified();
   }
 
   function addField(parent, label, value) {
@@ -1540,6 +1543,123 @@
     await Promise.all([loadTokens(), loadBoxes()]);
   }
 
+  function listText(value) {
+    if (!Array.isArray(value) || value.length === 0) return "none";
+    return value.map(asText).join(", ");
+  }
+
+  function certifiedEntry(letter) {
+    const item = document.createElement("li");
+    item.className = "certified-letter";
+    const messageId = asText(letter.message_id);
+    const sender = asText(letter.sender);
+    addField(item, "From:", sender);
+    addField(item, "To:", listText(letter.recipients));
+    addField(item, "Kind:", asText(letter.kind));
+    addField(item, "Repo:", letter.repo == null ? "none" : asText(letter.repo));
+    addField(item, "Summary:", asText(letter.summary));
+    addField(item, "Rules:", listText(letter.rules));
+    addField(item, "Reason:", letter.reason == null ? "none" : asText(letter.reason));
+    addField(item, "Message id:", messageId);
+    const actions = document.createElement("div");
+    actions.className = "certified-actions";
+    const release = rowButton("Release", "Release letter " + messageId + " from " + sender);
+    release.addEventListener("click", function () {
+      openRelease(release, messageId, sender);
+    });
+    const reject = rowButton("Reject", "Reject letter " + messageId + " from " + sender);
+    reject.addEventListener("click", function () {
+      askConfirm(
+        reject,
+        "certified",
+        "Reject letter " + messageId + "?",
+        "It will never be delivered.",
+        "Reject",
+        function () {
+          rejectLetter(reject, messageId);
+        },
+      );
+    });
+    actions.append(release, reject);
+    item.append(actions);
+    return item;
+  }
+
+  async function loadCertified() {
+    const list = await adminLoad("certified", "/api/admin/certified");
+    if (list === null) return;
+    const body = document.getElementById("certified-list");
+    clearChildren(body);
+    for (let index = 0; index < list.length; index += 1) {
+      body.append(certifiedEntry(list[index]));
+    }
+    document.getElementById("certified-empty").hidden = list.length > 0;
+    document.getElementById("certified-count").textContent = "Certified " + list.length;
+  }
+
+  function openRelease(button, messageId, sender) {
+    const dialog = document.getElementById("release");
+    if (dialog.open) return;
+    releaseOpener = button;
+    releaseId = messageId;
+    document.getElementById("release-title").textContent =
+      "Release letter " + messageId + " from " + sender;
+    setMessage("release", "");
+    document.getElementById("plate").inert = true;
+    dialog.showModal();
+    document.getElementById("release-pin").focus();
+  }
+
+  // The PIN goes from the field into the one request, and the field is cleared.
+  async function releaseLetter() {
+    if (releaseId === null) return;
+    const field = document.getElementById("release-pin");
+    const path = "/api/admin/certified/" + encodeURIComponent(releaseId) + "/release";
+    const button = document.getElementById("release-yes");
+    const answer = await adminPost("release", button, path, { pin: field.value });
+    field.value = "";
+    if (answer === null) {
+      field.focus();
+      return;
+    }
+    document.getElementById("release").close();
+    setMessage("certified", "Released " + asText(answer.message_id) + ".");
+    loadCertified();
+    tickFull();
+  }
+
+  async function rejectLetter(button, messageId) {
+    const path = "/api/admin/certified/" + encodeURIComponent(messageId) + "/reject";
+    const answer = await adminPost("certified", button, path, {});
+    if (answer === null) return;
+    setMessage("certified", "Rejected " + asText(answer.message_id) + ".");
+    await loadCertified();
+    refocus("certified", button);
+  }
+
+  function bindRelease() {
+    const dialog = document.getElementById("release");
+    document.getElementById("release-cancel").addEventListener("click", function () {
+      dialog.close();
+    });
+    document.getElementById("release-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      releaseLetter();
+    });
+    dialog.addEventListener("close", function () {
+      document.getElementById("release-pin").value = "";
+      setMessage("release", "");
+      releaseId = null;
+      document.getElementById("plate").inert = false;
+      const target =
+        releaseOpener !== null && releaseOpener.isConnected
+          ? releaseOpener
+          : document.getElementById("certified-title");
+      target.focus();
+    });
+    trapTab(dialog);
+  }
+
   function onSubmit(formId, handler) {
     document.getElementById(formId).addEventListener("submit", function (event) {
       event.preventDefault();
@@ -1559,10 +1679,13 @@
     onSubmit("token-form", issueToken);
     document.getElementById("token-box").addEventListener("change", syncTokenFile);
     bindConfirm();
+    bindRelease();
   }
 
   function showAdmin() {
     document.getElementById("columns").hidden = true;
+    document.getElementById("tray").hidden = true;
+    document.getElementById("certified-count").hidden = true;
     document.getElementById("pen").hidden = true;
     document.getElementById("admin-open").hidden = true;
     document.getElementById("admin-close").hidden = false;
@@ -1583,6 +1706,7 @@
     }
     loadSession();
     loadFirst();
+    loadCertified();
   }
 
   boot();

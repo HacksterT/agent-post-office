@@ -3,7 +3,7 @@
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
 changes nothing and writes no row, except that `set-pin`'s wrong current PIN
-still commits its `pin_fail` count.
+and `release`'s wrong PIN still commit their `pin_fail` count.
 """
 
 import argparse
@@ -384,6 +384,70 @@ def set_pin(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     return 0
 
 
+def certified(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Print one JSON line per Certified letter, oldest first.
+
+    Escaped as ASCII JSON, so model text reaches the terminal only as escapes.
+    """
+    letters = admin.list_certified(conn)
+    audit.record(conn, None, "admin_certified", detail=f"count={len(letters)}")
+    for letter in letters:
+        print(
+            json.dumps(
+                {
+                    "message_id": letter.message_id,
+                    "sender": letter.sender,
+                    "recipients": letter.recipients,
+                    "kind": letter.kind,
+                    "repo": letter.repo,
+                    "rules": letter.rules,
+                    "reason": letter.reason,
+                },
+                separators=(",", ":"),
+            )
+        )
+    return 0
+
+
+def release(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Release a Certified letter with the PIN, typed at the terminal only."""
+    message_id: str = args.message_id
+    admin.check_certified(conn, message_id)
+    state = pin.status(conn)
+    if not state.is_set:
+        raise Refused(pin.NOT_SET)
+    if not has_terminal():
+        raise Refused(
+            f"release needs a terminal: run postoffice admin release {message_id}"
+            " yourself in a terminal"
+        )
+    if state.locked_until is not None:
+        raise Refused(f"PIN entry is locked until {state.locked_until}")
+    entered = read_pin("PIN: ")
+    if not entered:
+        raise Refused("no PIN entered")
+    admin.release_certified(conn, message_id, entered)
+    print(f"released {message_id}")
+    return 0
+
+
+def reject(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Reject a Certified letter once `yes` is typed on stdin."""
+    message_id: str = args.message_id
+    admin.check_certified(conn, message_id)
+    print(
+        f"Reject {message_id}? It will never be delivered. Type yes to reject: ",
+        end="",
+        file=sys.stderr,
+        flush=True,
+    )
+    if sys.stdin.readline().strip() != "yes":
+        raise Refused("not rejected")
+    admin.reject_certified(conn, message_id)
+    print(f"rejected {message_id}")
+    return 0
+
+
 def pin_status(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     state = pin.status(conn)
     is_set = "yes" if state.is_set else "no"
@@ -714,6 +778,23 @@ def build_parser() -> argparse.ArgumentParser:
         "pin-status", help="show whether a release PIN is set and whether it is locked"
     )
     cmd.set_defaults(handler=pin_status)
+
+    cmd = commands.add_parser(
+        "certified", help="list the Certified letters held for you, one JSON line each"
+    )
+    cmd.set_defaults(handler=certified)
+
+    cmd = commands.add_parser(
+        "release", help="release a Certified letter with the PIN, typed at the terminal"
+    )
+    cmd.add_argument("message_id")
+    cmd.set_defaults(handler=release)
+
+    cmd = commands.add_parser(
+        "reject", help="reject a Certified letter for good, after a yes on stdin"
+    )
+    cmd.add_argument("message_id")
+    cmd.set_defaults(handler=reject)
 
     cmd = groups.add_parser("serve", help="run the MCP server on localhost")
     cmd.add_argument(

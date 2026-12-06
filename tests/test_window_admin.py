@@ -39,6 +39,8 @@ WRITE_ROUTES = [
     "/api/admin/boxes/claude_desktop/reactivate",
     "/api/admin/tokens",
     "/api/admin/tokens/abcdef12/revoke",
+    "/api/admin/certified/01JZ0000000000000000000000/release",
+    "/api/admin/certified/01JZ0000000000000000000000/reject",
 ]
 
 
@@ -539,6 +541,8 @@ def bodies(route: str) -> dict[str, Any]:
         return {"box_id": "hermes", "name": "Hermes"}
     if route == "/api/admin/tokens":
         return {"box_id": "claude_code", "keychain": True, "token_file": True}
+    if route.endswith("/release"):
+        return {"pin": "4826"}
     return {}
 
 
@@ -618,7 +622,13 @@ def test_no_cookie_gets_401_before_the_store_is_opened(
 
 
 @pytest.mark.parametrize(
-    "route", ["/api/admin/repos", "/api/admin/boxes", "/api/admin/tokens"]
+    "route",
+    [
+        "/api/admin/repos",
+        "/api/admin/boxes",
+        "/api/admin/tokens",
+        "/api/admin/certified",
+    ],
 )
 def test_admin_lists_need_the_cookie(client, route):
     client.cookies.clear()
@@ -661,6 +671,18 @@ MALFORMED = [
     ("/api/admin/tokens", b"[]", NOT_OBJECT),
     ("/api/admin/tokens", b"", NOT_OBJECT),
     ("/api/admin/tokens/abcdef12/revoke", b"null", NOT_OBJECT),
+    ("/api/admin/certified/01JZ0000000000000000000000/release", b"[]", NOT_OBJECT),
+    (
+        "/api/admin/certified/01JZ0000000000000000000000/release",
+        b"{}",
+        "pin must be a string.",
+    ),
+    (
+        "/api/admin/certified/01JZ0000000000000000000000/release",
+        b'{"pin": 4826}',
+        "pin must be a string.",
+    ),
+    ("/api/admin/certified/01JZ0000000000000000000000/reject", b"", NOT_OBJECT),
 ]
 
 
@@ -832,9 +854,10 @@ def test_admin_lists_open_only_the_read_only_uri(
     monkeypatch.setattr("postoffice.window.sqlite3.connect", capture)
     assert client.get("/api/admin/repos").status_code == 200
     assert client.get("/api/admin/boxes").status_code == 200
+    assert client.get("/api/admin/certified").status_code == 200
     monkeypatch.undo()
     expected = (postoffice_home / "postoffice.db").absolute().as_uri() + "?mode=ro"
-    assert opened == [(expected, (), {"uri": True})] * 2
+    assert opened == [(expected, (), {"uri": True})] * 3
     assert connects.calls == []
     assert snapshot(postoffice_home) == before
 

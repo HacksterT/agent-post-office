@@ -13,12 +13,19 @@
 <button type="button" id="compose-open" disabled>Write a letter</button>
 <span id="compose-reason" hidden></span>
 </div>
+<p id="certified-count" role="status">Certified 0</p>
 <div id="views">
 <button type="button" id="admin-open">Admin</button>
 <button type="button" id="admin-close" hidden>Back to the counter</button>
 </div>
 </header>
 <div id="banner" role="alert" hidden></div>
+<section id="tray" class="admin-section" aria-labelledby="certified-title">
+<h2 id="certified-title" tabindex="-1">Certified mail</h2>
+<p id="certified-message" class="admin-message" role="status" hidden></p>
+<p id="certified-empty" hidden>No Certified letters.</p>
+<ul id="certified-list"></ul>
+</section>
 <div id="columns" tabindex="-1"></div>
 <main id="admin" hidden>
 <section class="admin-section" aria-labelledby="repos-title">
@@ -131,6 +138,18 @@
 <div id="compose-actions">
 <button type="submit" id="compose-send">Send</button>
 <button type="button" id="compose-cancel">Cancel</button>
+</div>
+</form>
+</dialog>
+<dialog id="release" role="dialog" aria-modal="true" aria-labelledby="release-title">
+<h2 id="release-title"></h2>
+<form id="release-form" method="dialog">
+<label for="release-pin">PIN</label>
+<input type="password" id="release-pin" inputmode="numeric" autocomplete="off" maxlength="4" pattern="[0-9]{4}" required>
+<p id="release-message" role="alert" hidden></p>
+<div id="release-actions">
+<button type="submit" id="release-yes">Release</button>
+<button type="button" id="release-cancel">Cancel</button>
 </div>
 </form>
 </dialog>
