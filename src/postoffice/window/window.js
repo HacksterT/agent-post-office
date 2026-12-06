@@ -1750,7 +1750,9 @@
       body.append(certifiedEntry(list[index]));
     }
     document.getElementById("certified-empty").hidden = list.length > 0;
-    document.getElementById("certified-count").textContent = "Certified " + list.length;
+    const pill = document.getElementById("certified-pill");
+    pill.textContent = "Certified " + list.length;
+    pill.hidden = list.length === 0;
   }
 
   function openRelease(button, messageId, sender) {
@@ -1758,8 +1760,8 @@
     if (dialog.open) return;
     releaseOpener = button;
     releaseId = messageId;
-    document.getElementById("release-title").textContent =
-      "Release letter " + messageId + " from " + sender;
+    document.getElementById("release-letter").textContent =
+      "Letter " + messageId + " from " + sender;
     setMessage("release", "");
     document.getElementById("plate").inert = true;
     dialog.showModal();
