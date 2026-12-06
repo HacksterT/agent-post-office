@@ -15,6 +15,7 @@ import warnings
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -32,6 +33,16 @@ NO_TERMINAL = (
     "postoffice: set-pin needs a terminal: run postoffice admin set-pin yourself"
     " in a terminal\n"
 )
+LOCKOUT_LINE: dict[str, Any] = {
+    "event": "pin_lockout",
+    "message_id": None,
+    "sender": None,
+    "recipients": [],
+    "kind": None,
+    "repo": None,
+    "rules": [],
+    "count": 1,
+}
 
 
 def at(delta: timedelta = timedelta()) -> Callable[[], datetime]:
@@ -94,6 +105,33 @@ def run(capsys: pytest.CaptureFixture[str], *argv: str) -> tuple[int, str, str]:
 
 def set_pin(capsys: pytest.CaptureFixture[str]) -> tuple[int, str, str]:
     return run(capsys, "admin", "set-pin")
+
+
+def after_commit(conn: sqlite3.Connection) -> tuple[bool, int, int]:
+    """Return `conn.in_transaction` and the lockout and alert rows others see."""
+    other = db.connect()
+    try:
+        counts = [
+            other.execute(
+                "SELECT COUNT(*) FROM audit_log WHERE action = ?", (action,)
+            ).fetchone()[0]
+            for action in ("pin_lockout", "postmaster_alert")
+        ]
+    finally:
+        other.close()
+    return conn.in_transaction, counts[0], counts[1]
+
+
+@pytest.fixture
+def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Command]:
+    """Return a maker of stub alert commands, each set as the alert command."""
+
+    def make(tail: str = "") -> Command:
+        command = Command(tmp_path, tail)
+        monkeypatch.setenv(alerts.COMMAND_VAR, str(command.path))
+        return command
+
+    return make
 
 
 # --- pin.py ---------------------------------------------------------------
@@ -221,10 +259,12 @@ def test_a_lockout_raises_one_alert(conn, tmp_path, monkeypatch, postoffice_home
     monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
     alerter = alerts.Alerter(postoffice_home)
     handed: list[alerts.Alert] = []
+    seen: list[tuple[bool, int, int]] = []
     hand_in = alerter.hand_in
 
     def spy(alert: alerts.Alert) -> None:
         handed.append(alert)
+        seen.append(after_commit(conn))
         hand_in(alert)
 
     monkeypatch.setattr(alerter, "hand_in", spy)
@@ -234,13 +274,165 @@ def test_a_lockout_raises_one_alert(conn, tmp_path, monkeypatch, postoffice_home
             pin.verify(conn, WRONG, clock=at())
         for _ in range(3):
             pin.verify(conn, WRONG, clock=at(timedelta(minutes=1)))
+        assert stub.runs() == []
         alerter.dispatch()
     lockout = alerts.Alert("pin_lockout", None, None, [], None, None, [])
     assert handed == [lockout]
+    assert seen == [(False, 1, 1)]
     assert rows("postmaster_alert") == [
         (None, "postmaster_alert", None, "event=pin_lockout rules=")
     ]
     assert [line["event"] for line in stub.lines()] == ["pin_lockout"]
+    assert rows("postmaster_alert_failed") == []
+
+
+def test_a_cli_lockout_runs_the_command_once(capsys, typed, stub):
+    command = stub()
+    typed(RIGHT, RIGHT)
+    set_pin(capsys)
+    stored = settings()["pin_hash"]
+    for n in range(5):
+        prompts = typed(WRONG)
+        assert set_pin(capsys) == (1, "", "postoffice: the current PIN is wrong\n")
+        assert prompts.prompts == ["Current PIN: "]
+        assert len(command.runs()) == (1 if n == 4 else 0)
+    assert [run["argv"] for run in command.runs()] == [[str(command.path)]]
+    assert command.lines() == [LOCKOUT_LINE]
+    assert rows("postmaster_alert") == [
+        (None, "postmaster_alert", None, "event=pin_lockout rules=")
+    ]
+    assert len(rows("pin_lockout")) == 1
+    assert rows("postmaster_alert_failed") == []
+
+    until = settings()["pin_locked_until"]
+    prompts = typed(WRONG)
+    assert set_pin(capsys) == (
+        1,
+        "",
+        f"postoffice: PIN entry is locked until {until}\n",
+    )
+    assert prompts.prompts == []
+    assert len(command.runs()) == 1
+
+    salt, digest = stored.split("$")[4:]
+    for run in command.runs():
+        for text in [run["stdin"], *run["argv"]]:
+            assert salt not in text
+            assert digest not in text
+            assert RIGHT not in text
+            assert WRONG not in text
+
+
+def test_a_direct_lockout_runs_the_command_once(conn, stub):
+    command = stub()
+    store_pin(conn)
+    for _ in range(5):
+        assert pin.verify(conn, WRONG, clock=at()) is False
+    assert command.lines() == [LOCKOUT_LINE]
+    assert len(rows("postmaster_alert")) == 1
+    for _ in range(3):
+        assert pin.verify(conn, WRONG, clock=at(timedelta(minutes=1))) is False
+    assert len(command.runs()) == 1
+    assert len(rows("postmaster_alert")) == 1
+
+
+def test_the_lockout_is_delivered_after_the_commit(conn, stub, monkeypatch):
+    command = stub()
+    deliver = alerts.deliver
+    seen: list[tuple[bool, int, int]] = []
+
+    def spy(alert: alerts.Alert, home: Any) -> None:
+        seen.append(after_commit(conn))
+        deliver(alert, home)
+
+    monkeypatch.setattr(alerts, "deliver", spy)
+    store_pin(conn)
+    for _ in range(5):
+        pin.verify(conn, WRONG, clock=at())
+    assert seen == [(False, 1, 1)]
+    assert len(command.runs()) == 1
+
+
+def test_a_failed_lockout_transaction_sends_nothing(conn, stub, monkeypatch):
+    command = stub()
+    store_pin(conn)
+    for _ in range(4):
+        pin.verify(conn, WRONG, clock=at())
+
+    def broken(conn: sqlite3.Connection, alert: alerts.Alert) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(alerts, "record_alert", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        pin.verify(conn, WRONG, clock=at())
+    assert not conn.in_transaction
+    assert command.runs() == []
+    assert rows("pin_lockout") == []
+    assert rows("postmaster_alert") == []
+    assert settings()["pin_failures"] == "4"
+    assert "pin_locked_until" not in settings()
+
+
+def test_a_failing_command_leaves_the_lock_and_the_output(capsys, typed, stub):
+    command = stub("sys.exit(3)\n")
+    typed(RIGHT, RIGHT)
+    set_pin(capsys)
+    for _ in range(5):
+        typed(WRONG)
+        assert set_pin(capsys) == (1, "", "postoffice: the current PIN is wrong\n")
+    assert len(command.runs()) == 1
+    assert rows("postmaster_alert_failed") == [
+        (None, "postmaster_alert_failed", None, "exit=3")
+    ]
+    until = settings()["pin_locked_until"]
+    assert run(capsys, "admin", "pin-status") == (
+        0,
+        f"set\nlocked until {until}\n",
+        "",
+    )
+
+
+def test_the_failure_row_goes_to_the_checked_store(tmp_path, stub):
+    command = stub("sys.exit(3)\n")
+    other = db.connect(tmp_path / "other")
+    try:
+        store_pin(other)
+        for _ in range(5):
+            pin.verify(other, WRONG, clock=at())
+        failed = other.execute(
+            "SELECT detail FROM audit_log WHERE action = 'postmaster_alert_failed'"
+        ).fetchall()
+    finally:
+        other.close()
+    assert failed == [("exit=3",)]
+    assert len(command.runs()) == 1
+    assert not (tmp_path / "postoffice.db").exists()
+
+
+def test_a_delivery_error_is_swallowed(capsys, conn, stub, monkeypatch):
+    stub()
+
+    def broken(alert: alerts.Alert, home: Any) -> None:
+        raise RuntimeError("delivery broke")
+
+    monkeypatch.setattr(alerts, "deliver", broken)
+    store_pin(conn)
+    for _ in range(4):
+        pin.verify(conn, WRONG, clock=at())
+    assert pin.verify(conn, WRONG, clock=at()) is False
+    assert settings()["pin_locked_until"] == UNTIL
+    assert len(rows("postmaster_alert")) == 1
+    assert capsys.readouterr() == ("", "")
+
+
+def test_no_command_runs_nothing(conn, tmp_path):
+    command = Command(tmp_path)
+    assert alerts.COMMAND_VAR not in os.environ
+    store_pin(conn)
+    for _ in range(5):
+        pin.verify(conn, WRONG, clock=at())
+    assert command.runs() == []
+    assert len(rows("postmaster_alert")) == 1
     assert rows("postmaster_alert_failed") == []
 
 

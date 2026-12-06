@@ -3,9 +3,12 @@
 `record_alert` writes one `postmaster_alert` audit row in the caller's
 transaction, and `hand_in`, called after the caller commits, hands the alert
 to the process's running `Alerter` without touching the store;
-`server.create_app` runs the alerter in its lifespan. `raise_alert` does both
-before the caller commits, so its alert can go out for a write that later
-rolls back. The alerter runs
+`server.create_app` runs the alerter in its lifespan. `deliver`, also called
+after the commit, hands the alert to that alerter when one runs in the
+process, and otherwise runs the command once, directly, under the same rules
+but without the window, so a lockout from the CLI still alerts.
+`raise_alert` does both before the caller commits, so its alert can go out
+for a write that later rolls back. The alerter runs
 `$POSTOFFICE_ALERT_COMMAND` (an absolute path, no shell, no arguments) in a
 worker thread with one JSON line of headers on stdin, never the summary, the
 body, files or the model's reason. It sends at most one alert per
@@ -106,6 +109,27 @@ def hand_in(alert: Alert) -> None:
         alerter = _running[-1] if _running else None
     if alerter is not None:
         alerter.hand_in(alert)
+
+
+def deliver(alert: Alert, home: Path) -> None:
+    """Deliver the alert from any process. Call after the caller commits.
+
+    With a running alerter, hands the alert to it as `hand_in` does. Otherwise
+    runs the command once, now, with `count` 1, under the alerter's rules and
+    without its window; a failure row goes to the store in `home`. Does
+    nothing with `$POSTOFFICE_ALERT_COMMAND` unset or empty. Never raises.
+    """
+    with contextlib.suppress(Exception):
+        if not os.environ.get(COMMAND_VAR):
+            return
+        with _registry_lock:
+            alerter = _running[-1] if _running else None
+        if alerter is not None:
+            alerter.hand_in(alert)
+            return
+        once = Alerter(home)
+        once.hand_in(alert)
+        once.dispatch()
 
 
 def raise_alert(conn: sqlite3.Connection, alert: Alert) -> None:

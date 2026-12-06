@@ -4,10 +4,13 @@ The PIN is exactly 4 ASCII digits. Only its hash is stored, as
 `scrypt$<n>$<r>$<p>$<salt hex>$<hash hex>` under `pin_hash`. `verify` runs in
 its own write transaction, so a failure count and a lockout persist whatever
 the caller does next: 5 failures in a row lock every check for 15 minutes,
-write `pin_lockout` and raise one `pin_lockout` alert. Nothing here logs or
-prints, and no PIN, hash or salt appears in an audit row or exception text.
+write `pin_lockout` and record one `pin_lockout` alert in that transaction.
+The alert is delivered through `alerts.deliver` only after the commit, from
+whatever process made the check. Nothing here logs or prints, and no PIN,
+hash or salt appears in an audit row or exception text.
 """
 
+import contextlib
 import hashlib
 import hmac
 import re
@@ -15,6 +18,7 @@ import secrets
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import NamedTuple
 
 from postoffice import alerts, audit
@@ -89,45 +93,63 @@ def verify(conn: sqlite3.Connection, pin: str, *, clock: Clock | None = None) ->
     """Return whether `pin` is the stored PIN, counting a failure.
 
     Runs in its own BEGIN IMMEDIATE transaction and commits before returning,
-    so it raises RuntimeError on a connection with a transaction open.
+    so it raises RuntimeError on a connection with a transaction open. The
+    check that locks the PIN then delivers its alert, waiting at most the
+    alert command's limit; a failed delivery changes nothing here.
     """
     if conn.in_transaction:
         raise RuntimeError("pin.verify needs a connection with no open transaction")
     conn.execute("BEGIN IMMEDIATE")
     try:
-        result = _verify(conn, pin, (clock or now)())
+        result, lockout = _verify(conn, pin, (clock or now)())
         conn.commit()
     except BaseException:
         conn.rollback()
         raise
+    if lockout is not None:
+        with contextlib.suppress(Exception):
+            alerts.deliver(lockout, _home(conn))
     return result
 
 
-def _verify(conn: sqlite3.Connection, pin: str, current: datetime) -> bool:
+def _verify(
+    conn: sqlite3.Connection, pin: str, current: datetime
+) -> tuple[bool, alerts.Alert | None]:
+    """Return the check's result, and the lockout alert when it locked the PIN."""
     stored = _get(conn, HASH_KEY)
     if stored is None:
-        return False
+        return False, None
     locked = _get(conn, LOCKED_KEY)
     if locked is not None:
         if _later(locked, current):
-            return False
+            return False, None
         _delete(conn, LOCKED_KEY, FAILURES_KEY)
     if _matches(stored, pin):
         _delete(conn, FAILURES_KEY)
-        return True
+        return True, None
     failures = int(_get(conn, FAILURES_KEY) or 0) + 1
     audit.record(conn, None, "pin_fail", detail=f"failures={failures}")
     if failures < MAX_FAILURES:
         _put(conn, FAILURES_KEY, str(failures))
-        return False
+        return False, None
     until = _stamp(current + timedelta(minutes=LOCK_MINUTES))
     _put(conn, LOCKED_KEY, until)
     _delete(conn, FAILURES_KEY)
     audit.record(conn, None, "pin_lockout", detail=f"until={until}")
-    alerts.raise_alert(
-        conn, alerts.Alert("pin_lockout", None, None, [], None, None, [])
-    )
-    return False
+    lockout = alerts.Alert("pin_lockout", None, None, [], None, None, [])
+    alerts.record_alert(conn, lockout)
+    return False, lockout
+
+
+def _home(conn: sqlite3.Connection) -> Path:
+    """Return the data home of the connection's store: its main file's folder.
+
+    Raises ValueError for a store with no file, so nothing is written elsewhere.
+    """
+    file = conn.execute("PRAGMA database_list").fetchone()[2]
+    if not file:
+        raise ValueError("the store has no file")
+    return Path(file).parent
 
 
 def _matches(stored: str, pin: str) -> bool:
