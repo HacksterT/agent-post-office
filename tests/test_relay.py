@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any
 
 import anyio
 import pytest
@@ -31,17 +31,8 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from postoffice import auth, cli, db, events, relay, server, shim, token
-from tests.helpers import (
-    POSTOFFICE,
-    FakeClock,
-    add_repo,
-    call,
-    git_init,
-    issue,
-    mcp_session,
-    serve,
-)
+from postoffice import auth, cli, db, events, relay, server, shim
+from tests.helpers import POSTOFFICE, FakeClock, call, issue, mcp_session, serve
 
 KEY = "made-up-webhook-key-0123456789"
 TOKEN = "made-up-relay-token-0123456789"
@@ -63,19 +54,6 @@ AT = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
 UNUSABLE = f"postoffice relay: {relay.UNUSABLE}"
 BAD_SHAPE = f"postoffice relay: {relay.BAD_SHAPE}"
 BAD_URL = f"postoffice relay: {relay.BAD_URL}"
-NOT_ABSOLUTE = "postoffice relay: --repo must be an absolute path"
-TWICE = "postoffice relay: --repo names the same folder twice"
-TOO_MANY = (
-    "postoffice relay: at most 15 --repo folders: the server allows 16 streams per box"
-)
-BAD_REPOS = {
-    "not absolute": (["--repo", "relative/dir"], NOT_ABSOLUTE),
-    "named twice": (["--repo", "/x/y", "--repo", "/x/y/"], TWICE),
-    "16 folders": (
-        [arg for n in range(16) for arg in ("--repo", f"/x/repo-{n}")],
-        TOO_MANY,
-    ),
-}
 
 
 @dataclass
@@ -379,9 +357,9 @@ def test_server_naming_the_configured_url_passes(
     monkeypatch.setenv("POSTOFFICE_URL", f"{webhook.base}/mcp")
     path = write_secret(tmp_path / "s.json", secret_json(f"{webhook.base}/hook"))
     named = webhook.base.replace("http://", "http://user:pw@") + "/mcp"
-    events_url, header_sets, hook = relay.start(named, str(path), [])
+    events_url, headers, hook = relay.start(named, str(path))
     assert events_url == f"{webhook.base}/events"
-    assert header_sets == [{"Authorization": f"Bearer {TOKEN}"}]
+    assert headers == {"Authorization": f"Bearer {TOKEN}"}
     assert hook == relay.Webhook(f"{webhook.base}/hook", KEY, "bearer")
     out = capsys.readouterr()
     assert (out.out, out.err) == ("", "")
@@ -402,140 +380,6 @@ def test_no_token_exits_2_naming_the_box(
     assert security_log.read_text() == "called\n"
     assert webhook.hits == []
     assert_clean(line, str(path), webhook.base)
-
-
-def fail_if_called(*args: object, **kwargs: object) -> NoReturn:
-    pytest.fail("called before the --repo refusal")
-
-
-@pytest.mark.parametrize("case", list(BAD_REPOS))
-def test_bad_repo_exits_2_before_the_secret_file_token_or_git(
-    case, tmp_path, webhook, capsys, monkeypatch, security_log
-):
-    monkeypatch.setenv("POSTOFFICE_BOX", "grok")
-    monkeypatch.setenv("POSTOFFICE_TOKEN", TOKEN)
-    monkeypatch.setenv("POSTOFFICE_URL", f"{webhook.base}/mcp")
-    monkeypatch.setattr(token, "load_token", fail_if_called)
-    monkeypatch.setattr(shim, "git", fail_if_called)
-    # A missing secret file would fail its own check, so reaching it would show.
-    path = tmp_path / "missing-secret.json"
-    argv, expected = BAD_REPOS[case]
-    line = refused(capsys, ["--secret-file", str(path), *argv])
-    assert line == expected
-    assert not security_log.exists()
-    assert webhook.hits == []
-    assert_clean(line, str(path), webhook.base)
-
-
-@pytest.mark.parametrize(
-    "case, expected",
-    [
-        (
-            "troy",
-            (
-                "postoffice relay: refusing the troy box: the relay never relays"
-                " troy's mail"
-            ),
-        ),
-        (
-            "other server",
-            "postoffice relay: refusing --server: it is not the configured server URL",
-        ),
-        (
-            "off this machine",
-            "postoffice relay: refusing to send the token to a server off this machine",
-        ),
-        ("unusable secret file", NOT_ABSOLUTE),
-    ],
-)
-def test_repo_refusal_order(case, expected, tmp_path, webhook, capsys, monkeypatch):
-    monkeypatch.setenv("POSTOFFICE_BOX", "troy" if case == "troy" else "grok")
-    monkeypatch.setenv("POSTOFFICE_TOKEN", TOKEN)
-    base = "http://192.0.2.1:7311" if case == "off this machine" else webhook.base
-    monkeypatch.setenv("POSTOFFICE_URL", f"{base}/mcp")
-    monkeypatch.setattr(token, "load_token", fail_if_called)
-    monkeypatch.setattr(shim, "git", fail_if_called)
-    path = tmp_path / "s.json"
-    if case == "unusable secret file":
-        write_secret(path, secret_json(f"{webhook.base}/hook"), 0o644)
-    else:
-        write_secret(path, secret_json(f"{webhook.base}/hook"))
-    argv = ["--secret-file", str(path), "--repo", "relative/dir"]
-    if case == "other server":
-        argv += ["--server", "http://127.0.0.1:1/mcp"]
-    assert refused(capsys, argv) == expected
-    assert webhook.hits == []
-
-
-def test_15_repos_give_16_header_sets(tmp_path, webhook, capsys, monkeypatch):
-    monkeypatch.setenv("POSTOFFICE_BOX", "grok")
-    monkeypatch.setenv("POSTOFFICE_TOKEN", TOKEN)
-    monkeypatch.setenv("POSTOFFICE_URL", f"{webhook.base}/mcp")
-    path = write_secret(tmp_path / "s.json", secret_json(f"{webhook.base}/hook"))
-    repos = [str(tmp_path / f"missing-{n}") for n in range(15)]
-    _, header_sets, _ = relay.start(None, str(path), repos)
-    assert len(header_sets) == 16
-    assert header_sets[0] == {"Authorization": f"Bearer {TOKEN}"}
-    out = capsys.readouterr()
-    assert (out.out, out.err) == ("", "")
-    assert webhook.hits == []
-
-
-def test_repo_headers_come_from_the_shim(tmp_path, webhook, capsys, monkeypatch):
-    monkeypatch.setenv("POSTOFFICE_BOX", "grok")
-    monkeypatch.setenv("POSTOFFICE_TOKEN", TOKEN)
-    monkeypatch.setenv("POSTOFFICE_URL", f"{webhook.base}/mcp")
-    path = write_secret(tmp_path / "s.json", secret_json(f"{webhook.base}/hook"))
-    checkout = git_init(tmp_path / "demo")
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    top = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=checkout,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
-    _, header_sets, _ = relay.start(None, str(path), [str(checkout), str(plain)])
-    bearer = {"Authorization": f"Bearer {TOKEN}"}
-    assert header_sets == [bearer, {**bearer, shim.REPO_PATH_HEADER: top}, bearer]
-    out = capsys.readouterr()
-    assert (out.out, out.err) == ("", "")
-
-
-def test_max_repos_leaves_one_stream_for_untagged_mail():
-    assert relay.MAX_REPOS == events.MAX_STREAMS_PER_BOX - 1
-
-
-def test_stderr_says_connected_only_when_every_stream_is_open(capsys):
-    def err() -> str:
-        text: str = capsys.readouterr().err
-        return text
-
-    streams = relay.Streams(3)
-    streams.opened()
-    streams.opened()
-    assert err() == ""
-    streams.opened()
-    assert err() == "postoffice relay: connected\n"
-    streams.ended()
-    assert err() == "postoffice relay: stream lost\n"
-    streams.ended()
-    assert err() == ""
-    streams.opened()
-    assert err() == ""
-    streams.opened()
-    assert err() == "postoffice relay: connected\n"
-    one = relay.Streams(1)
-    one.opened()
-    one.ended()
-    one.opened()
-    assert err() == (
-        "postoffice relay: connected\n"
-        "postoffice relay: stream lost\n"
-        "postoffice relay: connected\n"
-    )
-    assert capsys.readouterr().out == ""
 
 
 # The collapse window
@@ -718,7 +562,7 @@ async def test_held_post_goes_out_at_window_end(tmp_path, webhook, capsys, monke
         tasks.start_soon(
             relay.Relay(hook, "grok").run,
             f"{webhook.base}/events",
-            [{"Authorization": f"Bearer {TOKEN}"}],
+            {"Authorization": f"Bearer {TOKEN}"},
         )
         [first] = await wait_hits(webhook, "/hook", 1)
         assert json.loads(first.body)["count"] == 1
@@ -752,14 +596,12 @@ def add_grok(capsys: pytest.CaptureFixture[str]) -> str:
     return issue("grok")
 
 
-async def send_to_grok(
-    url: str, summary: str, body: str, to: str = "grok"
-) -> dict[str, Any]:
+async def send_to_grok(url: str, summary: str, body: str) -> dict[str, Any]:
     async with mcp_session(url, issue("claude_code")) as (session, _):
         return await call(
             session,
             "send",
-            {"to": to, "summary": summary, "parts": [{"text": body}]},
+            {"to": "grok", "summary": summary, "parts": [{"text": body}]},
         )
 
 
@@ -821,115 +663,6 @@ async def test_end_to_end_one_send_one_post(url, tmp_path, webhook, capsys):
     assert_clean(err, grok_token, str(path), hook, url)
 
 
-def demo_checkout(tmp_path: Path) -> Path:
-    checkout = git_init(tmp_path / "demo")
-    add_repo("demo", checkout)
-    return checkout
-
-
-def relay_env(grok_token: str, url: str) -> dict[str, str]:
-    return {
-        **os.environ,
-        "POSTOFFICE_BOX": "grok",
-        "POSTOFFICE_TOKEN": grok_token,
-        "POSTOFFICE_URL": f"{url}/mcp",
-    }
-
-
-async def wait_connected(stderr_path: Path) -> None:
-    with anyio.fail_after(20):
-        while b"connected" not in stderr_path.read_bytes():
-            await anyio.sleep(0.05)
-
-
-@pytest.mark.anyio
-async def test_end_to_end_tagged_send_wakes_the_agent(url, tmp_path, webhook, capsys):
-    checkout = demo_checkout(tmp_path)
-    grok_token = add_grok(capsys)
-    hook = f"{webhook.base}/hook"
-    path = write_secret(tmp_path / "relay-secret.json", secret_json(hook))
-    stdout_path = tmp_path / "relay-stdout.log"
-    stderr_path = tmp_path / "relay-stderr.log"
-    argv = [POSTOFFICE, "relay", "--secret-file", str(path), "--repo", str(checkout)]
-    env = relay_env(grok_token, url)
-    with relay_process(argv, env, stdout_path, stderr_path) as process:
-        await wait_connected(stderr_path)
-        sent = await send_to_grok(
-            url, "MARKER-SUMMARY-5d1e", "MARKER-BODY-0b7a", to="grok@demo"
-        )
-        [hit] = await wait_hits(webhook, "/hook", 1, 20)
-        await anyio.sleep(1)
-        assert process.poll() is None
-    assert len(webhook.paths("/hook")) == 1
-    payload = json.loads(hit.body)
-    assert set(payload) == PAYLOAD_KEYS
-    assert payload["repo_id"] == "demo"
-    assert payload["message_id"] == sent["message_id"]
-    assert payload["count"] == 1
-    request_text = hit.body.decode() + json.dumps(hit.headers)
-    for marker in ("MARKER-SUMMARY-5d1e", "MARKER-BODY-0b7a", grok_token):
-        assert marker not in request_text
-    assert stdout_path.read_bytes() == b""
-    err = stderr_path.read_text()
-    assert err == "postoffice relay: connected\n"
-    assert_clean(err, grok_token, str(path), hook, url, str(checkout))
-
-
-@pytest.mark.anyio
-async def test_end_to_end_untagged_send_with_repo_streams_one_post(
-    url, tmp_path, webhook, capsys
-):
-    checkout = demo_checkout(tmp_path)
-    grok_token = add_grok(capsys)
-    hook = f"{webhook.base}/hook"
-    path = write_secret(tmp_path / "relay-secret.json", secret_json(hook))
-    stdout_path = tmp_path / "relay-stdout.log"
-    stderr_path = tmp_path / "relay-stderr.log"
-    argv = [POSTOFFICE, "relay", "--secret-file", str(path), "--repo", str(checkout)]
-    env = relay_env(grok_token, url)
-    with relay_process(argv, env, stdout_path, stderr_path) as process:
-        await wait_connected(stderr_path)
-        sent = await send_to_grok(url, "MARKER-SUMMARY-c4a9", "MARKER-BODY-e83f")
-        [hit] = await wait_hits(webhook, "/hook", 1, 20)
-        await anyio.sleep(1)
-        assert process.poll() is None
-    assert len(webhook.paths("/hook")) == 1
-    payload = json.loads(hit.body)
-    assert set(payload) == PAYLOAD_KEYS
-    assert payload["repo_id"] is None
-    assert payload["message_id"] == sent["message_id"]
-    assert payload["count"] == 1
-    request_text = hit.body.decode() + json.dumps(hit.headers)
-    for marker in ("MARKER-SUMMARY-c4a9", "MARKER-BODY-e83f", grok_token):
-        assert marker not in request_text
-    assert stdout_path.read_bytes() == b""
-    err = stderr_path.read_text()
-    assert err == "postoffice relay: connected\n"
-    assert_clean(err, grok_token, str(path), hook, url, str(checkout))
-
-
-@pytest.mark.anyio
-async def test_end_to_end_without_repo_tagged_mail_is_not_pushed(
-    url, tmp_path, webhook, capsys
-):
-    demo_checkout(tmp_path)
-    grok_token = add_grok(capsys)
-    hook = f"{webhook.base}/hook"
-    path = write_secret(tmp_path / "relay-secret.json", secret_json(hook))
-    stdout_path = tmp_path / "relay-stdout.log"
-    stderr_path = tmp_path / "relay-stderr.log"
-    argv = [POSTOFFICE, "relay", "--secret-file", str(path)]
-    env = relay_env(grok_token, url)
-    with relay_process(argv, env, stdout_path, stderr_path) as process:
-        await wait_connected(stderr_path)
-        await send_to_grok(url, "tagged", "body", to="grok@demo")
-        await anyio.sleep(2)
-        assert process.poll() is None
-    assert webhook.paths("/hook") == []
-    assert stdout_path.read_bytes() == b""
-    assert stderr_path.read_text() == "postoffice relay: connected\n"
-
-
 @pytest.mark.anyio
 async def test_failing_webhook_is_retried_twice_then_dropped(
     url, tmp_path, webhook, capsys, monkeypatch
@@ -942,7 +675,7 @@ async def test_failing_webhook_is_retried_twice_then_dropped(
     monkeypatch.setenv("POSTOFFICE_URL", f"{url}/mcp")
     hook = f"{webhook.base}/hook"
     path = write_secret(tmp_path / "relay-secret.json", secret_json(hook, "hmac-v2"))
-    events_url, headers, target = relay.start(None, str(path), [])
+    events_url, headers, target = relay.start(None, str(path))
     stderr = Stderr(capsys)
     async with anyio.create_task_group() as tasks:
         tasks.start_soon(relay.Relay(target, "grok").run, events_url, headers)
@@ -1000,7 +733,7 @@ async def test_revoke_ends_the_stream_and_reconnects_with_backoff(
         monkeypatch.setenv("POSTOFFICE_URL", f"{url}/mcp")
         hook = f"{webhook.base}/hook"
         path = write_secret(tmp_path / "relay-secret.json", secret_json(hook))
-        events_url, headers, target = relay.start(None, str(path), [])
+        events_url, headers, target = relay.start(None, str(path))
         stderr = Stderr(capsys)
         ended = False
 

@@ -1018,14 +1018,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="JSON file with the webhook url, key and auth (bearer or hmac-v2);"
         " a regular file you own at mode 0600",
     )
-    cmd.add_argument(
-        "--repo",
-        action="append",
-        default=[],
-        metavar="PATH",
-        help="absolute path of a checkout of a registered repo whose tagged mail"
-        " the relay should also push; repeat for more repos",
-    )
     return parser
 
 
