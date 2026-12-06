@@ -530,7 +530,9 @@
       addField(fields, "Task state", asText(message.task_state));
     }
     addField(fields, "Thread", asText(message.thread_id));
-    addField(fields, "In reply to", asText(message.in_reply_to));
+    if (message.in_reply_to != null) {
+      addField(fields, "In reply to", asText(message.in_reply_to));
+    }
     addField(fields, "Sent", absoluteTime(message.created_at));
     addField(fields, "Message id", asText(message.message_id));
     body.append(fields);
