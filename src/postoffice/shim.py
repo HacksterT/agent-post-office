@@ -46,7 +46,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.stdio import stdio_server
-from mcp.shared._httpx_utils import MCP_DEFAULT_TIMEOUT, create_mcp_http_client
+from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
 from mcp.shared.message import SessionMessage
 from mcp.types import (
     CallToolResult,
@@ -188,6 +188,21 @@ def strip_userinfo(remote: str) -> str:
     if at == -1:
         return remote
     return scheme + sep + rest[at + 1 :]
+
+
+def http_client(
+    headers: dict[str, str] | None = None, timeout: httpx.Timeout | None = None
+) -> httpx.AsyncClient:
+    """Return the HTTP client for a request to the post office server.
+
+    It matches the MCP SDK's own client factory (its default timeout,
+    no redirects) but sets `trust_env=False`: proxy variables such as
+    `HTTP_PROXY` and `ALL_PROXY`, and other environment settings, are
+    ignored, so the bearer token goes straight to the configured server.
+    """
+    if timeout is None:
+        timeout = httpx.Timeout(MCP_DEFAULT_TIMEOUT, read=MCP_DEFAULT_SSE_READ_TIMEOUT)
+    return httpx.AsyncClient(headers=headers, timeout=timeout, trust_env=False)
 
 
 def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
@@ -394,7 +409,7 @@ class Upstream:
         try:
             with contextlib.suppress(Exception):
                 async with (
-                    create_mcp_http_client(headers=self.headers) as http,
+                    http_client(headers=self.headers) as http,
                     streamable_http_client(self.url, http_client=http) as (
                         read,
                         write,
@@ -706,7 +721,7 @@ async def follow_events(
         opened = False
         with contextlib.suppress(Exception):
             async with (
-                create_mcp_http_client(headers=headers, timeout=timeout) as http,
+                http_client(headers=headers, timeout=timeout) as http,
                 http.stream("GET", url) as response,
             ):
                 if response.status_code == 200:
