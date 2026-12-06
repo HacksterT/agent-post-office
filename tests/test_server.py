@@ -173,6 +173,27 @@ def test_inactive_box_token_is_401_with_one_auth_fail_row(url):
     assert_auth_fail(url, token)
 
 
+def credential_rows() -> list[Any]:
+    conn = db.connect()
+    try:
+        return conn.execute("SELECT * FROM credentials ORDER BY token_hash").fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.mark.anyio
+async def test_deactivated_box_token_works_again_after_reactivate(url):
+    token = issue("claude_desktop")
+    issued = credential_rows()
+    assert cli.main(["admin", "deactivate-box", "claude_desktop"]) == 0
+    assert_auth_fail(url, token)
+
+    assert cli.main(["admin", "reactivate-box", "claude_desktop"]) == 0
+    async with mcp_session(url, token) as (session, _):
+        assert (await call(session, "whoami"))["box_id"] == "claude_desktop"
+    assert credential_rows() == issued
+
+
 AUTH_FAIL_DETAIL = re.compile(
     r"hash=[0-9a-f]{8}( suppressed=[0-9]+)?|cap=[0-9]+ suppressed=[0-9]+"
 )

@@ -397,6 +397,36 @@ def reactivate_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     return 0
 
 
+def boxes(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    rows = admin.list_boxes(conn)
+    audit.record(conn, None, "admin_boxes", detail=f"count={len(rows)}")
+    for box in rows:
+        status = "active" if box.active else "inactive"
+        print(f"{box.box_id}\t{box.display_name}\t{status}\t{box.live_credentials}")
+    return 0
+
+
+def deactivate_box(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id: str = args.box_id
+    admin.deactivate_box(conn, box_id)
+    audit.record(conn, None, "admin_deactivate_box", detail=f"box={box_id}")
+    print(f"deactivated box {box_id}")
+    if box_id == window.SENDER:
+        print(
+            "warning: the post office window can't send as troy until you run"
+            " postoffice admin reactivate-box troy"
+        )
+    return 0
+
+
+def reactivate_box(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id: str = args.box_id
+    admin.reactivate_box(conn, box_id)
+    audit.record(conn, None, "admin_reactivate_box", detail=f"box={box_id}")
+    print(f"reactivated box {box_id}")
+    return 0
+
+
 def loopback_only(host: str) -> bool:
     """Return whether `host` is a loopback host; print the refusal when not."""
     if host in LOOPBACK_HOSTS:
@@ -631,6 +661,23 @@ def build_parser() -> argparse.ArgumentParser:
     cmd = commands.add_parser("reactivate-repo", help="make an inactive repo active")
     cmd.add_argument("repo_id")
     cmd.set_defaults(handler=reactivate_repo)
+
+    cmd = commands.add_parser(
+        "boxes", help="list boxes with their status and live credentials"
+    )
+    cmd.set_defaults(handler=boxes)
+
+    cmd = commands.add_parser(
+        "deactivate-box", help="cut a box off; its tokens get 401 until reactivated"
+    )
+    cmd.add_argument("box_id")
+    cmd.set_defaults(handler=deactivate_box)
+
+    cmd = commands.add_parser(
+        "reactivate-box", help="make an inactive box active; its tokens work again"
+    )
+    cmd.add_argument("box_id")
+    cmd.set_defaults(handler=reactivate_box)
 
     cmd = groups.add_parser("serve", help="run the MCP server on localhost")
     cmd.add_argument(
