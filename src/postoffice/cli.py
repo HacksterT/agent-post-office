@@ -27,7 +27,6 @@ from postoffice import (
     config,
     db,
     hook,
-    ids,
     server,
     shim,
     token,
@@ -319,65 +318,37 @@ def tokens(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 
 def add_box(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     box_id: str = args.box_id
-    if not ids.valid_name(box_id):
-        raise Refused(f"invalid box id: {box_id}")
-    if conn.execute("SELECT 1 FROM boxes WHERE box_id = ?", (box_id,)).fetchone():
-        raise Refused(f"box already exists: {box_id}")
-    conn.execute(
-        "INSERT INTO boxes (box_id, display_name, notify_kind, active)"
-        " VALUES (?, ?, 'none', 1)",
-        (box_id, args.name),
-    )
+    admin.add_box(conn, box_id, args.name)
     audit.record(conn, None, "admin_add_box", detail=f"box={box_id}")
     print(f"added box {box_id}")
     return 0
 
 
 def add_repo(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
-    repo_id: str = args.repo_id
-    if not ids.valid_name(repo_id):
-        raise Refused(f"invalid repo id: {repo_id}")
-    if not os.path.isabs(args.path):
-        raise Refused(f"repo path must be absolute: {args.path}")
-    path = os.path.normpath(args.path)
-    row = conn.execute(
-        "SELECT active FROM repos WHERE repo_id = ?", (repo_id,)
-    ).fetchone()
-    if row is not None and not row[0]:
-        raise Refused(
-            f"repo {repo_id} exists but is inactive; reactivate it with"
-            f" postoffice admin reactivate-repo {repo_id}"
-        )
-    if row is not None:
-        raise Refused(f"repo already exists: {repo_id}")
-    row = conn.execute(
-        "SELECT repo_id, active FROM repos WHERE path = ?", (path,)
-    ).fetchone()
-    if row is not None and not row[1]:
-        raise Refused(
-            f"path {path} is registered to inactive repo {row[0]}; reactivate it"
-            f" with postoffice admin reactivate-repo {row[0]}"
-        )
-    if row is not None:
-        raise Refused(f"path {path} is already registered as {row[0]}")
-    remote = None if args.remote is None else shim.strip_userinfo(args.remote)
-    conn.execute(
-        "INSERT INTO repos (repo_id, path, remote, description) VALUES (?, ?, ?, ?)",
-        (repo_id, path, remote, args.description),
-    )
+    """Register a repo; without an id, derive it and the remote from the path."""
+    repo_id: str | None = args.repo_id
+    remote: str | None = args.remote
+    if repo_id is None:
+        if not os.path.isabs(args.path):
+            raise Refused(f"repo path must be absolute: {args.path}")
+        repo_id = admin.derive_repo_id(os.path.basename(os.path.normpath(args.path)))
+        if remote is None:
+            remote = admin.origin_remote(args.path)
+    path = admin.add_repo(conn, repo_id, args.path, remote, args.description)
     audit.record(conn, None, "admin_add_repo", detail=f"repo={repo_id}")
     print(f"added repo {repo_id} at {path}")
     return 0
 
 
 def repos(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
-    rows = conn.execute(
-        "SELECT repo_id, path, remote, description, active FROM repos ORDER BY repo_id"
-    ).fetchall()
+    rows = admin.list_repos(conn)
     audit.record(conn, None, "admin_repos", detail=f"count={len(rows)}")
-    for repo_id, path, remote, description, active in rows:
-        status = "active" if active else "inactive"
-        print(f"{repo_id}\t{path}\t{remote or ''}\t{description or ''}\t{status}")
+    for repo in rows:
+        status = "active" if repo.active else "inactive"
+        print(
+            f"{repo.repo_id}\t{repo.path}\t{repo.remote or ''}"
+            f"\t{repo.description or ''}\t{status}"
+        )
     return 0
 
 
@@ -643,7 +614,12 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.set_defaults(handler=add_box)
 
     cmd = commands.add_parser("add-repo", help="register a repo")
-    cmd.add_argument("repo_id")
+    cmd.add_argument(
+        "repo_id",
+        nargs="?",
+        help="repo id (default: derived from the folder name, with the remote"
+        " from its origin)",
+    )
     cmd.add_argument("--path", required=True, help="absolute path")
     cmd.add_argument("--remote", help="git remote URL")
     cmd.add_argument("--description", help="short description")
