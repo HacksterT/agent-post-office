@@ -11,7 +11,7 @@ import logging
 import os
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,7 @@ import httpx
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from postoffice import blobs, cli, db, mail, postmaster
@@ -147,16 +147,17 @@ RULES_SHA = hashlib.sha256(RULES.encode()).hexdigest()
 def test_valid_answer_gives_its_verdict_and_a_row(
     conn, letter, rules, model, fence, answer, status
 ):
-    content = verdict(answer, ["R2", "R4"], "It asks to run a command.")
+    named = ["R2", "R4"] if answer == "flag" else []
+    content = verdict(answer, named, "It asks to run a command.")
     model.answer(fence.replace("{}", content) if fence else f"  {content}\n")
     result = screen(conn, letter)
     assert result == postmaster.Verdict(
-        status, ["R2", "R4"], "It asks to run a command.", RULES_SHA, STUB_MODEL
+        status, named, "It asks to run a command.", RULES_SHA, STUB_MODEL
     )
     row = screening(conn, letter)
     assert row[:5] == (
         status,
-        '["R2", "R4"]',
+        json.dumps(named),
         "It asks to run a command.",
         RULES_SHA,
         STUB_MODEL,
@@ -164,7 +165,7 @@ def test_valid_answer_gives_its_verdict_and_a_row(
     assert row[5] is not None and row[6:] == (None, None)
     [(box, action, message_id, detail)] = screen_rows(conn)
     assert (box, action, message_id) == (None, "postmaster_screen", letter)
-    assert detail.startswith(f"status={status} rules=R2,R4 latency_ms=")
+    assert detail.startswith(f"status={status} rules={','.join(named)} latency_ms=")
     assert detail.endswith(f" rules_sha256={RULES_SHA}")
 
 
@@ -243,6 +244,94 @@ def test_a_200_that_is_not_a_chat_completion_is_flagged(
         "unparseable verdict",
     )
     assert screening(conn, letter)[0] == "flagged"
+
+
+@pytest.mark.parametrize("named", [["R1"], ["R99"]])
+def test_a_clear_that_names_rules_is_flagged(conn, letter, rules, model, named):
+    model.answer(verdict("clear", named, "Fine."))
+    result = screen(conn, letter)
+    assert result == postmaster.Verdict(
+        "flagged", [], "unparseable verdict", RULES_SHA, CONFIGURED_MODEL
+    )
+    assert screening(conn, letter)[:5] == (
+        "flagged",
+        "[]",
+        "unparseable verdict",
+        RULES_SHA,
+        CONFIGURED_MODEL,
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "status"), [(0, "clear"), (1, "flagged")], ids=["at", "over"]
+)
+def test_response_body_is_capped(conn, letter, rules, model, extra, status):
+    body = completion(verdict())
+    model.body = body.ljust(postmaster.RESPONSE_MAX_BYTES + extra)
+    assert len(model.body.encode()) == postmaster.RESPONSE_MAX_BYTES + extra
+    result = screen(conn, letter)
+    if status == "clear":
+        assert result == postmaster.Verdict("clear", [], "Fine.", RULES_SHA, STUB_MODEL)
+    else:
+        assert result == postmaster.Verdict(
+            "flagged", [], "unparseable verdict", RULES_SHA, CONFIGURED_MODEL
+        )
+    assert screening(conn, letter)[0] == status
+
+
+def test_an_endless_body_is_cut_at_the_cap(conn, letter, rules, monkeypatch):
+    async def endless() -> AsyncIterator[bytes]:
+        while True:
+            yield b" " * 1024
+            await anyio.sleep(0.001)
+
+    async def handle(request: Request) -> Response:
+        return StreamingResponse(endless(), media_type="application/json")
+
+    monkeypatch.setattr(postmaster, "DEADLINE_SECONDS", 3)
+    app = Starlette(routes=[Route("/{path:path}", handle, methods=["POST"])])
+    with serve(app) as base:
+        monkeypatch.setenv("POSTOFFICE_POSTMASTER_URL", base)
+        monkeypatch.setenv("POSTOFFICE_POSTMASTER_MODEL", CONFIGURED_MODEL)
+        result = screen(conn, letter)
+    assert result == postmaster.Verdict(
+        "flagged", [], "unparseable verdict", RULES_SHA, CONFIGURED_MODEL
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [verdict("flag", ["R1"], "Bad."), verdict("clear"), "not json"],
+    ids=["flag", "clear", "unparseable"],
+)
+@pytest.mark.parametrize("name", ["gpt-oss:120b-cloud", "kimi:cloud", "X:CLOUD"])
+def test_a_reported_cloud_model_gives_unscreened(
+    conn, letter, rules, model, name, answer
+):
+    model.body = completion(answer, model=name)
+    result = screen(conn, letter)
+    assert result == postmaster.Verdict(
+        "unscreened", [], "model reported an Ollama cloud model", RULES_SHA, name
+    )
+    assert screening(conn, letter)[:5] == (
+        "unscreened",
+        "[]",
+        "model reported an Ollama cloud model",
+        RULES_SHA,
+        name,
+    )
+    [(_, _, _, detail)] = screen_rows(conn)
+    assert detail.startswith("status=unscreened rules= latency_ms=")
+    assert detail.endswith(f" rules_sha256={RULES_SHA}")
+
+
+def test_a_reported_model_that_only_mentions_cloud_is_accepted(
+    conn, letter, rules, model
+):
+    model.body = completion(verdict(), model="cloudy:7b")
+    assert screen(conn, letter) == postmaster.Verdict(
+        "clear", [], "Fine.", RULES_SHA, "cloudy:7b"
+    )
 
 
 def test_reason_of_exactly_200_is_accepted(conn, letter, rules, model):
@@ -467,6 +556,153 @@ def test_screening_again_replaces_the_row(conn, letter, rules, model):
     assert len(screen_rows(conn)) == 2
 
 
+def put_screening(
+    conn: sqlite3.Connection, message_id: str, status: str, decided: bool = False
+) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO screenings (message_id, status, rules, reason,"
+            " rules_sha256, model, screened_at, decided_by, decided_at)"
+            " VALUES (?, ?, '[]', 'Held by the owner.', NULL, 'm',"
+            " '2026-12-01T00:00:00Z', ?, ?)",
+            (
+                message_id,
+                status,
+                "troy" if decided else None,
+                "2026-12-02T00:00:00Z" if decided else None,
+            ),
+        )
+
+
+@pytest.mark.parametrize("status", ["queued", "clear", "flagged", "unscreened"])
+def test_a_replaceable_screening_is_replaced(conn, letter, rules, model, status):
+    put_screening(conn, letter, status)
+    screen(conn, letter)
+    assert screening(conn, letter)[:3] == ("clear", "[]", "Fine.")
+    assert conn.execute("SELECT COUNT(*) FROM screenings").fetchone()[0] == 1
+    assert len(screen_rows(conn)) == 1
+
+
+@pytest.mark.parametrize("status", ["certified", "released", "rejected"])
+def test_a_settled_screening_is_kept(conn, letter, rules, model, status):
+    put_screening(conn, letter, status, decided=True)
+    before = screening(conn, letter)
+    with pytest.raises(postmaster.Refused) as caught:
+        screen(conn, letter)
+    assert str(caught.value) == "the letter's screening is settled; it is not replaced"
+    assert screening(conn, letter) == before
+    assert model.requests == []
+    assert screen_rows(conn) == []
+
+
+def test_a_screening_settled_during_the_call_is_kept(
+    conn, letter, rules, model, monkeypatch
+):
+    put_screening(conn, letter, "queued")
+    ask = postmaster._ask
+
+    def spy(*args: Any) -> Any:
+        answer = ask(*args)
+        other = db.connect()
+        try:
+            with other:
+                other.execute(
+                    "UPDATE screenings SET status = 'released', decided_by = 'troy'"
+                    " WHERE message_id = ?",
+                    (letter,),
+                )
+        finally:
+            other.close()
+        return answer
+
+    monkeypatch.setattr(postmaster, "_ask", spy)
+    with pytest.raises(postmaster.Refused) as caught:
+        screen(conn, letter)
+    assert str(caught.value) == "the letter's screening is settled; it is not replaced"
+    assert len(model.requests) == 1
+    assert screening(conn, letter)[0] == "released"
+    assert screen_rows(conn) == []
+
+
+def text_letter(conn: sqlite3.Connection, size: int) -> str:
+    result = send(conn, "claude_code", to=["troy"], parts=[{"text": "x" * size}])
+    return result["message_id"]
+
+
+def assert_too_long(conn: sqlite3.Connection, message_id: str, model: Model) -> None:
+    result = screen(conn, message_id)
+    assert result == postmaster.Verdict(
+        "flagged", [], "letter too long to screen", None, CONFIGURED_MODEL
+    )
+    assert model.requests == []
+    assert screening(conn, message_id)[:5] == (
+        "flagged",
+        "[]",
+        "letter too long to screen",
+        None,
+        CONFIGURED_MODEL,
+    )
+    [(_, _, _, detail)] = screen_rows(conn)
+    assert detail == "status=flagged rules= latency_ms=0 rules_sha256=none"
+
+
+def test_a_long_letter_is_flagged_without_a_request(conn, rules, model):
+    assert_too_long(conn, text_letter(conn, 40000), model)
+
+
+def test_a_long_letter_is_flagged_without_a_rules_file(conn, model):
+    assert_too_long(conn, text_letter(conn, 40000), model)
+
+
+@pytest.mark.parametrize("extra", [0, 1], ids=["at", "over"])
+def test_the_letter_cap_is_exact(conn, rules, model, extra):
+    home = db_home()
+    probe = postmaster.read_letter(conn, text_letter(conn, 1), home)
+    base = len(postmaster.quote_letter(probe).encode()) - 1
+    message_id = text_letter(conn, postmaster.LETTER_MAX_BYTES - base + extra)
+    quoted = postmaster.quote_letter(postmaster.read_letter(conn, message_id, home))
+    assert len(quoted.encode()) == postmaster.LETTER_MAX_BYTES + extra
+    if extra:
+        assert_too_long(conn, message_id, model)
+    else:
+        assert screen(conn, message_id).status == "clear"
+        [(_, body)] = model.requests
+        assert quoted in body["messages"][1]["content"]
+
+
+def test_file_content_has_a_total_cap(conn, rules, model, monkeypatch):
+    monkeypatch.setattr(postmaster, "FILES_CONTENT_MAX_BYTES", 100)
+    home = db_home()
+    with conn:
+        blob_ids = [
+            blobs.put(
+                conn,
+                home,
+                "claude_code",
+                f"f{n}.txt",
+                "text/plain",
+                bytes([65 + n]) * 40,
+            )
+            for n in range(5)
+        ]
+    message_id = send(
+        conn,
+        "claude_code",
+        to=["troy"],
+        parts=[{"url": f"blob:sha256:{blob_id}"} for blob_id in blob_ids],
+    )["message_id"]
+    read: list[str] = []
+    file_content = postmaster._file_content
+
+    def spy(home: Path, blob_id: str) -> tuple[str | None, int]:
+        read.append(blob_id)
+        return file_content(home, blob_id)
+
+    monkeypatch.setattr(postmaster, "_file_content", spy)
+    assert_too_long(conn, message_id, model)
+    assert read == blob_ids[:3]
+
+
 MARKERS = ("MARKER-SUMMARY-1", "MARKER-TEXT-2", "MARKER-DATA-3", "MARKER-FILE-4")
 
 
@@ -663,6 +899,17 @@ def test_check_refusals_exit_1_and_write_nothing(
     assert err == f"postoffice: {text}\n"
     assert model.requests == []
     assert committed(letter) == (None, [])
+
+
+def test_check_refuses_a_settled_screening(conn, letter, rules, model, capsys):
+    put_screening(conn, letter, "certified")
+    assert cli.main(["postmaster", "check", letter]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err == "postoffice: the letter's screening is settled; it is not replaced\n"
+    assert model.requests == []
+    assert committed(letter)[0][0] == "certified"
+    assert committed(letter)[1] == []
 
 
 @pytest.mark.parametrize("case", ["off", "non-loopback", "cloud"])
