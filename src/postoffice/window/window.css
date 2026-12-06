@@ -228,7 +228,10 @@ body {
 .clip,
 .task-stamp,
 .admin-stamp,
-.task-state {
+.task-state,
+.flag-mark,
+.flag-rules,
+.unscreened-mark {
   display: inline-block;
   margin-right: 0.35rem;
 }
@@ -258,6 +261,28 @@ body {
   color: var(--stamp-red);
   font-weight: bold;
   letter-spacing: 0.08em;
+}
+
+.flag-mark {
+  padding: 0 0.3rem;
+  border: 2px solid var(--stamp-red);
+  background: var(--paper);
+  color: var(--stamp-red);
+  font-weight: bold;
+  letter-spacing: 0.08em;
+}
+
+.flag-rules {
+  color: var(--stamp-red);
+  font-weight: bold;
+}
+
+.unscreened-mark {
+  padding: 0 0.3rem;
+  border: 1px dashed var(--brass);
+  background: var(--paper);
+  color: var(--ink);
+  font-style: italic;
 }
 
 .handled-mark {

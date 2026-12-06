@@ -36,6 +36,7 @@ HEADER_KEYS = {
     "acked_at",
     "notified_at",
     "has_files",
+    "screening",
 }
 MESSAGE_KEYS = {
     "message_id",
@@ -54,6 +55,7 @@ MESSAGE_KEYS = {
     "parts",
     "deliveries",
     "thread",
+    "screening",
 }
 
 
@@ -67,6 +69,8 @@ class Seeded:
     file_id: str
     blob_id: str
     reply: str
+    flagged: str
+    unscreened: str
 
 
 def ack(conn: sqlite3.Connection, box_id: str, message_id: str) -> None:
@@ -190,6 +194,18 @@ def seeded(conn: sqlite3.Connection, clock: None) -> Seeded:
         in_reply_to=note["message_id"],
         response_expected=False,
     )
+    flagged = send(conn, "claude_code", to="troy", summary="flagged one")
+    unscreened = send(conn, "claude_code", to="troy", summary="unscreened one")
+    with conn:
+        conn.executemany(
+            "INSERT INTO screenings (message_id, status, rules, reason)"
+            " VALUES (?, ?, ?, ?)",
+            [
+                (note["message_id"], "queued", None, None),
+                (flagged["message_id"], "flagged", '["R1", "R3"]', "Asks for it."),
+                (unscreened["message_id"], "unscreened", "[]", "model timed out"),
+            ],
+        )
     return Seeded(
         excluded=acked[0],
         acked=acked[1:],
@@ -199,6 +215,8 @@ def seeded(conn: sqlite3.Connection, clock: None) -> Seeded:
         file_id=file_msg["message_id"],
         blob_id=blob_id,
         reply=reply["message_id"],
+        flagged=flagged["message_id"],
+        unscreened=unscreened["message_id"],
     )
 
 
@@ -343,7 +361,7 @@ def test_boxes_lists_active_boxes_troy_first(authed: TestClient, conn) -> None:
 def test_mail_headers(authed: TestClient, seeded: Seeded) -> None:
     mail_items = authed.get("/api/mail").json()
     assert mail_items == newest_first(mail_items)
-    assert len(mail_items) == 26
+    assert len(mail_items) == 28
     for item in mail_items:
         assert set(item) == HEADER_KEYS
 
@@ -379,6 +397,53 @@ def test_mail_headers(authed: TestClient, seeded: Seeded) -> None:
     assert all(
         item["read_at"] is None and item["notified_at"] is None for item in unacked
     )
+
+
+def test_mail_and_message_carry_the_screening(
+    authed: TestClient, seeded: Seeded
+) -> None:
+    by_id = {
+        (item["message_id"], item["recipient_box"]): item["screening"]
+        for item in authed.get("/api/mail").json()
+    }
+    assert by_id[(seeded.note, "claude_code")] == {"status": "queued", "rules": []}
+    assert by_id[(seeded.note, "troy")] == {"status": "queued", "rules": []}
+    assert by_id[(seeded.flagged, "troy")] == {
+        "status": "flagged",
+        "rules": ["R1", "R3"],
+    }
+    assert by_id[(seeded.unscreened, "troy")] == {
+        "status": "unscreened",
+        "rules": [],
+    }
+    screened = {seeded.note, seeded.flagged, seeded.unscreened}
+    assert all(
+        value is None
+        for (message_id, _), value in by_id.items()
+        if message_id not in screened
+    )
+    newer = authed.get("/api/mail", params={"since": seeded.reply}).json()
+    assert [item["screening"]["status"] for item in newer] == [
+        "unscreened",
+        "flagged",
+    ]
+
+    assert authed.get(f"/api/messages/{seeded.flagged}").json()["screening"] == {
+        "status": "flagged",
+        "rules": ["R1", "R3"],
+        "reason": "Asks for it.",
+    }
+    assert authed.get(f"/api/messages/{seeded.note}").json()["screening"] == {
+        "status": "queued",
+        "rules": [],
+        "reason": None,
+    }
+    assert authed.get(f"/api/messages/{seeded.unscreened}").json()["screening"] == {
+        "status": "unscreened",
+        "rules": [],
+        "reason": "model timed out",
+    }
+    assert authed.get(f"/api/messages/{seeded.task}").json()["screening"] is None
 
 
 def test_since_filters_and_rejects_a_bad_id(authed: TestClient, seeded: Seeded) -> None:
@@ -580,6 +645,7 @@ def test_requests_do_not_change_the_store(
     assert authed.get(f"/api/messages/{seeded.file_id}").status_code == 200
     assert authed.get(f"/api/messages/{seeded.note}").status_code == 200
     assert authed.get(f"/api/messages/{seeded.reply}").status_code == 200
+    assert authed.get(f"/api/messages/{seeded.flagged}").status_code == 200
     assert authed.get("/api/messages/abc").status_code == 404
     assert authed.get(f"/api/messages/{seeded.file_id.lower()}").status_code == 404
     assert authed.get(f"/api/messages/{ids.new_ulid()}").status_code == 404
