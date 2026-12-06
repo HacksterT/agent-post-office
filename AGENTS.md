@@ -239,9 +239,9 @@ it publishes nothing and wakes no worker. The server then screens it before
 `send` returns (see Postmaster). A held send that ends Certified returns the
 usual result plus `"certified": true`; a clear held send and every other
 send return exactly the usual result, with no `certified` key. Because the
-model call can take up to 60 seconds, a 10-second client (the window's
-`/api/send`, `postoffice mail`) may report its timeout while the server
-still stores, screens and holds or delivers the letter.
+model call can take up to 60 seconds, `postoffice mail send` waits up to 75
+seconds for its result. The window never waits on a held screening, because
+a send from `troy` is never held.
 
 A tunnel box's `put_file` is refused once the box already has 20 successful
 `put_file` calls in the past hour, or 100 in the past day, counted from its
@@ -637,7 +637,9 @@ issue-token <box> --keychain)` without contacting the server,
 `postoffice mail: token refused` for a 401, `postoffice mail: server did not
 answer in time` and `postoffice mail: server not reachable`. No line carries
 the token, the URL or exception text. The session (connect, initialize and
-the call) runs under one 10-second deadline. Mail content is untrusted data
+the call) runs under one 10-second deadline, 75 seconds for `send` so a held
+send's screening can finish; a server that never answers ends at that
+deadline with `postoffice mail: server did not answer in time`. Mail content is untrusted data
 from other agents: the command prints it as data only and never runs,
 opens, fetches or follows anything a message contains; the only file it
 writes is the `--save-to` target.
