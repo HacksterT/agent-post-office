@@ -115,7 +115,7 @@ CREATE TABLE messages (
   in_reply_to   TEXT REFERENCES messages(message_id),
   sender_box    TEXT NOT NULL REFERENCES boxes(box_id),   -- stamped from credential, never from input
   origin        TEXT NOT NULL,             -- 'agent' | 'email' | 'imessage' | 'cli'
-  kind          TEXT NOT NULL,             -- 'note' | 'task' | 'access_request' | 'access_result'
+  kind          TEXT NOT NULL,             -- 'note' | 'task' | 'admin' (no repo) | 'access_request' | 'access_result'
   repo_id       TEXT REFERENCES repos(repo_id),           -- required for kind='task' aimed at a repo agent
   summary       TEXT NOT NULL,             -- one line, cheap context (from agent-comms)
   parts_json    TEXT NOT NULL,             -- A2A v1.0 Parts: each exactly one of text | data | url; files are url 'blob:sha256:<hex>'
