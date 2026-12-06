@@ -96,7 +96,8 @@ def alert(n: int, event: str = "flagged") -> alerts.Alert:
 
 def raise_one(conn: sqlite3.Connection, item: alerts.Alert) -> None:
     with conn:
-        alerts.raise_alert(conn, item)
+        alerts.record_alert(conn, item)
+    alerts.hand_in(item)
 
 
 def rows(action: str) -> list[Any]:
@@ -147,6 +148,52 @@ def test_raise_alert_writes_the_row_in_the_callers_transaction(conn):
         (None, "postmaster_alert", "m-2", "event=certified rules="),
         (None, "postmaster_alert", None, "event=pin_lockout rules="),
     ]
+
+
+def test_record_alert_writes_the_row_and_hands_nothing_in(
+    conn, command, postoffice_home
+):
+    command()
+    alerter = alerts.Alerter(postoffice_home, FakeClock())
+    with alerter.registered():
+        conn.execute("BEGIN")
+        alerts.record_alert(conn, alert(1))
+        conn.rollback()
+        assert rows("postmaster_alert") == []
+        with conn:
+            alerts.record_alert(conn, alert(1))
+            alerts.record_alert(
+                conn, alerts.Alert("certified", "m-2", None, [], None, None, [])
+            )
+            alerts.record_alert(
+                conn, alerts.Alert("pin_lockout", None, None, [], None, None, [])
+            )
+    assert rows("postmaster_alert") == [
+        (None, "postmaster_alert", "m-1", "rules=R1"),
+        (None, "postmaster_alert", "m-2", "event=certified rules="),
+        (None, "postmaster_alert", None, "event=pin_lockout rules="),
+    ]
+    assert alerter.due == []
+    assert alerter.window_end is None
+
+
+def test_hand_in_fills_due_only_with_the_command_set(
+    conn, command, postoffice_home, monkeypatch
+):
+    clock = FakeClock()
+    alerter = alerts.Alerter(postoffice_home, clock)
+    with alerter.registered():
+        monkeypatch.delenv(alerts.COMMAND_VAR, raising=False)
+        alerts.hand_in(alert(1))
+        monkeypatch.setenv(alerts.COMMAND_VAR, "")
+        alerts.hand_in(alert(1))
+        assert alerter.due == []
+        assert alerter.window_end is None
+        command()
+        alerts.hand_in(alert(2))
+    assert alerter.due == [(alert(2), 1)]
+    assert alerter.window_end == clock.now + alerts.WINDOW_SECONDS
+    assert audit_entries() == []
 
 
 def test_five_alerts_in_a_minute_give_two_runs(conn, command, postoffice_home):

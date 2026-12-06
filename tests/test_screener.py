@@ -6,11 +6,13 @@ model from `test_postmaster`, with the rules file in the temporary home.
 
 import json
 import os
+import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, Self
 
 import anyio
 import httpx
@@ -475,6 +477,90 @@ async def test_a_failed_settle_falls_back_to_skipping(
     assert settles == [bad]
     assert screening(bad) == ("queued", None, None)
     assert entries("postmaster_screen", bad) == []
+
+
+class FailingCommit:
+    """A connection whose first `with` exit without an error rolls back and
+    raises `sqlite3.OperationalError`, as a failed commit would; later ones
+    commit normally."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+        self.failed = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.conn, name)
+
+    def __enter__(self) -> Self:
+        self.conn.__enter__()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        if exc_type is None and not self.failed:
+            self.failed = True
+            self.conn.rollback()
+            raise sqlite3.OperationalError("commit failed")
+        return self.conn.__exit__(exc_type, exc, tb)
+
+
+def test_a_verdict_whose_commit_fails_hands_no_alert_in(
+    model, rules, monkeypatch, postoffice_home
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    message_id = queue_letter(to="claude_code", summary="pw?")
+    stub = Command(postoffice_home)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    original = db.connect
+
+    def connect(*args: Any, **kwargs: Any) -> Any:
+        return FailingCommit(original(*args, **kwargs))
+
+    alerter = alerts.Alerter(postoffice_home)
+    with alerter.registered():
+        monkeypatch.setattr(db, "connect", connect)
+        assert screener.Screener(postoffice_home).screen_next() is True
+        monkeypatch.setattr(db, "connect", original)
+        assert len(model.requests) == 1
+        assert alerter.due == []
+        assert alerter.held is None
+        assert alerter.held_count == 0
+        assert alerter.window_end is None
+        alerter.dispatch()
+    assert stub.runs() == []
+    assert screening(message_id) == ("unscreened", "[]", screener.SCREEN_FAILED)
+    assert entries("postmaster_screen", message_id) == [
+        (None, "postmaster_screen", message_id, SETTLED_DETAIL)
+    ]
+    assert entries("postmaster_alert", message_id) == []
+
+
+def test_a_failed_hand_in_leaves_the_verdict_committed(
+    model, rules, monkeypatch, postoffice_home
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    message_id = queue_letter(to="claude_code", summary="pw?")
+    handed: list[alerts.Alert] = []
+
+    def hand_in(alert: alerts.Alert) -> None:
+        handed.append(alert)
+        raise RuntimeError("hand-in failed")
+
+    monkeypatch.setattr(alerts, "hand_in", hand_in)
+    worker = screener.Screener(postoffice_home)
+    assert worker.screen_next() is True
+    assert [alert.message_id for alert in handed] == [message_id]
+    assert screening(message_id) == ("flagged", '["R1"]', REASON)
+    assert entries("postmaster_alert", message_id) == [
+        (None, "postmaster_alert", message_id, "rules=R1")
+    ]
+    assert len(entries("postmaster_screen", message_id)) == 1
+    assert message_id not in worker.skipped
+    assert worker.screen_next() is False
 
 
 def test_queue_writes_only_while_the_postmaster_is_on(conn, monkeypatch):

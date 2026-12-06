@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-05
 priority: should-have
 ---
@@ -17,14 +17,14 @@ In `Screener.screen_next` the flag alert is handed to the alerter inside the ver
 
 ## Acceptance Criteria
 
-- [ ] When the verdict's commit fails, the alert command is not run and no alert is counted.
-- [ ] A committed flagged verdict still runs the alert command once with headers only, and still writes one `postmaster_alert` row in the same transaction as the verdict.
-- [ ] Existing alert and screener tests pass.
+- [x] When the verdict's commit fails, the alert command is not run and no alert is counted.
+- [x] A committed flagged verdict still runs the alert command once with headers only, and still writes one `postmaster_alert` row in the same transaction as the verdict.
+- [x] Existing alert and screener tests pass.
 
 ## Tasks
 
-- [ ] Split `raise_alert` so the audit row is written in the transaction and the hand-in to the alerter happens after the commit.
-- [ ] Add a test with a failing commit.
+- [x] Split `raise_alert` so the audit row is written in the transaction and the hand-in to the alerter happens after the commit.
+- [x] Add a test with a failing commit.
 
 ## Technical Notes
 
