@@ -19,7 +19,11 @@ The window writes the store only for admin actions, the `POST` routes under
 ADMIN_BODY_MAX_BYTES before its body is parsed or the store is opened, then
 opens its own `db.connect`, makes the change with the CLI's shared function
 in `admin` and writes the CLI's audit row plus ` via=window` in one
-transaction. A refusal rolls back and writes no row.
+transaction. A refusal rolls back and writes no row. `GET /api/admin/tokens`
+also writes the store: it lists the credentials on a `db.connect` and writes
+the CLI's `admin_tokens` row in the same transaction. The token routes never
+return a token: an issued token goes only to the Keychain and/or the box's
+token file, and responses carry its 8-character hash prefix.
 """
 
 import hmac
@@ -52,7 +56,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import admin, audit, db, ids, mail, shim, token
+from postoffice import admin, audit, auth, db, ids, mail, shim, token
 from postoffice.server import header_values
 
 T = TypeVar("T")
@@ -83,6 +87,20 @@ ADMIN_TOO_LARGE = f"The request body is over {ADMIN_BODY_MAX_BYTES} bytes."
 TROY_STAYS = (
     "The window can't deactivate troy. Use postoffice admin deactivate-box troy."
 )
+NO_DESTINATION = "Choose the Keychain, the token file, or both."
+TROY_KEYCHAIN_ONLY = "troy's token goes in the Keychain only."
+FILE_REPLACED = (
+    "The token file held an earlier token, which is still live."
+    " Find it in the token list and revoke it."
+)
+WRITE_FAILED = {
+    "keychain": "The Keychain write failed. The new credential was revoked.",
+    "token_file": "The token file write failed. The new credential was revoked.",
+}
+TROY_REVOKED = (
+    "The window can't send as troy until you issue a new troy token to the Keychain."
+)
+TOKEN_DESTINATIONS = ("keychain", "token_file")
 OPTIONAL_SEND_FIELDS = ("repo", "in_reply_to")
 SECURITY_HEADERS = {
     "content-security-policy": (
@@ -518,27 +536,34 @@ def build_window_app(
         return JSONResponse(found)
 
     def admin_write(
-        change: Callable[[sqlite3.Connection], T], action: str, detail: str
+        change: Callable[[sqlite3.Connection], T],
+        action: str,
+        detail: str | Callable[[T], str],
     ) -> T:
         """Make `change` and its audit row in one transaction on a new connection.
 
-        Runs in a worker thread. An `admin.Refused` rolls back and propagates.
+        `detail` is the row's detail, or a function giving it from the
+        change's result. Runs in a worker thread. An `admin.Refused` or
+        `auth.AuthError` rolls back and propagates.
         """
         conn = db.connect(home)
         try:
             with conn:
                 result = change(conn)
-                audit.record(conn, None, action, detail=f"{detail} via=window")
+                text = detail if isinstance(detail, str) else detail(result)
+                audit.record(conn, None, action, detail=f"{text} via=window")
             return result
         finally:
             conn.close()
 
-    async def admin_result(run: Callable[[], dict[str, Any]]) -> Response:
+    async def admin_result(run: Callable[[], dict[str, Any] | Response]) -> Response:
         """Run `run` off the event loop; a refusal gives 400 with its text."""
         try:
             result = await anyio.to_thread.run_sync(run)
-        except admin.Refused as exc:
+        except (admin.Refused, auth.AuthError) as exc:
             return JSONResponse({"error": str(exc)}, 400)
+        if isinstance(result, Response):
+            return result
         return JSONResponse(result)
 
     def admin_repos(request: Request) -> Response:
@@ -649,6 +674,99 @@ def build_window_app(
 
         return route
 
+    def admin_tokens(request: Request) -> Response:
+        rows = admin_write(
+            admin.list_tokens, "admin_tokens", lambda rows: f"count={len(rows)}"
+        )
+        return JSONResponse(
+            [
+                {
+                    "box_id": row.box_id,
+                    "label": row.label,
+                    "hash_prefix": row.hash_prefix,
+                    "created_at": row.created_at,
+                    "revoked_at": row.revoked_at,
+                }
+                for row in rows
+            ]
+        )
+
+    async def admin_issue_token(request: Request) -> Response:
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        if not isinstance(fields.get("box_id"), str):
+            return JSONResponse({"error": "box_id must be a string."}, 400)
+        if not isinstance(fields.get("label"), str | None):
+            return JSONResponse({"error": "label must be a string or null."}, 400)
+        for name in TOKEN_DESTINATIONS:
+            if not isinstance(fields.get(name, False), bool):
+                return JSONResponse({"error": f"{name} must be true or false."}, 400)
+        box_id: str = fields["box_id"]
+        label: str | None = fields.get("label")
+        keychain: bool = fields.get("keychain", False)
+        token_file: bool = fields.get("token_file", False)
+        if not keychain and not token_file:
+            return JSONResponse({"error": NO_DESTINATION}, 400)
+        if token_file and box_id == SENDER:
+            return JSONResponse({"error": TROY_KEYCHAIN_ONLY}, 400)
+
+        def detail(issued: admin.Issued) -> str:
+            text = f"box={box_id} label={label or ''} hash={issued.hash_prefix}"
+            return text if issued.failed is None else f"{text} failed; revoked"
+
+        def run() -> dict[str, Any] | Response:
+            # A failed destination still commits: the credential stays, revoked.
+            issued = admin_write(
+                lambda conn: admin.issue_token(
+                    conn,
+                    box_id,
+                    label,
+                    keychain=keychain,
+                    env_path=None,
+                    token_file=token_file,
+                ),
+                "admin_issue_token",
+                detail,
+            )
+            if issued.failed is not None:
+                return JSONResponse({"error": WRITE_FAILED[issued.failed]}, 500)
+            result: dict[str, Any] = {
+                "box_id": issued.box_id,
+                "hash_prefix": issued.hash_prefix,
+                "destinations": [
+                    name
+                    for name, chosen in zip(TOKEN_DESTINATIONS, (keychain, token_file))
+                    if chosen
+                ],
+                "replaced_file": issued.replaced_file,
+            }
+            if issued.replaced_file:
+                result["warning"] = FILE_REPLACED
+            return result
+
+        return await admin_result(run)
+
+    async def admin_revoke_token(request: Request) -> Response:
+        """Revoke one credential by hash prefix; the body's fields are ignored."""
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        prefix: str = request.path_params["hash_prefix"]
+
+        def run() -> dict[str, Any]:
+            box_id, revoked = admin_write(
+                lambda conn: auth.revoke(conn, prefix),
+                "admin_revoke",
+                lambda found: f"box={found[0]} hash={found[1]}",
+            )
+            result = {"box_id": box_id, "hash_prefix": revoked}
+            if box_id == SENDER:
+                result["warning"] = TROY_REVOKED
+            return result
+
+        return await admin_result(run)
+
     app = Starlette(
         routes=[
             Route("/", index, methods=["GET"]),
@@ -682,6 +800,13 @@ def build_window_app(
             Route(
                 "/api/admin/boxes/{box_id}/reactivate",
                 toggle("box_id", admin.reactivate_box, "admin_reactivate_box", True),
+                methods=["POST"],
+            ),
+            Route("/api/admin/tokens", admin_tokens, methods=["GET"]),
+            Route("/api/admin/tokens", admin_issue_token, methods=["POST"]),
+            Route(
+                "/api/admin/tokens/{hash_prefix}/revoke",
+                admin_revoke_token,
                 methods=["POST"],
             ),
             Mount("/static", StaticFiles(directory=STATIC_DIR)),

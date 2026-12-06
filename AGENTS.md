@@ -261,6 +261,43 @@ writes nothing. `POST /api/admin/boxes/troy/deactivate` is refused with 400
 deactivate-box troy."}` without opening the store; reactivating `troy` from
 the window is allowed.
 
+The token routes use the same shared functions in `admin.py` as
+`issue-token`, `revoke` and `tokens`. `GET /api/admin/tokens` lists every
+credential in `created_at, box_id` order as `box_id`, `label`, `hash_prefix`
+(8 hex), `created_at` and `revoked_at`; unlike the repo and box lists it
+reads on a writable `db.connect` and writes the `admin_tokens` row
+(`count=<n> via=window`) in the same transaction. `POST /api/admin/tokens`
+takes `{box_id, label?, keychain?, token_file?}` and, after the admin guard,
+checks in order: field types (`box_id must be a string.`, `label must be a
+string or null.`, `keychain must be true or false.`, `token_file must be true
+or false.`; the two destinations default to false), then no destination
+(`Choose the Keychain, the token file, or both.`), then a token file for
+`troy` (`troy's token goes in the Keychain only.`), each a 400 before the
+store, the Keychain or the token folder is touched. It then issues with the
+CLI's rules: an unknown or invalid box or a refused token folder gives 400
+with the CLI's text and writes nothing. Success commits the credential and
+`admin_issue_token` (`box=<b> label=<l> hash=<p8> via=window`) and returns
+200 `{"box_id", "hash_prefix", "destinations", "replaced_file"}`, with
+`destinations` in the order `["keychain", "token_file"]`; when the token file
+replaced an earlier one it adds `"warning": "The token file held an earlier
+token, which is still live. Find it in the token list and revoke it."`. A
+failed destination write still commits: the new credential is revoked, the
+row is `box=<b> label=<l> hash=<p8> failed; revoked via=window`, and the
+route gives 500 `{"error": "The Keychain write failed. The new credential
+was revoked."}` or `{"error": "The token file write failed. The new
+credential was revoked."}`, with no exception text or path; a failed
+Keychain write means the token file is not attempted. `POST
+/api/admin/tokens/<hash_prefix>/revoke` takes a JSON object body (`{}`),
+ignores its fields, revokes as `revoke` does and writes `admin_revoke`
+(`box=<b> hash=<p8> via=window`); it returns 200 `{"box_id", "hash_prefix"}`,
+adding `"warning": "The window can't send as troy until you issue a new troy
+token to the Keychain."` for a `troy` credential, and every refusal (too
+short, not hex, no match, ambiguous, already revoked) gives 400 with the
+CLI's text and changes nothing. A token issued from the window goes only to
+the Keychain and/or `~/.config/postoffice/<box>.token`: it never appears in
+a response, the page, an audit row or a log, and `--env-file` stays
+CLI-only.
+
 ## Shim
 
 `postoffice shim [--server URL]` is the stdio MCP server a local agent

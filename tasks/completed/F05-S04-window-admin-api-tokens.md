@@ -1,7 +1,7 @@
 ---
 type: story
 feature: F05
-status: open
+status: completed
 created: 2026-12-05
 priority: high
 ---
@@ -31,15 +31,15 @@ Let the window issue, list and revoke tokens, so the admin page can manage every
 
 ## Acceptance Criteria
 
-- [ ] Issue writes the token only to the chosen destinations, with the CLI's rules and rollback, and returns 200 `{"box_id", "hash_prefix", "destinations", "replaced_file"}`; when a token file was replaced, the response also says the earlier token is still live and names `revoke`.
-- [ ] Neither destination chosen: 400 `{"error": "Choose the Keychain, the token file, or both."}`. `token_file` for `troy`: 400 `{"error": "troy's token goes in the Keychain only."}`. Nothing is issued in either case.
-- [ ] A destination failure revokes the new credential and returns 500 `{"error": <fixed text naming the destination>}` with no exception text.
-- [ ] Revoke takes at least 8 hex characters as `auth.revoke` does, returns `{"box_id", "hash_prefix"}`, and refuses unknown or ambiguous prefixes with 400 and the CLI's text.
-- [ ] Revoking a live `troy` credential succeeds, and the response adds `"warning": "The window can't send as troy until you issue a new troy token to the Keychain."`.
-- [ ] Audit rows match the CLI's (`admin_issue_token`, `admin_revoke`, `admin_tokens`) with ` via=window`.
-- [ ] A test issues a token through the route with a stubbed Keychain, captures the stubbed value, and asserts that string appears in no response body, no audit detail and no captured log or stderr output.
-- [ ] The guards from F05-S03 (401, 403 `Refused.`, 413) apply to both `POST` routes before the Keychain or the store is touched.
-- [ ] `AGENTS.md` (Window) documents the routes and the never-returned rule.
+- [x] Issue writes the token only to the chosen destinations, with the CLI's rules and rollback, and returns 200 `{"box_id", "hash_prefix", "destinations", "replaced_file"}`; when a token file was replaced, the response also says the earlier token is still live and names `revoke`.
+- [x] Neither destination chosen: 400 `{"error": "Choose the Keychain, the token file, or both."}`. `token_file` for `troy`: 400 `{"error": "troy's token goes in the Keychain only."}`. Nothing is issued in either case.
+- [x] A destination failure revokes the new credential and returns 500 `{"error": <fixed text naming the destination>}` with no exception text.
+- [x] Revoke takes at least 8 hex characters as `auth.revoke` does, returns `{"box_id", "hash_prefix"}`, and refuses unknown or ambiguous prefixes with 400 and the CLI's text.
+- [x] Revoking a live `troy` credential succeeds, and the response adds `"warning": "The window can't send as troy until you issue a new troy token to the Keychain."`.
+- [x] Audit rows match the CLI's (`admin_issue_token`, `admin_revoke`, `admin_tokens`) with ` via=window`.
+- [x] A test issues a token through the route with a stubbed Keychain, captures the stubbed value, and asserts that string appears in no response body, no audit detail and no captured log or stderr output.
+- [x] The guards from F05-S03 (401, 403 `Refused.`, 413) apply to both `POST` routes before the Keychain or the store is touched.
+- [x] `AGENTS.md` (Window) documents the routes and the never-returned rule.
 
 ## Test Plan
 
@@ -47,10 +47,10 @@ Automated, with the stubbed Keychain and the fixtures' temporary `HOME` (never t
 
 ## Tasks
 
-- [ ] Move issue/revoke/list logic into connection-taking functions shared with the CLI (CLI output unchanged).
-- [ ] The three routes behind the F05-S03 guard.
-- [ ] The never-returned test and the rest of the tests.
-- [ ] `AGENTS.md`.
+- [x] Move issue/revoke/list logic into connection-taking functions shared with the CLI (CLI output unchanged).
+- [x] The three routes behind the F05-S03 guard.
+- [x] The never-returned test and the rest of the tests.
+- [x] `AGENTS.md`.
 
 ## Files Likely Touched
 

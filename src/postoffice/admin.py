@@ -4,12 +4,16 @@ Each function validates and updates only: it neither commits nor writes an
 audit row, so the caller does both in its own transaction.
 """
 
+import contextlib
 import os
 import re
 import sqlite3
+import subprocess
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 
-from postoffice import ids, shim
+from postoffice import auth, ids, shim, token
 
 NOT_REPO_CHARACTER = re.compile(r"[^a-z0-9_-]")
 
@@ -179,3 +183,196 @@ def list_boxes(conn: sqlite3.Connection) -> list[BoxInfo]:
         " GROUP BY b.box_id ORDER BY b.box_id"
     ).fetchall()
     return [BoxInfo(row[0], row[1], bool(row[2]), row[3]) for row in rows]
+
+
+@dataclass(frozen=True)
+class TokenInfo:
+    box_id: str
+    label: str | None
+    hash_prefix: str
+    created_at: str
+    revoked_at: str | None
+
+
+def list_tokens(conn: sqlite3.Connection) -> list[TokenInfo]:
+    """Every credential by creation time and box, with its 8-character prefix."""
+    rows = conn.execute(
+        "SELECT box_id, label, substr(token_hash, 1, ?), created_at, revoked_at"
+        " FROM credentials ORDER BY created_at, box_id",
+        (auth.MIN_PREFIX_LEN,),
+    ).fetchall()
+    return [TokenInfo(row[0], row[1], row[2], row[3], row[4]) for row in rows]
+
+
+def env_key(box_id: str) -> str:
+    """Return the env file key for a box: POSTOFFICE_TOKEN_<BOX>."""
+    return "POSTOFFICE_TOKEN_" + box_id.upper().replace("-", "_")
+
+
+def write_keychain(box_id: str, token: str) -> bool:
+    """Store the token as the Keychain item (service postoffice, account box).
+
+    The command goes to `security -i` on stdin, so the token never appears in
+    an argument list. Its output is captured and never echoed.
+    """
+    command = f"add-generic-password -U -s postoffice -a {box_id} -w {token}\n"
+    try:
+        result = subprocess.run(
+            ["security", "-i"],
+            input=command,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def write_env_file(path: Path, key: str, token: str) -> None:
+    """Set `key=token` in the env file, keeping every other line in order.
+
+    The file is created at mode 0600, or tightened to 0600 before the token
+    is written to it.
+    """
+    entry = f"{key}={token}\n"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8", newline="") as file:
+        os.fchmod(fd, 0o600)
+        lines = file.read().splitlines(keepends=True)
+        out: list[str] = []
+        replaced = False
+        for line in lines:
+            if not line.startswith(f"{key}="):
+                out.append(line)
+            elif not replaced:
+                # Later lines for the same key are dropped, not duplicated.
+                out.append(entry)
+                replaced = True
+        if not replaced:
+            if out and not out[-1].endswith("\n"):
+                out[-1] += "\n"
+            out.append(entry)
+        file.seek(0)
+        file.write("".join(out))
+        file.truncate()
+
+
+def prepare_token_dir() -> Path:
+    """Make `~/.config/postoffice` ready for a token file, or refuse.
+
+    A missing folder is created at 0700, and a user-owned one with group or
+    other bits is tightened to 0700. A symlink, a non-directory or a folder
+    owned by another user is refused and left as it is.
+    """
+    try:
+        folder = token.token_dir()
+    except RuntimeError as exc:
+        raise Refused("cannot find your home folder for ~/.config/postoffice") from exc
+    try:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        try:
+            folder.mkdir(mode=0o700, parents=True)
+        except OSError as exc:
+            raise Refused(f"cannot create {folder}: {exc.strerror}") from exc
+        return folder
+    except OSError as exc:
+        raise Refused(f"{folder} is not a directory owned by you") from exc
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.getuid():
+            raise Refused(f"{folder} is not a directory owned by you")
+        if info.st_mode & 0o077:
+            os.fchmod(fd, 0o700)
+    except OSError as exc:
+        raise Refused(f"cannot prepare {folder}: {exc.strerror}") from exc
+    finally:
+        os.close(fd)
+    return folder
+
+
+def write_token_file(path: Path, token: str) -> bool:
+    """Write `token` and a newline to `path` at 0600 by atomic replace.
+
+    The token goes to a new temporary file in the same folder, which is then
+    moved onto `path`; on failure the temporary file is removed. Return
+    whether `path` existed before.
+    """
+    existed = os.path.lexists(path)
+    fd, temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(token + "\n")
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+    return existed
+
+
+@dataclass(frozen=True)
+class Issued:
+    """An issued credential, never its token.
+
+    `failed` names the destination that failed (`keychain`, `env_file` or
+    `token_file`) and `failure` says why, as the CLI prints it; the
+    credential is then revoked. `token_path` is the token file, when chosen.
+    """
+
+    box_id: str
+    hash_prefix: str
+    failed: str | None
+    failure: str | None
+    replaced_file: bool
+    token_path: Path | None
+
+
+def issue_token(
+    conn: sqlite3.Connection,
+    box_id: str,
+    label: str | None,
+    *,
+    keychain: bool,
+    env_path: Path | None,
+    token_file: bool,
+) -> Issued:
+    """Issue a token for `box_id` and write it to each chosen destination.
+
+    The destinations are written in order (Keychain, env file, token file),
+    and the first that fails stops the rest and revokes the new credential.
+    The token stays in this function: the result holds only its hash prefix.
+    The caller checks an env file path before calling.
+    """
+    auth.check_box(conn, box_id)
+    token_path = prepare_token_dir() / f"{box_id}.token" if token_file else None
+    raw_token = auth.issue_token(conn, box_id, label)
+    token_hash = auth.hash_token(raw_token)
+    failed: str | None = None
+    failure: str | None = None
+    if keychain and not write_keychain(box_id, raw_token):
+        failed, failure = "keychain", "Keychain write failed"
+    if failed is None and env_path is not None:
+        try:
+            write_env_file(env_path, env_key(box_id), raw_token)
+        except OSError as exc:
+            failed, failure = "env_file", f"cannot write {env_path}: {exc.strerror}"
+        except UnicodeDecodeError:
+            failed, failure = "env_file", f"cannot write {env_path}: not UTF-8 text"
+    replaced = False
+    if failed is None and token_path is not None:
+        try:
+            replaced = write_token_file(token_path, raw_token)
+        except OSError as exc:
+            failed, failure = "token_file", f"cannot write {token_path}: {exc.strerror}"
+    if failed is not None:
+        auth.revoke(conn, token_hash)
+    return Issued(
+        box_id,
+        token_hash[: auth.MIN_PREFIX_LEN],
+        failed,
+        failure,
+        replaced,
+        token_path,
+    )

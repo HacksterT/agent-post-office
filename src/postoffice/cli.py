@@ -6,13 +6,11 @@ changes nothing and writes no row.
 """
 
 import argparse
-import contextlib
 import os
 import secrets
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,7 +27,6 @@ from postoffice import (
     hook,
     server,
     shim,
-    token,
     window,
 )
 
@@ -82,11 +79,11 @@ alias claude-po='claude --dangerously-load-development-channels server:postoffic
 
 
 Refused = admin.Refused
-
-
-def env_key(box_id: str) -> str:
-    """Return the env file key for a box: POSTOFFICE_TOKEN_<BOX>."""
-    return "POSTOFFICE_TOKEN_" + box_id.upper().replace("-", "_")
+env_key = admin.env_key
+write_keychain = admin.write_keychain
+write_env_file = admin.write_env_file
+prepare_token_dir = admin.prepare_token_dir
+write_token_file = admin.write_token_file
 
 
 def check_env_file(path: Path) -> None:
@@ -132,146 +129,45 @@ def check_env_file(path: Path) -> None:
         raise Refused(f"{path} is in a git work tree and not ignored by git")
 
 
-def write_keychain(box_id: str, token: str) -> bool:
-    """Store the token as the Keychain item (service postoffice, account box).
-
-    The command goes to `security -i` on stdin, so the token never appears in
-    an argument list. Its output is captured and never echoed.
-    """
-    command = f"add-generic-password -U -s postoffice -a {box_id} -w {token}\n"
-    try:
-        result = subprocess.run(
-            ["security", "-i"],
-            input=command,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return False
-    return result.returncode == 0
-
-
-def write_env_file(path: Path, key: str, token: str) -> None:
-    """Set `key=token` in the env file, keeping every other line in order.
-
-    The file is created at mode 0600, or tightened to 0600 before the token
-    is written to it.
-    """
-    entry = f"{key}={token}\n"
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    with os.fdopen(fd, "r+", encoding="utf-8", newline="") as file:
-        os.fchmod(fd, 0o600)
-        lines = file.read().splitlines(keepends=True)
-        out: list[str] = []
-        replaced = False
-        for line in lines:
-            if not line.startswith(f"{key}="):
-                out.append(line)
-            elif not replaced:
-                # Later lines for the same key are dropped, not duplicated.
-                out.append(entry)
-                replaced = True
-        if not replaced:
-            if out and not out[-1].endswith("\n"):
-                out[-1] += "\n"
-            out.append(entry)
-        file.seek(0)
-        file.write("".join(out))
-        file.truncate()
-
-
-def prepare_token_dir() -> Path:
-    """Make `~/.config/postoffice` ready for a token file, or refuse.
-
-    A missing folder is created at 0700, and a user-owned one with group or
-    other bits is tightened to 0700. A symlink, a non-directory or a folder
-    owned by another user is refused and left as it is.
-    """
-    try:
-        folder = token.token_dir()
-    except RuntimeError as exc:
-        raise Refused("cannot find your home folder for ~/.config/postoffice") from exc
-    try:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        try:
-            folder.mkdir(mode=0o700, parents=True)
-        except OSError as exc:
-            raise Refused(f"cannot create {folder}: {exc.strerror}") from exc
-        return folder
-    except OSError as exc:
-        raise Refused(f"{folder} is not a directory owned by you") from exc
-    try:
-        info = os.fstat(fd)
-        if info.st_uid != os.getuid():
-            raise Refused(f"{folder} is not a directory owned by you")
-        if info.st_mode & 0o077:
-            os.fchmod(fd, 0o700)
-    except OSError as exc:
-        raise Refused(f"cannot prepare {folder}: {exc.strerror}") from exc
-    finally:
-        os.close(fd)
-    return folder
-
-
-def write_token_file(path: Path, token: str) -> bool:
-    """Write `token` and a newline to `path` at 0600 by atomic replace.
-
-    The token goes to a new temporary file in the same folder, which is then
-    moved onto `path`; on failure the temporary file is removed. Return
-    whether `path` existed before.
-    """
-    existed = os.path.lexists(path)
-    fd, temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            file.write(token + "\n")
-        os.replace(temp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temp)
-        raise
-    return existed
-
-
 def issue_token(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     box_id: str = args.box
     auth.check_box(conn, box_id)
     env_path = Path(args.env_file).resolve() if args.env_file else None
     if env_path is not None:
         check_env_file(env_path)
-    token_path = None
-    if args.token_file:
-        token_path = prepare_token_dir() / f"{box_id}.token"
+    if not args.keychain and env_path is None and not args.token_file:
+        token = auth.issue_token(conn, box_id, args.label)
+        prefix = auth.hash_token(token)[:PREFIX_LEN]
+        audit.record(
+            conn,
+            None,
+            "admin_issue_token",
+            detail=f"box={box_id} label={args.label or ''} hash={prefix}",
+        )
+        print(token)
+        print(
+            "postoffice: this token is not shown again; store it now", file=sys.stderr
+        )
+        return 0
 
-    token = auth.issue_token(conn, box_id, args.label)
-    token_hash = auth.hash_token(token)
-    prefix = token_hash[:PREFIX_LEN]
+    issued = admin.issue_token(
+        conn,
+        box_id,
+        args.label,
+        keychain=args.keychain,
+        env_path=env_path,
+        token_file=args.token_file,
+    )
+    prefix = issued.hash_prefix
     detail = f"box={box_id} label={args.label or ''} hash={prefix}"
-
-    failure = None
-    if args.keychain and not write_keychain(box_id, token):
-        failure = "Keychain write failed"
-    if failure is None and env_path is not None:
-        try:
-            write_env_file(env_path, env_key(box_id), token)
-        except OSError as exc:
-            failure = f"cannot write {env_path}: {exc.strerror}"
-        except UnicodeDecodeError:
-            failure = f"cannot write {env_path}: not UTF-8 text"
-    replaced = False
-    if failure is None and token_path is not None:
-        try:
-            replaced = write_token_file(token_path, token)
-        except OSError as exc:
-            failure = f"cannot write {token_path}: {exc.strerror}"
-    if failure is not None:
-        auth.revoke(conn, token_hash)
+    if issued.failure is not None:
         audit.record(
             conn, None, "admin_issue_token", detail=f"{detail} failed; revoked"
         )
-        print(f"postoffice: {failure}; credential {prefix} revoked", file=sys.stderr)
+        print(
+            f"postoffice: {issued.failure}; credential {prefix} revoked",
+            file=sys.stderr,
+        )
         return 1
 
     audit.record(conn, None, "admin_issue_token", detail=detail)
@@ -279,20 +175,15 @@ def issue_token(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         print(f"token for {box_id} stored in the Keychain (service postoffice)")
     if env_path is not None:
         print(f"token for {box_id} written to {env_path}")
-    if token_path is not None:
-        print(f"token for {box_id} written to {token_path}")
-        if replaced:
+    if issued.token_path is not None:
+        print(f"token for {box_id} written to {issued.token_path}")
+        if issued.replaced_file:
             print(
-                f"postoffice: {token_path} held an earlier token, which is still"
-                " live; find it with postoffice admin tokens and revoke it with"
-                " postoffice admin revoke <hash-prefix>",
+                f"postoffice: {issued.token_path} held an earlier token, which is"
+                " still live; find it with postoffice admin tokens and revoke it"
+                " with postoffice admin revoke <hash-prefix>",
                 file=sys.stderr,
             )
-    if not args.keychain and env_path is None and token_path is None:
-        print(token)
-        print(
-            "postoffice: this token is not shown again; store it now", file=sys.stderr
-        )
     return 0
 
 
@@ -304,15 +195,14 @@ def revoke(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 
 
 def tokens(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
-    rows = conn.execute(
-        "SELECT box_id, label, substr(token_hash, 1, ?), created_at, revoked_at"
-        " FROM credentials ORDER BY created_at, box_id",
-        (PREFIX_LEN,),
-    ).fetchall()
+    rows = admin.list_tokens(conn)
     audit.record(conn, None, "admin_tokens", detail=f"count={len(rows)}")
-    for box_id, label, prefix, created_at, revoked_at in rows:
-        status = f"revoked {revoked_at}" if revoked_at else "live"
-        print(f"{box_id}\t{label or ''}\t{prefix}\t{created_at}\t{status}")
+    for row in rows:
+        status = f"revoked {row.revoked_at}" if row.revoked_at else "live"
+        print(
+            f"{row.box_id}\t{row.label or ''}\t{row.hash_prefix}"
+            f"\t{row.created_at}\t{status}"
+        )
     return 0
 
 
