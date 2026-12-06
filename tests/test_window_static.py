@@ -801,3 +801,168 @@ def test_window_js_release_dialog_clears_the_pin():
     reject = _function_body(javascript, "rejectLetter")
     assert 'adminPost("certified", button, path, {})' in reject
     assert "loadCertified()" in reject
+
+
+def _css_rules(css: str) -> list[tuple[str | None, list[str], str]]:
+    """Each rule as (its @media prelude or None, its selectors, its body)."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+    rules: list[tuple[str | None, list[str], str]] = []
+    media: str | None = None
+    start = 0
+    for match in re.finditer(r"[{}]", css):
+        if match[0] == "{":
+            prelude = css[start : match.start()].strip()
+            if prelude.startswith("@"):
+                media = prelude
+                start = match.end()
+            continue
+        head = css[start : match.start()]
+        if "{" in head:
+            prelude, body = head.split("{", 1)
+            selectors = [part.strip() for part in prelude.split(",")]
+            rules.append((media, selectors, body))
+        elif media is not None:
+            media = None
+        start = match.end()
+    return rules
+
+
+def _declarations(body: str) -> dict[str, str]:
+    return {
+        name.strip(): value.strip()
+        for name, value in re.findall(r"([a-z-]+)\s*:\s*([^;]+);", body)
+    }
+
+
+def _rule(css: str, selector: str, media: str | None) -> dict[str, str]:
+    found = [
+        _declarations(body)
+        for at, selectors, body in _css_rules(css)
+        if at == media and selector in selectors
+    ]
+    assert len(found) == 1
+    return found[0]
+
+
+def _luminance(colour: str) -> float:
+    channels = [int(colour[index : index + 2], 16) / 255 for index in (1, 3, 5)]
+    linear = [
+        value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+        for value in channels
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(first: str, second: str) -> float:
+    light, dark = sorted(
+        (_luminance(ROOT_VALUES[first]), _luminance(ROOT_VALUES[second])),
+        reverse=True,
+    )
+    return (light + 0.05) / (dark + 0.05)
+
+
+def _ring_colour(declarations: dict[str, str]) -> str:
+    match = re.fullmatch(r"2px solid var\((--[a-z-]+)\)", declarations["outline"])
+    assert match is not None
+    assert declarations["outline-offset"] == "2px"
+    return match[1]
+
+
+SMALL = "@media (max-width: 40rem)"
+PAPER_AND_BRASS = (
+    ".admin-section",
+    '[id="tray"]',
+    "#tray",
+    '[id="plate"]',
+    "#plate",
+    '[id="letter"]',
+    "#letter",
+    '[id="compose"]',
+    "#compose",
+    '[id="release"]',
+    "#release",
+    '[id="admin-confirm"]',
+    "#admin-confirm",
+)
+
+
+def test_window_css_rings_wood_in_paper():
+    css = _read("window.css")
+    wood = [
+        _declarations(body)
+        for media, selectors, body in _css_rules(css)
+        if media is None
+        and '[id="columns"]:focus-visible' in selectors
+        and ".column :focus-visible" in selectors
+    ]
+    assert len(wood) == 1
+    colour = _ring_colour(wood[0])
+    assert colour in ("--paper", "--brass")
+    assert _contrast(colour, "--wood") >= 3.0
+
+
+def test_window_css_rings_paper_and_brass_in_ink():
+    css = _read("window.css")
+    colour = _ring_colour(_rule(css, ":focus-visible", None))
+    assert colour in ("--brass-ink", "--ink")
+    assert _contrast(colour, "--paper") >= 3.0
+    assert _contrast(colour, "--brass") >= 3.0
+    for _media, selectors, body in _css_rules(css):
+        for selector in selectors:
+            if ":focus-visible" not in selector:
+                continue
+            if selector.startswith(PAPER_AND_BRASS):
+                assert "var(--brass)" not in body
+                assert "var(--paper)" not in body
+
+
+def test_window_css_fills_wide_screens_with_a_grid():
+    css = _read("window.css")
+    columns = _rule(css, '[id="columns"]', None)
+    assert columns["display"] == "grid"
+    assert columns["grid-template-columns"] == (
+        "repeat(auto-fill, minmax(var(--column-min), 1fr))"
+    )
+    column = _rule(css, ".column", None)
+    for name in ("width", "max-width"):
+        assert column.get(name) != "var(--column-min)"
+
+
+def test_window_css_keeps_the_sideways_row_on_small_screens():
+    css = _read("window.css")
+    columns = _rule(css, '[id="columns"]', SMALL)
+    assert columns["display"] == "flex"
+    assert columns["flex-wrap"] == "nowrap"
+    assert columns["overflow-x"] == "auto"
+    column = _rule(css, ".column", SMALL)
+    assert column["flex-shrink"] == "0"
+    for name in ("width", "min-width", "max-width"):
+        assert column[name] == "var(--column-min)"
+    for selector in ('[id="compose-form"]', ".compose-line", ".admin-form"):
+        _rule(css, selector, SMALL)
+
+
+def test_window_js_orders_columns_by_unacked_then_box_id():
+    javascript = _read("window.js")
+    order = _function_body(javascript, "orderColumns")
+    assert "if (a.unacked !== b.unacked) return b.unacked - a.unacked;" in order
+    assert "if (a.boxId < b.boxId) return -1;" in order
+    assert "if (a.boxId > b.boxId) return 1;" in order
+    assert "number.textContent = String(index + 1)" in order
+    assert "focus({ preventScroll: true })" in order
+    assert order.index("if (!changed) return;") < order.index("row.append(")
+    for text in ("dialog", "inert", "showModal", "close("):
+        assert text not in order
+    reconcile = _function_body(javascript, "reconcile")
+    assert reconcile.index("syncColumns();") < reconcile.index("orderColumns();")
+    assert "orderColumns" not in _function_body(javascript, "applySince")
+    assert len(re.findall(r"(?<!function )orderColumns\(\)", javascript)) == 1
+    assert "column.unacked = unacked;" in _function_body(javascript, "syncColumn")
+    build = _function_body(javascript, "buildColumns")
+    for text in (
+        "boxId: box.box_id,",
+        "section: column,",
+        "number: number,",
+        "unacked: 0,",
+    ):
+        assert text in build

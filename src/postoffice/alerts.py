@@ -17,6 +17,11 @@ the window ends the latest held one is sent with the number held as `count`.
 A command that fails writes one `postmaster_alert_failed` row with a fixed
 detail; its output is discarded and nothing retries. Nothing here logs or
 prints, and nothing here reads `.env`.
+
+`postoffice relay` runs its own unregistered alerter for `wake_dropped`
+alerts: it has no home, its `on_failed` callback replaces the failure row
+(the relay prints one fixed line), so it never opens a store, and it runs
+the command without `POSTOFFICE_TOKEN` in its environment.
 """
 
 import contextlib
@@ -26,7 +31,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -34,7 +39,7 @@ import anyio
 
 from postoffice import audit, db
 
-EVENTS = ("flagged", "certified", "pin_lockout")
+EVENTS = ("flagged", "certified", "pin_lockout", "wake_dropped")
 COMMAND_VAR = "POSTOFFICE_ALERT_COMMAND"
 WINDOW_SECONDS = 300
 COMMAND_TIMEOUT_SECONDS = 10
@@ -149,11 +154,25 @@ _registry_lock = threading.Lock()
 
 
 class Alerter:
-    """One server's alert sender. Its state lives in memory and is thread-safe."""
+    """One alert sender. Its state lives in memory and is thread-safe.
 
-    def __init__(self, home: Path, clock: Callable[[], float] = time.monotonic):
+    A failed run writes a `postmaster_alert_failed` row to the store in
+    `home`, or, with `on_failed`, calls it with the alert and the fixed
+    detail instead and never opens a store; `home` may be None only then.
+    The command's environment is this process's without `withheld_env`.
+    """
+
+    def __init__(
+        self,
+        home: Path | None,
+        clock: Callable[[], float] = time.monotonic,
+        on_failed: Callable[[Alert, str], None] | None = None,
+        withheld_env: Collection[str] = (),
+    ):
         self.home = home
         self.clock = clock
+        self.on_failed = on_failed
+        self.withheld_env = withheld_env
         self.lock = threading.Lock()
         # Alerts to send at the next dispatch, each with its count.
         self.due: list[tuple[Alert, int]] = []
@@ -203,10 +222,16 @@ class Alerter:
             self._failed(alert, "not an absolute path")
             return
         line = json.dumps({**asdict(alert), "count": count}, ensure_ascii=True) + "\n"
+        env = (
+            {k: v for k, v in os.environ.items() if k not in self.withheld_env}
+            if self.withheld_env
+            else None
+        )
         try:
             result = subprocess.run(
                 [command],
                 input=line.encode("ascii"),
+                env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=COMMAND_TIMEOUT_SECONDS,
@@ -221,6 +246,9 @@ class Alerter:
                 self._failed(alert, f"exit={result.returncode}")
 
     def _failed(self, alert: Alert, detail: str) -> None:
+        if self.on_failed is not None:
+            self.on_failed(alert, detail)
+            return
         conn = db.connect(self.home)
         try:
             with conn:
@@ -248,6 +276,13 @@ class Alerter:
         dropped.
         """
         with self.registered():
-            while True:
-                await anyio.to_thread.run_sync(self.dispatch, abandon_on_cancel=True)
-                await anyio.sleep(DISPATCH_INTERVAL_SECONDS)
+            await self.dispatch_forever()
+
+    async def dispatch_forever(self) -> None:
+        """Dispatch due alerts in a worker thread, until cancelled, unregistered.
+
+        Alerts reach this alerter only through its own `hand_in`.
+        """
+        while True:
+            await anyio.to_thread.run_sync(self.dispatch, abandon_on_cancel=True)
+            await anyio.sleep(DISPATCH_INTERVAL_SECONDS)

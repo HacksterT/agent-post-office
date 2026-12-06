@@ -313,6 +313,15 @@ row plus ` via=window`.
 
 The page at / is a brass-and-wood counter: one column per active box and a
 letter modal, refreshing from /api/boxes, /api/mail and /api/messages/<id>.
+The columns are ordered by unacked count, highest first, then box id, on
+first load and again on each 60-second full refresh (never on the 5-second
+ticks), with the door numbers following the displayed order and keyboard
+focus kept; the compose To boxes and the admin tables keep the `/api/boxes`
+order. Above 40rem the columns fill the width in a grid (`repeat(auto-fill,
+minmax(16rem, 1fr))`) that wraps to new rows; at 40rem and below they stay
+16rem wide in one row that scrolls sideways. The focus ring is `--paper` on
+wood (the column row and everything in a column) and ink (`--brass-ink`) on
+paper and brass.
 `/api/mail` returns every unacked delivery plus the acked ones from the last
 8 hours (`HANDLED_HOLD_HOURS`, cut off from `db.utc_now()` at each request),
 at most the 100 most recently acked per box (`HANDLED_CAP_PER_BOX`), both
@@ -810,13 +819,33 @@ retried after 5 and then 20 seconds, then dropped: nothing is written to the
 store and the letter stays un-acked in the box. POSTs run one at a time, in
 the order they became due, off the stream-reading path.
 
+A dropped wake raises one owner alert when `$POSTOFFICE_ALERT_COMMAND` is
+set: right after `webhook event dropped`, the relay hands its own
+`alerts.Alerter` one `wake_dropped` alert naming the dropped POST's latest
+letter (`message_id`, `sender` its `sender_box`, `recipients`
+`[<the relay's box>]`, its `kind`, `repo` its `repo_id`, `rules` `[]`),
+headers only. A wake that succeeds on any attempt alerts nothing, and after
+the alert the relay does nothing more for the letter: no re-send, reminder,
+tool call or poll, since its agent is taken to be off. The alerter runs the
+command in a worker thread, off the POST and stream-reading paths, under
+the server alerter's rules (absolute path, no shell or arguments, output
+discarded, 10-second limit, the same stdin keys) and 5-minute collapse
+(one run at once with `count` 1, then the latest held one when the window
+ends, with `count` the number held), with the relay's environment minus
+`POSTOFFICE_TOKEN`. It never opens a store: no `postmaster_alert` or
+`postmaster_alert_failed` row is written, and a command that is not an
+absolute path, can't start, exits non-zero or times out prints `postoffice
+relay: alert failed` instead; nothing retries and relaying goes on. With
+the variable unset or empty nothing is run or printed.
+
 Stdout stays empty. Stderr gets one fixed line per state change:
 `postoffice relay: connected` when a stream opens with 200,
 `postoffice relay: stream lost` when an opened stream ends or fails (failed
 reconnects print nothing more), `postoffice relay: webhook failed (HTTP
 <code>)` or `postoffice relay: webhook failed (no answer)` per failed
-attempt, `postoffice relay: webhook event dropped`, and, when it refuses a
-stream and exits, `postoffice relay: refusing a troy token: the relay never
+attempt, `postoffice relay: webhook event dropped`, `postoffice relay:
+alert failed` per failed alert command run, and, when it refuses a stream
+and exits, `postoffice relay: refusing a troy token: the relay never
 relays troy's mail` or `postoffice relay: refusing the stream: the server did
 not name the token's box`. No line, log or exception names the webhook url,
 the key, the secret file path, the token or the server URL; the relay
@@ -1121,12 +1150,14 @@ no audit row included.
 ### Alerts
 
 `src/postoffice/alerts.py` alerts the owner outside the window. An alert has
-an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
-`ValueError`) and headers only: message id, sender, recipients (sorted,
+an `event` (`flagged`, `certified`, `pin_lockout` or `wake_dropped`; any
+other is a `ValueError`) and headers only: message id, sender, recipients (sorted,
 `box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
 the letter's headers, never its summary, parts or files. `flagged` has the
-screening worker as its caller, `certified` the held send (`screener.certify`)
-and `pin_lockout` `pin.verify`. `record_alert(conn, alert)` writes one
+screening worker as its caller, `certified` the held send (`screener.certify`),
+`pin_lockout` `pin.verify` and `wake_dropped` `postoffice relay` (see Relay),
+whose own alerter has no home and a failure callback in place of the store,
+so it writes no `postmaster_alert` or `postmaster_alert_failed` row. `record_alert(conn, alert)` writes one
 `postmaster_alert` audit row with no box and the alert's message id in the
 caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
 rules=<ids>` otherwise) and never commits, runs anything or hands the alert
@@ -1183,7 +1214,7 @@ optional `:<port>`, with no control or whitespace character anywhere in it;
 anything else, userinfo included, exits 1 with `telegram-alert: refusing TELEGRAM_API_BASE: it must
 be https://, or http:// to 127.0.0.1, ::1 or localhost` before the env file
 is read and before any request. The text is
-`Post office: <flagged|Certified|PIN locked> <message_id> from <sender> to
+`Post office: <flagged|Certified|PIN locked|wake dropped> <message_id> from <sender> to
 <recipients> kind <kind> repo <repo> rules <ids>` (`none` for a null field
 or an empty list), plus `Open the post office window and enter your PIN to
 release it.` for `certified` and `<count> alerts since the last message;
