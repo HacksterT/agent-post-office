@@ -96,7 +96,8 @@ def alert(n: int, event: str = "flagged") -> alerts.Alert:
 
 def raise_one(conn: sqlite3.Connection, item: alerts.Alert) -> None:
     with conn:
-        alerts.raise_alert(conn, item)
+        alerts.record_alert(conn, item)
+    alerts.hand_in(item)
 
 
 def rows(action: str) -> list[Any]:
@@ -147,6 +148,52 @@ def test_raise_alert_writes_the_row_in_the_callers_transaction(conn):
         (None, "postmaster_alert", "m-2", "event=certified rules="),
         (None, "postmaster_alert", None, "event=pin_lockout rules="),
     ]
+
+
+def test_record_alert_writes_the_row_and_hands_nothing_in(
+    conn, command, postoffice_home
+):
+    command()
+    alerter = alerts.Alerter(postoffice_home, FakeClock())
+    with alerter.registered():
+        conn.execute("BEGIN")
+        alerts.record_alert(conn, alert(1))
+        conn.rollback()
+        assert rows("postmaster_alert") == []
+        with conn:
+            alerts.record_alert(conn, alert(1))
+            alerts.record_alert(
+                conn, alerts.Alert("certified", "m-2", None, [], None, None, [])
+            )
+            alerts.record_alert(
+                conn, alerts.Alert("pin_lockout", None, None, [], None, None, [])
+            )
+    assert rows("postmaster_alert") == [
+        (None, "postmaster_alert", "m-1", "rules=R1"),
+        (None, "postmaster_alert", "m-2", "event=certified rules="),
+        (None, "postmaster_alert", None, "event=pin_lockout rules="),
+    ]
+    assert alerter.due == []
+    assert alerter.window_end is None
+
+
+def test_hand_in_fills_due_only_with_the_command_set(
+    conn, command, postoffice_home, monkeypatch
+):
+    clock = FakeClock()
+    alerter = alerts.Alerter(postoffice_home, clock)
+    with alerter.registered():
+        monkeypatch.delenv(alerts.COMMAND_VAR, raising=False)
+        alerts.hand_in(alert(1))
+        monkeypatch.setenv(alerts.COMMAND_VAR, "")
+        alerts.hand_in(alert(1))
+        assert alerter.due == []
+        assert alerter.window_end is None
+        command()
+        alerts.hand_in(alert(2))
+    assert alerter.due == [(alert(2), 1)]
+    assert alerter.window_end == clock.now + alerts.WINDOW_SECONDS
+    assert audit_entries() == []
 
 
 def test_five_alerts_in_a_minute_give_two_runs(conn, command, postoffice_home):
@@ -402,11 +449,23 @@ def header(**fields: Any) -> dict[str, Any]:
 
 
 def run_script(
-    api: BotApi, env: Path, line: str, path: str | None = None
+    api: BotApi,
+    env: Path,
+    line: str,
+    path: str | None = None,
+    base: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    """Run the script against `api`, or against `base` when given.
+
+    `base=""` leaves TELEGRAM_API_BASE unset, so the script uses its default.
+    """
     environ = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
     environ["POSTOFFICE_ALERT_ENV_FILE"] = str(env)
-    environ["TELEGRAM_API_BASE"] = api.base
+    environ.pop("TELEGRAM_API_BASE", None)
+    if base is None:
+        environ["TELEGRAM_API_BASE"] = api.base
+    elif base:
+        environ["TELEGRAM_API_BASE"] = base
     if path is not None:
         environ["PATH"] = path
     return subprocess.run(
@@ -574,6 +633,115 @@ def test_no_secret_reaches_an_argument_list(bot_api, env_file, tmp_path):
     assert "--config" in logged
     assert TOKEN not in logged
     assert CHAT_ID not in logged
+
+
+BASE_REFUSAL = (
+    "telegram-alert: refusing TELEGRAM_API_BASE: it must be https://,"
+    " or http:// to 127.0.0.1, ::1 or localhost"
+)
+
+
+def stub_curl(directory: Path) -> tuple[str, Path]:
+    """Put a `curl` first on PATH that logs its argv and fails without a request."""
+    wrappers = directory / "bin"
+    wrappers.mkdir()
+    log = directory / "curl.log"
+    curl = wrappers / "curl"
+    curl.write_text(f'#!/bin/sh\nprintf "%s\\n" "--- curl" "$@" >> "{log}"\nexit 7\n')
+    curl.chmod(0o755)
+    return f"{wrappers}{os.pathsep}{os.environ['PATH']}", log
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://example.com",
+        "http://127.0.0.1@example.com",
+        "http://localhost.example.com",
+        "http://127.0.0.1.example.com",
+        "api.telegram.org",
+        "ftp://127.0.0.1",
+        "HTTP://127.0.0.1",
+        "http://user@127.0.0.1",
+        "http://127.0.0.1:",
+        "http://127.0.0.1:80@example.com",
+        "http://127.0.0.1/x\nurl = http://example.com/",
+        "https://bot-api.invalid/x\nurl = http://example.com/",
+        "http://127.0.0.1\nurl = http://example.com/",
+        "https://bot-api.invalid/x\rurl = http://example.com/",
+        "http://127.0.0.1/x\rurl = http://example.com/",
+        "https://bot-api.invalid/x\ty",
+        "http://127.0.0.1/x\ty",
+        "https://bot-api.invalid/x y",
+        "http://localhost/x y",
+        "https://bot-api.invalid/x\vy",
+        "https://bot-api.invalid/x\fy",
+        "https://bot-api.invalid/x\x01y",
+        "http://127.0.0.1/x\x01y",
+        "https://bot-api.invalid/x\x1fy",
+        "http://[::1]/x\x7fy",
+    ],
+)
+def test_the_script_refuses_a_base_off_https_or_loopback(
+    bot_api, env_file, tmp_path, base
+):
+    path, curl_log = stub_curl(tmp_path)
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n", path, base)
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [BASE_REFUSAL]
+    assert base not in result.stderr
+    assert_quiet(result)
+    assert not curl_log.exists()
+    assert bot_api.requests == []
+
+
+def test_the_script_sends_through_a_localhost_base(bot_api, env_file):
+    base = bot_api.base.replace("127.0.0.1", "localhost")
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n", base=base)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert_quiet(result)
+    assert sent_text(bot_api).startswith("Post office: flagged 20261205T000000Z-abc")
+
+
+@pytest.mark.parametrize(
+    "base",
+    ["http://[::1]:{port}", "https://bot-api.invalid", ""],
+    ids=["ipv6-loopback", "https", "default"],
+)
+def test_the_script_takes_an_allowed_base_to_curl(bot_api, env_file, tmp_path, base):
+    path, curl_log = stub_curl(tmp_path)
+    port = bot_api.base.rsplit(":", 1)[1]
+    line = json.dumps(header()) + "\n"
+    result = run_script(bot_api, env_file, line, path, base.format(port=port))
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == ["telegram-alert: the Telegram request failed"]
+    assert_quiet(result)
+    logged = curl_log.read_text()
+    assert logged.splitlines().count("--- curl") == 1
+    assert TOKEN not in logged
+    assert CHAT_ID not in logged
+    assert bot_api.requests == []
+
+
+def test_the_script_runs_curl_with_q_first(bot_api, env_file, tmp_path):
+    path, curl_log = stub_curl(tmp_path)
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n", path)
+    assert result.returncode == 1
+    assert_quiet(result)
+    assert curl_log.read_text().splitlines()[:2] == ["--- curl", "-q"]
+
+
+def test_the_script_ignores_a_curlrc(bot_api, env_file, user_home, monkeypatch):
+    """A .curlrc url line would make curl send a second request if it were read."""
+    monkeypatch.setenv("CURL_HOME", str(user_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(user_home))
+    (user_home / ".curlrc").write_text(f'url = "{bot_api.base}/from-curlrc"\n')
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert_quiet(result)
+    sent_text(bot_api)
 
 
 def test_the_script_is_executable():

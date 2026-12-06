@@ -404,26 +404,34 @@ def _ask(url: str, model: str, prompt: str) -> tuple[str, list[str], str, str]:
 
 
 def screen(
-    conn: sqlite3.Connection, message_id: str, home: Path | None = None
+    conn: sqlite3.Connection,
+    message_id: str,
+    home: Path | None = None,
+    *,
+    replaceable: tuple[str, ...] = REPLACEABLE,
 ) -> Verdict:
     """Screen one letter and record the verdict; the caller commits.
 
     Raises Refused, writing nothing and sending nothing, when the postmaster
     is off, its URL is not on loopback, the letter is unknown, or the
-    letter's screening is settled (a status not in `REPLACEABLE`), which is
-    checked before the letter is read. A letter whose quoted block is over
+    letter's screening is settled (a status not in `replaceable`, by default
+    `REPLACEABLE`), which is checked before the letter is read. A letter whose quoted block is over
     `LETTER_MAX_BYTES` or whose files are over `FILES_CONTENT_MAX_BYTES` is
     `flagged` / `TOO_LONG` without a request, before the rules file is read.
     The model call runs with no write transaction open on `conn`; the
-    `screenings` row (upserted only over a replaceable status) and the
-    `postmaster_screen` audit row are written after it. When the screening
-    was settled during the call, Refused is raised and nothing is written.
+    `screenings` row (upserted only over a status in `replaceable`, checked
+    in the write itself) and the `postmaster_screen` audit row are written
+    after it. When the screening was settled during the call, Refused is
+    raised and nothing is written. The server's worker passes `("queued",)`,
+    so it writes only over a still-`queued` row and a screening that loses
+    the race to another worker or `postoffice postmaster check` writes
+    nothing.
     """
     url, model = settings()
     existing = conn.execute(
         "SELECT status FROM screenings WHERE message_id = ?", (message_id,)
     ).fetchone()
-    if existing is not None and existing[0] not in REPLACEABLE:
+    if existing is not None and existing[0] not in replaceable:
         raise Refused(SETTLED)
     home = Path(home) if home is not None else config.data_home()
     try:
@@ -456,7 +464,7 @@ def screen(
         " rules = excluded.rules, reason = excluded.reason,"
         " rules_sha256 = excluded.rules_sha256, model = excluded.model,"
         " screened_at = excluded.screened_at"
-        f" WHERE screenings.status IN ({', '.join('?' * len(REPLACEABLE))})",
+        f" WHERE screenings.status IN ({', '.join('?' * len(replaceable))})",
         (
             message_id,
             verdict.status,
@@ -465,7 +473,7 @@ def screen(
             verdict.rules_sha256,
             verdict.model,
             db.utc_now(),
-            *REPLACEABLE,
+            *replaceable,
         ),
     )
     if cursor.rowcount == 0:

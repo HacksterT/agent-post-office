@@ -44,7 +44,10 @@ a missing blob file still gives `message not found`. Tests must
 always use a temporary home, never the real one: the autouse fixture in
 `tests/conftest.py` points `POSTOFFICE_HOME` at each test's `tmp_path`, and
 another points `HOME` at an empty temporary directory, so no test (nor the
-shim or hook it launches) sees the owner's token files.
+shim or hook it launches) sees the owner's token files. A session-wide
+guard in `tests/conftest.py` wraps `db.connect` and fails any test whose
+store resolves outside the pytest base temp directory, before anything is
+created or opened; `monkeypatch.undo()` does not remove it.
 `db.connect` makes the data home 0700 and `postoffice.db` with its `-wal` and
 `-shm` files 0600 on every open, and tightens looser modes.
 
@@ -659,9 +662,19 @@ order), one at a time, each in a worker thread on its own `db.connect`
 transaction; shutdown cancels it without waiting for a model call, and a
 letter whose verdict was not committed stays `queued` for the next start.
 Delivery and `/events` push never wait for it. A `flagged` verdict also
-raises an alert through `alerts.raise_alert` (below), which writes, in the
-same transaction, one `postmaster_alert` audit row with no box, the message
-id and detail `rules=<ids>`, never the reason or any content. An
+raises an alert (below): `alerts.record_alert` writes, in the same
+transaction, one `postmaster_alert` audit row with no box, the message id and
+detail `rules=<ids>`, never the reason or any content, and `alerts.hand_in`
+hands the alert to the alerter only after that transaction commits. A letter
+whose verdict fails to commit gets no alert, and a failed hand-in leaves the
+committed verdict as it is. The worker's verdict, its `postmaster_screen`
+row and any alert are written only while the letter is still `queued`,
+checked in the write's transaction: a worker screening that finds the letter
+already settled (by another worker, a restarted server or `postoffice
+postmaster check`) writes nothing, hands in no alert, does not settle it as
+`screening failed` and does not skip it. A thread abandoned at shutdown may
+still finish its model call, but it can write only over a row that is still
+`queued`. An
 `unscreened` verdict is final: the worker never selects it again and
 nothing retries it. While the postmaster is off the worker
 screens nothing and leaves queued rows queued. A letter whose screening
@@ -672,8 +685,8 @@ own transaction as `unscreened` with rules `[]`, the fixed reason
 rules= latency_ms=0 rules_sha256=none`; it gets no `postmaster_alert` and,
 like any `unscreened` letter, is never selected again. A row that is no
 longer `queued` by then is left alone with no audit row. Only when that
-settle write fails is the letter rolled back and skipped until the server
-restarts, staying `queued`. Nothing ends the worker or the server, and it
+settle write fails is the letter skipped until the server restarts, staying
+`queued`. Nothing ends the worker or the server, and it
 logs and prints nothing. Agents never see a screening: `check_box`, `read`,
 `get_thread`, `get_file`, `whoami`, `/events` and the SessionStart hook are
 unchanged.
@@ -686,12 +699,16 @@ an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
 `box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
 the letter's headers, never its summary, parts or files. Only `flagged` has
 a caller today (the screening worker); `certified` and `pin_lockout` are
-ready for later stories. `raise_alert(conn, alert)` writes one
+ready for later stories. `record_alert(conn, alert)` writes one
 `postmaster_alert` audit row with no box and the alert's message id in the
 caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
-rules=<ids>` otherwise) and never commits or runs anything. It then hands the
-alert to the running alerter, unless `$POSTOFFICE_ALERT_COMMAND` is unset or
-empty, in which case only the row is written.
+rules=<ids>` otherwise) and never commits, runs anything or hands the alert
+in. The caller calls `hand_in(alert)` after its commit: it hands the alert to
+the running alerter, never touches the store, and does nothing when
+`$POSTOFFICE_ALERT_COMMAND` is unset or empty or no alerter is running.
+`raise_alert(conn, alert)` is the two combined, `record_alert` then
+`hand_in`, so it hands the alert in before the caller commits and an alert
+can go out for a write that later rolls back.
 
 The alert command runs only from `postoffice serve`'s background alerter
 (`alerts.Alerter`, started in the server app's lifespan beside the
@@ -720,8 +737,14 @@ line with `jq` and takes the first `TELEGRAM_BOT_TOKEN=` and
 (`$POSTOFFICE_ALERT_ENV_FILE` overrides the path; one pair of surrounding
 quotes is removed), never sourcing the file. It posts one plain-text
 `sendMessage` to `${TELEGRAM_API_BASE:-<the Bot API>}` with curl
-(`--max-time 8`), giving curl its URL and body through pipes so neither the
-token nor the chat id is in any argument list, file or output. The text is
+(`-q` first, so `~/.curlrc` is ignored, and `--max-time 8`), giving curl its
+URL and body through pipes so neither the token nor the chat id is in any
+argument list, file or output. The base must be the default, any `https://`
+base, or `http://` to exactly `127.0.0.1`, `[::1]` or `localhost` with an
+optional `:<port>`, with no control or whitespace character anywhere in it;
+anything else, userinfo included, exits 1 with `telegram-alert: refusing TELEGRAM_API_BASE: it must
+be https://, or http:// to 127.0.0.1, ::1 or localhost` before the env file
+is read and before any request. The text is
 `Post office: <flagged|Certified|PIN locked> <message_id> from <sender> to
 <recipients> kind <kind> repo <repo> rules <ids>` (`none` for a null field
 or an empty list), plus `Open the post office window and enter your PIN to

@@ -1,8 +1,11 @@
 """Alerts to the owner outside the window, through the alert command.
 
-`raise_alert` writes one `postmaster_alert` audit row in the caller's
-transaction and hands the alert to the process's running `Alerter`, which
-`server.create_app` runs in its lifespan. The alerter runs
+`record_alert` writes one `postmaster_alert` audit row in the caller's
+transaction, and `hand_in`, called after the caller commits, hands the alert
+to the process's running `Alerter` without touching the store;
+`server.create_app` runs the alerter in its lifespan. `raise_alert` does both
+before the caller commits, so its alert can go out for a write that later
+rolls back. The alerter runs
 `$POSTOFFICE_ALERT_COMMAND` (an absolute path, no shell, no arguments) in a
 worker thread with one JSON line of headers on stdin, never the summary, the
 body, files or the model's reason. It sends at most one alert per
@@ -76,12 +79,11 @@ def letter_event(
     return Alert(event, message_id, sender, recipients, kind, repo, list(rules))
 
 
-def raise_alert(conn: sqlite3.Connection, alert: Alert) -> None:
-    """Write the `postmaster_alert` row and hand the alert to the running alerter.
+def record_alert(conn: sqlite3.Connection, alert: Alert) -> None:
+    """Write the alert's `postmaster_alert` audit row.
 
-    Joins the caller's transaction and doesn't commit. Never runs the command.
-    With no running alerter, or `$POSTOFFICE_ALERT_COMMAND` unset or empty,
-    only the audit row is written.
+    Joins the caller's transaction and doesn't commit. Hands nothing to an
+    alerter: call `hand_in` after the commit.
     """
     rules = ",".join(alert.rules)
     detail = (
@@ -90,12 +92,31 @@ def raise_alert(conn: sqlite3.Connection, alert: Alert) -> None:
         else f"event={alert.event} rules={rules}"
     )
     audit.record(conn, None, "postmaster_alert", alert.message_id, detail)
+
+
+def hand_in(alert: Alert) -> None:
+    """Hand the alert to the running alerter. Call after the caller commits.
+
+    Never touches the store and never runs the command. Does nothing with no
+    running alerter, or `$POSTOFFICE_ALERT_COMMAND` unset or empty.
+    """
     if not os.environ.get(COMMAND_VAR):
         return
     with _registry_lock:
         alerter = _running[-1] if _running else None
     if alerter is not None:
         alerter.hand_in(alert)
+
+
+def raise_alert(conn: sqlite3.Connection, alert: Alert) -> None:
+    """Write the `postmaster_alert` row and hand the alert to the running alerter.
+
+    Hands the alert in before the caller commits, so an alert can go out for a
+    write that later rolls back. New callers should call `record_alert` in
+    their transaction and `hand_in` after the commit.
+    """
+    record_alert(conn, alert)
+    hand_in(alert)
 
 
 # The alerters whose `run` is running in this process; the latest gets alerts.
