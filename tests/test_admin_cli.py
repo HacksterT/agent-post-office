@@ -431,16 +431,25 @@ def test_keychain_gets_the_token_on_stdin_only(capsys, monkeypatch):
 def test_keychain_write_timeout_kills_a_hanging_security(tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    pid_file = tmp_path / "security.pid"
     security = bin_dir / "security"
-    security.write_text(f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
+    security.write_text("#!/bin/sh\nexec sleep 60\n")
     security.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(admin, "KEYCHAIN_WRITE_TIMEOUT_SECONDS", 0.5)
+    real_popen = subprocess.Popen
+    processes: list[subprocess.Popen[Any]] = []
+
+    def recording_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        process = real_popen(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", recording_popen)
     started = time.monotonic()
     assert admin.write_keychain("claude_code", "po_made_up") is False
     assert time.monotonic() - started < 10
-    pid = int(pid_file.read_text())
+    assert len(processes) == 1
+    pid = processes[0].pid
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 
