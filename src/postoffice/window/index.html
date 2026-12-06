@@ -13,7 +13,7 @@
 <button type="button" id="compose-open" disabled>Write a letter</button>
 <span id="compose-reason" hidden></span>
 </div>
-<p id="certified-count" role="status">Certified 0</p>
+<p id="certified-count" role="status"><span id="certified-pill" hidden></span></p>
 <div id="views">
 <button type="button" id="admin-open">Back office</button>
 <button type="button" id="admin-close" hidden>Back to the counter</button>
@@ -141,11 +141,13 @@
 </div>
 </form>
 </dialog>
-<dialog id="release" role="dialog" aria-modal="true" aria-labelledby="release-title">
-<h2 id="release-title"></h2>
+<dialog id="release" role="dialog" aria-modal="true" aria-labelledby="release-title" aria-describedby="release-letter">
+<h2 id="release-title">Sign for this letter</h2>
+<p id="release-letter"></p>
 <form id="release-form" method="dialog">
 <label for="release-pin">PIN</label>
 <input type="password" id="release-pin" inputmode="numeric" autocomplete="off" maxlength="4" pattern="[0-9]{4}" required>
+<p id="release-signature">Your PIN is your signature.</p>
 <p id="release-message" role="alert" hidden></p>
 <div id="release-actions">
 <button type="submit" id="release-yes">Release</button>

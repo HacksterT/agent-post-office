@@ -6,6 +6,7 @@
   --paper: #f3eee4;
   --ink: #1c140c;
   --stamp-red: #8e1c2c;
+  --certified-green: #1e5631;
   --marble: #cfc8bc;
   --lamp: #1f5d3a;
   --column-min: 16rem;
@@ -107,13 +108,21 @@ body {
   font-size: 1rem;
 }
 
-[id="certified-count"][hidden],
-[id="tray"][hidden] {
+[id="certified-pill"] {
+  display: inline-block;
+  padding: 0.15rem 0.65rem;
+  border-radius: 999px;
+  background: var(--certified-green);
+  color: var(--paper);
+}
+
+[id="certified-pill"][hidden] {
   display: none;
 }
 
-[id="tray"] {
-  margin: 1rem 1rem 0;
+[id="certified-count"][hidden],
+[id="tray"][hidden] {
+  display: none;
 }
 
 [id="tray"] [id="certified-message"] {
@@ -719,6 +728,15 @@ body {
   font-size: 1.35rem;
 }
 
+[id="tray"] {
+  margin: 1rem 1rem 0;
+  border-top: 0.5rem solid var(--certified-green);
+}
+
+[id="certified-title"] {
+  color: var(--certified-green);
+}
+
 .admin-form {
   display: grid;
   grid-template-columns: 8rem minmax(0, 1fr);
@@ -906,8 +924,13 @@ body {
 }
 
 [id="release-title"] {
-  margin: 0 0 0.75rem;
+  margin: 0 0 0.35rem;
   font-size: 1.15rem;
+  overflow-wrap: anywhere;
+}
+
+[id="release-letter"] {
+  margin: 0 0 0.75rem;
   overflow-wrap: anywhere;
 }
 
@@ -926,6 +949,17 @@ body {
   font-family: var(--font);
   font-size: 1.1rem;
   letter-spacing: 0.3em;
+}
+
+[id="release-signature"] {
+  max-width: 16rem;
+  margin: 0.15rem 0 0;
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.9rem;
+  font-style: italic;
 }
 
 [id="release-message"] {

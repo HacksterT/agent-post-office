@@ -69,6 +69,7 @@ ROOT_VALUES = {
     "--paper": "#f3eee4",
     "--ink": "#1c140c",
     "--stamp-red": "#8e1c2c",
+    "--certified-green": "#1e5631",
     "--marble": "#cfc8bc",
     "--lamp": "#1f5d3a",
     "--column-min": "16rem",
@@ -749,7 +750,11 @@ def test_index_html_has_the_certified_tray_and_release_dialog():
     html = _read("index.html")
     plate = re.search(r'<header id="plate">.*?</header>', html, re.DOTALL)
     assert plate is not None
-    assert '<p id="certified-count" role="status">Certified 0</p>' in plate[0]
+    assert (
+        '<p id="certified-count" role="status">'
+        '<span id="certified-pill" hidden></span></p>' in plate[0]
+    )
+    assert "Certified 0" not in html
     tray = html.index('<section id="tray"')
     assert tray < html.index('<div id="columns"')
     for text in (
@@ -761,8 +766,20 @@ def test_index_html_has_the_certified_tray_and_release_dialog():
         assert text in html
     dialog = re.search(r'<dialog id="release".*?</dialog>', html, re.DOTALL)
     assert dialog is not None
+    opening = dialog[0][: dialog[0].index(">") + 1]
+    assert 'aria-labelledby="release-title"' in opening
+    assert 'aria-describedby="release-letter"' in opening
+    heading = (
+        '<h2 id="release-title">Sign for this letter</h2>\n<p id="release-letter"></p>'
+    )
+    assert heading in dialog[0]
     field = re.search(r'<input [^>]*id="release-pin"[^>]*>', dialog[0])
     assert field is not None
+    form = re.search(r'<form id="release-form".*?</form>', dialog[0], re.DOTALL)
+    assert form is not None
+    signature = '<p id="release-signature">Your PIN is your signature.</p>'
+    assert form[0].index(field[0]) < form[0].index(signature)
+    assert form[0].index(signature) < form[0].index('id="release-message"')
     for attribute in (
         'type="password"',
         'inputmode="numeric"',
@@ -785,7 +802,14 @@ def test_window_js_has_the_certified_tray():
         assert f'addField(item, "{label}"' in entry
     assert 'askConfirm(\n        reject,\n        "certified"' in entry
     load = _function_body(javascript, "loadCertified")
-    assert '"Certified " + list.length' in load
+    assert 'const pill = document.getElementById("certified-pill");' in load
+    assert 'pill.textContent = "Certified " + list.length;' in load
+    assert "pill.hidden = list.length === 0;" in load
+    assert load.index("if (list === null) return;") < load.index("pill.textContent")
+    release = _function_body(javascript, "openRelease")
+    assert 'getElementById("release-letter").textContent =' in release
+    assert '"Letter " + messageId + " from " + sender' in release
+    assert "release-title" not in javascript
     assert "certified-empty" in load
     assert "loadCertified()" in _function_body(javascript, "tickFull")
     boot = _function_body(javascript, "boot")
@@ -1052,3 +1076,34 @@ def test_page_files_carry_no_postal_service_mark():
         text = _read(name).lower()
         for word in ("usps", "eagle", "postal service", "<img", "<svg"):
             assert word not in text, (name, word)
+
+
+def test_window_css_certified_green_has_text_contrast_on_paper():
+    block, _ = _root_and_rest(_read("window.css"))
+    declarations = dict(re.findall(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", block))
+    light, dark = sorted(
+        (
+            _luminance(declarations["--certified-green"]),
+            _luminance(declarations["--paper"]),
+        ),
+        reverse=True,
+    )
+    assert (light + 0.05) / (dark + 0.05) >= 4.5
+
+
+def test_window_css_styles_the_certified_tray_and_pill_green():
+    css = _read("window.css")
+    tray = _rule(css, '[id="tray"]', None)
+    title = _rule(css, '[id="certified-title"]', None)
+    assert tray["border-top"] == "0.5rem solid var(--certified-green)"
+    assert title["color"] == "var(--certified-green)"
+    for declarations in (tray, title):
+        assert "var(--stamp-red)" not in declarations.values()
+    pill = _rule(css, '[id="certified-pill"]', None)
+    assert pill["background"] == "var(--certified-green)"
+    assert pill["color"] == "var(--paper)"
+    assert "border-radius" in pill and "padding" in pill
+    assert _rule(css, '[id="certified-pill"][hidden]', None)["display"] == "none"
+    signature = _rule(css, '[id="release-signature"]', None)
+    assert signature["border-top"] == "1px solid var(--ink)"
+    assert signature["color"] == "var(--ink)"
