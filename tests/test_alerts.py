@@ -665,6 +665,21 @@ def stub_curl(directory: Path) -> tuple[str, Path]:
         "http://user@127.0.0.1",
         "http://127.0.0.1:",
         "http://127.0.0.1:80@example.com",
+        "http://127.0.0.1/x\nurl = http://example.com/",
+        "https://bot-api.invalid/x\nurl = http://example.com/",
+        "http://127.0.0.1\nurl = http://example.com/",
+        "https://bot-api.invalid/x\rurl = http://example.com/",
+        "http://127.0.0.1/x\rurl = http://example.com/",
+        "https://bot-api.invalid/x\ty",
+        "http://127.0.0.1/x\ty",
+        "https://bot-api.invalid/x y",
+        "http://localhost/x y",
+        "https://bot-api.invalid/x\vy",
+        "https://bot-api.invalid/x\fy",
+        "https://bot-api.invalid/x\x01y",
+        "http://127.0.0.1/x\x01y",
+        "https://bot-api.invalid/x\x1fy",
+        "http://[::1]/x\x7fy",
     ],
 )
 def test_the_script_refuses_a_base_off_https_or_loopback(
@@ -707,6 +722,26 @@ def test_the_script_takes_an_allowed_base_to_curl(bot_api, env_file, tmp_path, b
     assert TOKEN not in logged
     assert CHAT_ID not in logged
     assert bot_api.requests == []
+
+
+def test_the_script_runs_curl_with_q_first(bot_api, env_file, tmp_path):
+    path, curl_log = stub_curl(tmp_path)
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n", path)
+    assert result.returncode == 1
+    assert_quiet(result)
+    assert curl_log.read_text().splitlines()[:2] == ["--- curl", "-q"]
+
+
+def test_the_script_ignores_a_curlrc(bot_api, env_file, user_home, monkeypatch):
+    """A .curlrc url line would make curl send a second request if it were read."""
+    monkeypatch.setenv("CURL_HOME", str(user_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(user_home))
+    (user_home / ".curlrc").write_text(f'url = "{bot_api.base}/from-curlrc"\n')
+    result = run_script(bot_api, env_file, json.dumps(header()) + "\n")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert_quiet(result)
+    sent_text(bot_api)
 
 
 def test_the_script_is_executable():
