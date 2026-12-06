@@ -29,8 +29,9 @@ Boxes already have an `active` column, and an inactive box's tokens get 401 and 
 | F05-S03 | Window admin API for repos and boxes | Must-Have | open |
 | F05-S04 | Window admin API for tokens | Must-Have | open |
 | F05-S05 | Admin page in the window | Must-Have | open |
+| F05-S06 | An `admin` kind for mail that isn't about a repo | Should-Have | open |
 
-S01 and S02 are independent. S03 needs S01 and S02. S04 needs S03 (it reuses its guard and write path). S05 needs S03 and S04. Each story file is the building agent's whole prompt.
+S01 and S02 are independent. S03 needs S01 and S02. S04 needs S03 (it reuses its guard and write path). S05 needs S03 and S04. S06 is independent but runs after S05 (both touch `window.js`). Each story file is the building agent's whole prompt.
 
 ## Non-Goals
 
@@ -39,6 +40,7 @@ S01 and S02 are independent. S03 needs S01 and S02. S04 needs S03 (it reuses its
 - Editing a box's card, notify settings or display name after creation, or a repo's path.
 - Any admin action over MCP, or from any agent. The window and the CLI are the only admin surfaces.
 - Exposing the window beyond loopback.
+- Proxy reads of the Mac for cloud agents (Duet asking GrokBot about hardware, files or settings) as an automated service. That is Phase 4 of `docs/design.md`; S06 only gives such questions a mail kind.
 
 ## Dependencies
 
