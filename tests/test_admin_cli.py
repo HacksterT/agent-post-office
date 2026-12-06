@@ -657,6 +657,40 @@ def test_token_file_refuses_a_folder_that_is_not_yours(
         assert os.listdir(kept) == []
 
 
+def home_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    def home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", home)
+
+
+def test_token_file_refuses_when_the_home_folder_cannot_be_found(
+    user_home, capsys, monkeypatch
+):
+    home_is_unknown(monkeypatch)
+    code, out, err = run(capsys, "admin", "issue-token", "claude_code", "--token-file")
+    assert code == 1
+    assert out == ""
+    assert err == "postoffice: cannot find your home folder for ~/.config/postoffice\n"
+    assert "Could not determine home directory" not in err
+    assert credentials() == []
+    assert audit_rows() == []
+    assert os.listdir(user_home) == []
+
+
+def test_issue_token_without_token_file_never_looks_up_the_home_folder(
+    capsys, monkeypatch
+):
+    home_is_unknown(monkeypatch)
+    code, _, _ = run(capsys, "admin", "issue-token", "claude_code")
+    assert code == 0
+    [(token_hash, box_id, _, revoked_at)] = credentials()
+    assert (box_id, revoked_at) == ("claude_code", None)
+    assert audit_rows() == [
+        (None, "admin_issue_token", f"box=claude_code label= hash={token_hash[:8]}")
+    ]
+
+
 def test_token_file_help_names_the_path_and_mode(capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["admin", "issue-token", "--help"])
