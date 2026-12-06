@@ -1384,6 +1384,7 @@
     addCell(row, boxId);
     addCell(row, asText(box.display_name)).className = "cell-wrap";
     addCell(row, statusWord(active));
+    addCell(row, asText(box.door));
     addCell(row, asText(box.live_credentials));
     const cell = addCell(row, "");
     if (active && boxId === "troy") return row;

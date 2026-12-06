@@ -22,12 +22,14 @@ class Identity:
 
     `token_hash` is the sha256 of the request's token, never the token, so a
     long-lived request can check the credential is still live. It is left out
-    of the repr.
+    of the repr. `door` is the door of the listener that authenticated the
+    request, which the box's stored door matched then.
     """
 
     box_id: str
     repo_id: str | None
     token_hash: str = field(repr=False)
+    door: str
 
 
 def bind(scope: Scope, identity: Identity) -> Scope:

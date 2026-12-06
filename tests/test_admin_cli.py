@@ -986,7 +986,7 @@ def test_add_box_then_issue_token(capsys):
     code, _, _ = run(capsys, "admin", "add-box", "hermes", "--name", "Hermes")
     assert code == 0
     assert query("SELECT * FROM boxes WHERE box_id = 'hermes'") == [
-        ("hermes", "Hermes", None, "none", None, 1)
+        ("hermes", "Hermes", None, "none", None, 1, "internal")
     ]
     code, out, _ = run(capsys, "admin", "issue-token", "hermes")
     assert code == 0
@@ -1386,15 +1386,175 @@ def test_boxes_lists_status_and_live_credentials(capsys):
     _, out, _ = run(capsys, "admin", "issue-token", "troy")
     run(capsys, "admin", "revoke", auth.hash_token(out.strip())[:8])
     run(capsys, "admin", "deactivate-box", "claude_desktop")
+    run(capsys, "admin", "set-door", "claude_desktop", "tunnel")
 
     code, out, err = run(capsys, "admin", "boxes")
     assert (code, err) == (0, "")
     assert out.splitlines() == [
-        "claude_code\tClaude Code\tactive\t0",
-        "claude_desktop\tClaude Desktop\tinactive\t0",
-        "troy\tTroy\tactive\t1",
+        "claude_code\tClaude Code\tactive\t0\tinternal",
+        "claude_desktop\tClaude Desktop\tinactive\t0\ttunnel",
+        "troy\tTroy\tactive\t1\tinternal",
     ]
     assert audit_rows()[-1] == (None, "admin_boxes", "count=3")
+
+
+# --- set-door, allow-recipient and disallow-recipient ------------------------
+
+
+def doors() -> list[Any]:
+    return query("SELECT box_id, door FROM boxes ORDER BY box_id")
+
+
+def allowed() -> list[Any]:
+    return query(
+        "SELECT box_id, recipient_box FROM allowed_recipients"
+        " ORDER BY box_id, recipient_box"
+    )
+
+
+def test_set_door_moves_a_box_and_back(capsys):
+    code, out, err = run(capsys, "admin", "set-door", "claude_desktop", "tunnel")
+    assert (code, out, err) == (0, "box claude_desktop now has door tunnel\n", "")
+    assert doors() == [
+        ("claude_code", "internal"),
+        ("claude_desktop", "tunnel"),
+        ("troy", "internal"),
+    ]
+    assert audit_rows() == [
+        (None, "admin_set_door", "box=claude_desktop door=tunnel"),
+    ]
+    code, out, err = run(capsys, "admin", "set-door", "claude_desktop", "internal")
+    assert (code, out, err) == (0, "box claude_desktop now has door internal\n", "")
+    assert ("claude_desktop", "internal") in doors()
+    assert audit_rows()[-1] == (
+        None,
+        "admin_set_door",
+        "box=claude_desktop door=internal",
+    )
+
+
+def test_set_door_keeps_the_box_credentials(capsys):
+    _, out, _ = run(capsys, "admin", "issue-token", "claude_desktop")
+    run(capsys, "admin", "set-door", "claude_desktop", "tunnel")
+    assert resolve(out.strip()) == "claude_desktop"
+    assert query("SELECT revoked_at FROM credentials") == [(None,)]
+
+
+def test_allow_and_disallow_recipient(capsys):
+    code, out, err = run(
+        capsys, "admin", "allow-recipient", "claude_desktop", "claude_code"
+    )
+    assert (code, err) == (0, "")
+    assert out == "claude_code is now an allowed recipient of claude_desktop\n"
+    run(capsys, "admin", "allow-recipient", "claude_desktop", "troy")
+    assert allowed() == [
+        ("claude_desktop", "claude_code"),
+        ("claude_desktop", "troy"),
+    ]
+    code, out, err = run(
+        capsys, "admin", "disallow-recipient", "claude_desktop", "claude_code"
+    )
+    assert (code, err) == (0, "")
+    assert out == "claude_code is no longer an allowed recipient of claude_desktop\n"
+    assert allowed() == [("claude_desktop", "troy")]
+    assert audit_rows() == [
+        (
+            None,
+            "admin_allow_recipient",
+            "box=claude_desktop recipient=claude_code",
+        ),
+        (None, "admin_allow_recipient", "box=claude_desktop recipient=troy"),
+        (
+            None,
+            "admin_disallow_recipient",
+            "box=claude_desktop recipient=claude_code",
+        ),
+    ]
+
+
+def test_allow_list_ignores_activity_and_door(capsys):
+    run(capsys, "admin", "deactivate-box", "claude_desktop")
+    run(capsys, "admin", "deactivate-box", "claude_code")
+    before = len(audit_rows())
+    code, _, _ = run(
+        capsys, "admin", "allow-recipient", "claude_desktop", "claude_code"
+    )
+    assert code == 0
+    code, _, _ = run(capsys, "admin", "set-door", "claude_desktop", "tunnel")
+    assert code == 0
+    code, _, _ = run(
+        capsys, "admin", "disallow-recipient", "claude_desktop", "claude_code"
+    )
+    assert code == 0
+    assert len(audit_rows()) == before + 3
+
+
+@pytest.mark.parametrize(
+    ("setup", "argv", "message"),
+    [
+        ([], ["set-door", "ghost", "tunnel"], "no such box: ghost"),
+        ([], ["allow-recipient", "ghost", "troy"], "no such box: ghost"),
+        ([], ["allow-recipient", "claude_desktop", "ghost"], "no such box: ghost"),
+        ([], ["disallow-recipient", "ghost", "troy"], "no such box: ghost"),
+        (
+            [],
+            ["disallow-recipient", "claude_desktop", "ghost"],
+            "no such box: ghost",
+        ),
+        (
+            [],
+            ["set-door", "troy", "tunnel"],
+            (
+                "troy stays on the internal door: the window sends as troy"
+                " through the local server"
+            ),
+        ),
+        (
+            [],
+            ["set-door", "claude_desktop", "internal"],
+            "box claude_desktop already has door internal",
+        ),
+        (
+            [["set-door", "claude_desktop", "tunnel"]],
+            ["set-door", "claude_desktop", "tunnel"],
+            "box claude_desktop already has door tunnel",
+        ),
+        (
+            [["allow-recipient", "claude_desktop", "troy"]],
+            ["allow-recipient", "claude_desktop", "troy"],
+            "troy is already an allowed recipient of claude_desktop",
+        ),
+        (
+            [],
+            ["disallow-recipient", "claude_desktop", "troy"],
+            "troy is not an allowed recipient of claude_desktop",
+        ),
+    ],
+)
+def test_door_and_recipient_refusals_change_nothing(capsys, setup, argv, message):
+    for step in setup:
+        assert run(capsys, "admin", *step)[0] == 0
+    before = (doors(), allowed(), audit_rows())
+    code, out, err = run(capsys, "admin", *argv)
+    assert (code, out, err) == (1, "", f"postoffice: {message}\n")
+    assert (doors(), allowed(), audit_rows()) == before
+
+
+def test_set_door_refuses_an_unknown_door_in_admin():
+    conn = db.connect()
+    try:
+        with pytest.raises(admin.Refused, match="^door must be internal or tunnel$"):
+            admin.set_door(conn, "claude_desktop", "sideways")
+    finally:
+        conn.close()
+
+
+def test_set_door_sideways_is_a_usage_error(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["admin", "set-door", "claude_desktop", "sideways"])
+    assert exit_info.value.code == 2
+    assert ("claude_desktop", "internal") in doors()
+    assert audit_rows() == []
 
 
 # --- audit rows -------------------------------------------------------------
@@ -1423,6 +1583,17 @@ ADD_EXAMPLE = ["add-repo", "example", "--path", "/tmp/example-repo"]
             [["deactivate-box", "troy"]],
             ["reactivate-box", "troy"],
             "admin_reactivate_box",
+        ),
+        ([], ["set-door", "claude_desktop", "tunnel"], "admin_set_door"),
+        (
+            [],
+            ["allow-recipient", "claude_desktop", "troy"],
+            "admin_allow_recipient",
+        ),
+        (
+            [["allow-recipient", "claude_desktop", "troy"]],
+            ["disallow-recipient", "claude_desktop", "troy"],
+            "admin_disallow_recipient",
         ),
     ],
 )
@@ -1468,7 +1639,7 @@ def test_issue_token_audit_detail_holds_no_token_material(capsys):
 # --- argparse ---------------------------------------------------------------
 
 
-def test_admin_help_lists_the_eleven_commands(capsys):
+def test_admin_help_lists_the_fourteen_commands(capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["admin", "--help"])
     assert exit_info.value.code == 0
@@ -1485,6 +1656,9 @@ def test_admin_help_lists_the_eleven_commands(capsys):
         "boxes",
         "deactivate-box",
         "reactivate-box",
+        "set-door",
+        "allow-recipient",
+        "disallow-recipient",
     ):
         assert command in out
 

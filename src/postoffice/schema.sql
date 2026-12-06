@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS boxes (
   card_json     TEXT,                      -- Agent Card-style profile: what this agent can do
   notify_kind   TEXT,                      -- 'none' | 'channel' | 'webhook' | 'file' | 'session_message'
   notify_target TEXT,                      -- URL, path or session ref; NULL when none
-  active        INTEGER NOT NULL DEFAULT 1
+  active        INTEGER NOT NULL DEFAULT 1,
+  door          TEXT NOT NULL DEFAULT 'internal' -- 'internal' | 'tunnel': the one listener its tokens work on
 );
 
 CREATE TABLE IF NOT EXISTS repos (
@@ -16,6 +17,13 @@ CREATE TABLE IF NOT EXISTS repos (
   remote        TEXT,                      -- git remote URL, for matching
   description   TEXT,                      -- short description returned by list_repos
   active        INTEGER NOT NULL DEFAULT 1 -- 0 = deactivated: kept, but unseen outside admin
+);
+
+-- The boxes a box may write to while its door is 'tunnel'; none listed allows no one.
+CREATE TABLE IF NOT EXISTS allowed_recipients (
+  box_id        TEXT NOT NULL REFERENCES boxes(box_id),
+  recipient_box TEXT NOT NULL REFERENCES boxes(box_id),
+  PRIMARY KEY (box_id, recipient_box)
 );
 
 CREATE TABLE IF NOT EXISTS credentials (

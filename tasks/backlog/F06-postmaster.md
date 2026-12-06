@@ -25,7 +25,7 @@ Decided by Troy on 2026-12-05: internal mail gets a single layer with no hold, b
 | F06-S01 | Postal rules and the screening call | Must-Have | completed |
 | F06-S02 | Screen internal mail after delivery and mark flags in the window | Must-Have | completed |
 | F06-S03 | Alerts through an alert command and Telegram | Must-Have | completed |
-| F06-S04 | Doors per box and tunnel layer 1 | Must-Have | open |
+| F06-S04 | Doors per box and tunnel layer 1 | Must-Have | completed |
 | F06-S05 | Troy's release PIN | Must-Have | completed |
 | F06-S06 | Certified mail: hold before delivery, release with the PIN | Must-Have | open |
 

@@ -276,7 +276,10 @@ def boxes(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     audit.record(conn, None, "admin_boxes", detail=f"count={len(rows)}")
     for box in rows:
         status = "active" if box.active else "inactive"
-        print(f"{box.box_id}\t{box.display_name}\t{status}\t{box.live_credentials}")
+        print(
+            f"{box.box_id}\t{box.display_name}\t{status}"
+            f"\t{box.live_credentials}\t{box.door}"
+        )
     return 0
 
 
@@ -298,6 +301,43 @@ def reactivate_box(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     admin.reactivate_box(conn, box_id)
     audit.record(conn, None, "admin_reactivate_box", detail=f"box={box_id}")
     print(f"reactivated box {box_id}")
+    return 0
+
+
+def set_door(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id: str = args.box_id
+    door: str = args.door
+    admin.set_door(conn, box_id, door)
+    audit.record(conn, None, "admin_set_door", detail=f"box={box_id} door={door}")
+    print(f"box {box_id} now has door {door}")
+    return 0
+
+
+def allow_recipient(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id: str = args.box_id
+    recipient: str = args.recipient
+    admin.allow_recipient(conn, box_id, recipient)
+    audit.record(
+        conn,
+        None,
+        "admin_allow_recipient",
+        detail=f"box={box_id} recipient={recipient}",
+    )
+    print(f"{recipient} is now an allowed recipient of {box_id}")
+    return 0
+
+
+def disallow_recipient(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    box_id: str = args.box_id
+    recipient: str = args.recipient
+    admin.disallow_recipient(conn, box_id, recipient)
+    audit.record(
+        conn,
+        None,
+        "admin_disallow_recipient",
+        detail=f"box={box_id} recipient={recipient}",
+    )
+    print(f"{recipient} is no longer an allowed recipient of {box_id}")
     return 0
 
 
@@ -389,7 +429,8 @@ def serve(args: argparse.Namespace) -> int:
     host: str = args.host
     if not loopback_only(host):
         return 1
-    uvicorn.run(server.create_app(config.data_home()), host=host, port=args.port)
+    app = server.create_app(config.data_home(), door=args.door)
+    uvicorn.run(app, host=host, port=args.port)
     return 0
 
 
@@ -627,7 +668,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.set_defaults(handler=reactivate_repo)
 
     cmd = commands.add_parser(
-        "boxes", help="list boxes with their status and live credentials"
+        "boxes", help="list boxes with their status, live credentials and door"
     )
     cmd.set_defaults(handler=boxes)
 
@@ -642,6 +683,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cmd.add_argument("box_id")
     cmd.set_defaults(handler=reactivate_box)
+
+    cmd = commands.add_parser(
+        "set-door", help="move a box to a door; its tokens work only on that listener"
+    )
+    cmd.add_argument("box_id")
+    cmd.add_argument("door", choices=auth.DOORS)
+    cmd.set_defaults(handler=set_door)
+
+    cmd = commands.add_parser(
+        "allow-recipient", help="let a box write to a recipient from the tunnel door"
+    )
+    cmd.add_argument("box_id")
+    cmd.add_argument("recipient")
+    cmd.set_defaults(handler=allow_recipient)
+
+    cmd = commands.add_parser(
+        "disallow-recipient", help="take a recipient off a box's tunnel list"
+    )
+    cmd.add_argument("box_id")
+    cmd.add_argument("recipient")
+    cmd.set_defaults(handler=disallow_recipient)
 
     cmd = commands.add_parser(
         "set-pin", help="set or change the release PIN, typed at the terminal"
@@ -660,6 +722,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="loopback address to bind: 127.0.0.1, ::1 or localhost",
     )
     cmd.add_argument("--port", type=int, default=7311, help="port to bind")
+    cmd.add_argument(
+        "--door",
+        choices=auth.DOORS,
+        default="internal",
+        help="the door this listener serves: only tokens of boxes on it work"
+        " (default internal)",
+    )
 
     cmd = groups.add_parser(
         "window", help="run the mail window for a browser on localhost"
