@@ -177,7 +177,9 @@ A `/mcp` request body over 7056044 bytes (a 5 MiB file as base64 plus
 `GET /events` is push: an authenticated Server-Sent Events stream of
 header-only events (`message_id`, `thread_id`, `sender_box`, `kind`,
 `repo_id`, `summary`, `response_expected`; never parts) for the caller's box
-and repo, by the same repo rule as `check_box`. On connect it replays the
+and repo, by the same repo rule as `check_box`. Its 200 response carries the
+header `X-Postoffice-Box` with the token's box (for every box, `troy`
+included); no other route sends it. On connect it replays the
 box's un-acked deliveries whose `notified_at` is NULL, oldest first, then
 streams each new delivery as `send` commits, with a comment heartbeat every
 30 seconds. The first event sent for a delivery sets its `notified_at` and
@@ -675,10 +677,10 @@ writes is the `--save-to` target.
 `postoffice relay [--server URL] --secret-file PATH`
 (`src/postoffice/relay.py`) pushes one box's new mail to its agent's
 webhook, for agents with no MCP channel (GrokBot's routine webhook, the
-Hermes gateway). It is long-running, meant for a LaunchAgent, and never exits
-on its own once started. Start-up checks run in this order; each failure
-prints one fixed line on stderr, nothing on stdout, and exits 2 before any
-later step:
+Hermes gateway). It is long-running, meant for a LaunchAgent, and once
+started exits only when it refuses a stream (below). Start-up checks run in
+this order; each failure prints one fixed line on stderr, nothing on stdout,
+and exits 2 before any later step:
 
 1. `$POSTOFFICE_BOX` is `troy`: `postoffice relay: refusing the troy box: the relay never relays troy's mail`, before any token, Keychain, secret file or network is touched.
 2. `--server` names a URL other than the configured one (`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, userinfo ignored on both): `postoffice relay: refusing --server: it is not the configured server URL`.
@@ -696,10 +698,25 @@ and `auth` (`bearer` or `hmac-v2`). The url has no userinfo and no
 whitespace or control character, and is `https://` to a named host or
 `http://` to exactly `127.0.0.1`, `::1` or `localhost`.
 
+After the start-up checks, every stream that opens with 200 (the first and
+each reconnect) is checked before any of its events is passed on, since the
+token alone decides whose mail it carries, whatever `$POSTOFFICE_BOX` says.
+An `X-Postoffice-Box` of exactly `troy` gives `postoffice relay: refusing a
+troy token: the relay never relays troy's mail`; a missing header, or one
+that is not a valid box id (an older server), gives `postoffice relay:
+refusing the stream: the server did not name the token's box`. Either way
+the stream is closed unread, no event reaches the collapse window, no
+webhook POST is made, neither `connected` nor `stream lost` is printed, the
+pending POSTs are cancelled, the line goes to stderr with nothing on stdout,
+and the relay exits 2. With the server down at start it keeps reconnecting
+as usual, and a 401 or other non-200 answer is a failed stream, not a
+refusal.
+
 The relay's only server request is `GET /events` (resolved against the
 configured URL without its userinfo) with the bearer token and no repo
 headers, so it follows only the box's untagged mail; a letter addressed
-`box@repo` is not pushed. It makes no tool call, opens no MCP session and
+`box@repo` is not pushed. It learns the token's box from that response's
+`X-Postoffice-Box` header. It makes no tool call, opens no MCP session and
 reads no `.env` or data home. A dropped, refused or unreachable stream
 reconnects with the shim's backoff (1 s doubling to 60 s, with jitter),
 through the same shared `shim.follow_events`, so the stream ignores
@@ -733,10 +750,13 @@ Stdout stays empty. Stderr gets one fixed line per state change:
 `postoffice relay: stream lost` when an opened stream ends or fails (failed
 reconnects print nothing more), `postoffice relay: webhook failed (HTTP
 <code>)` or `postoffice relay: webhook failed (no answer)` per failed
-attempt, and `postoffice relay: webhook event dropped`. No line, log or
-exception names the webhook url, the key, the secret file path, the token
-or the server URL; the relay disables logging at start. Setting it up for
-GrokBot and Hermes is in `docs/setup.md`.
+attempt, `postoffice relay: webhook event dropped`, and, when it refuses a
+stream and exits, `postoffice relay: refusing a troy token: the relay never
+relays troy's mail` or `postoffice relay: refusing the stream: the server did
+not name the token's box`. No line, log or exception names the webhook url,
+the key, the secret file path, the token or the server URL; the relay
+disables logging at start. Setting it up for GrokBot and Hermes is in
+`docs/setup.md`.
 
 ## Release PIN
 
