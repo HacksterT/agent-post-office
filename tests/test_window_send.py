@@ -34,6 +34,7 @@ TOKEN_REFUSED = (
     " Run: postoffice admin issue-token troy --keychain"
 )
 INACTIVE = "The troy box is not active."
+TO_LIST = "to must be a box id or a list of 1 to 16 different box ids."
 NOTE = {
     "to": "claude_code",
     "repo": "repo-a",
@@ -309,6 +310,22 @@ BAD_BODIES = {
         json.dumps({**NOTE, "in_reply_to": True}).encode(),
         "in_reply_to must be a string or null.",
     ),
+    "to-empty-list": (
+        json.dumps({**NOTE, "to": []}).encode(),
+        TO_LIST,
+    ),
+    "to-list-non-string": (
+        json.dumps({**NOTE, "to": ["claude_code", 7]}).encode(),
+        TO_LIST,
+    ),
+    "to-list-duplicate": (
+        json.dumps({**NOTE, "to": ["claude_code", "claude_code"]}).encode(),
+        TO_LIST,
+    ),
+    "to-list-of-17": (
+        json.dumps({**NOTE, "to": [f"box_{n}" for n in range(17)]}).encode(),
+        TO_LIST,
+    ),
 }
 
 
@@ -407,6 +424,75 @@ def test_repo_required(url, repos, keychain, postoffice_home):
     assert set(answer) == {"error", "repos"}
     assert isinstance(answer["error"], str)
     assert "needs a repo" in answer["error"]
+    assert answer["repos"] == ["repo-a", "repo-b"]
+    assert message_count() == 0
+
+
+def test_one_letter_to_two_boxes(url, repos, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        response = post_send(client, {**NOTE, "to": ["claude_code", "claude_desktop"]})
+        mail_rows = client.get("/api/mail").json()
+    assert response.status_code == 200
+    message_id = response.json()["message_id"]
+    assert response.json() == {"message_id": message_id}
+    assert [row[0] for row in messages()] == [message_id]
+    conn = db.connect()
+    try:
+        delivered = conn.execute(
+            "SELECT recipient_box FROM deliveries WHERE message_id = ?"
+            " ORDER BY recipient_box",
+            (message_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert delivered == [("claude_code",), ("claude_desktop",)]
+    listed = {
+        row["recipient_box"] for row in mail_rows if row["message_id"] == message_id
+    }
+    assert listed == {"claude_code", "claude_desktop"}
+
+
+def test_send_arguments_pass_a_list_unchanged():
+    boxes = [f"box_{n}" for n in range(16)][::-1]
+    body = json.dumps({**NOTE, "to": boxes}).encode()
+    arguments = window.send_arguments(body)
+    assert isinstance(arguments, dict)
+    assert arguments["to"] == boxes
+    assert arguments == {
+        "to": boxes,
+        "summary": NOTE["summary"],
+        "parts": [{"text": NOTE["text"]}],
+        "kind": NOTE["kind"],
+        "repo": NOTE["repo"],
+    }
+    seventeen = json.dumps({**NOTE, "to": [f"box_{n}" for n in range(17)]}).encode()
+    assert window.send_arguments(seventeen) == TO_LIST
+
+
+def test_send_arguments_keep_a_list_as_given():
+    boxes = [" claude_code", "claude_desktop@repo-a", ""]
+    body = json.dumps({**NOTE, "to": boxes}).encode()
+    arguments = window.send_arguments(body)
+    assert isinstance(arguments, dict)
+    assert arguments["to"] == boxes
+
+
+def test_repo_required_for_a_list(url, repos, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        response = post_send(
+            client,
+            {
+                "to": ["claude_desktop", "claude_code"],
+                "kind": "task",
+                "summary": "do it",
+                "text": "x",
+            },
+        )
+    assert response.status_code == 400
+    answer = response.json()
+    assert set(answer) == {"error", "repos"}
     assert answer["repos"] == ["repo-a", "repo-b"]
     assert message_count() == 0
 
