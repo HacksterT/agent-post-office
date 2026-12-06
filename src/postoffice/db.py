@@ -9,7 +9,7 @@ from pathlib import Path
 
 from postoffice import config
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Boxes present in every new store (Phase 1).
 SEED_SQL = """
@@ -67,8 +67,10 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     settings table, from the schema itself, its other rows unchanged. A store
     below version 6 gets the boxes.door column, every box internal, unless it
     already has one, checked under the same lock as repos.active, and the
-    empty allowed_recipients table from the schema. All of these run in the
-    same transaction that sets user_version.
+    empty allowed_recipients table from the schema. A store below version 7
+    gains the empty screening_reviews table from the schema, its other rows
+    unchanged. All of these run in the same transaction that sets
+    user_version.
     """
     home = Path(home) if home is not None else config.data_home()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)

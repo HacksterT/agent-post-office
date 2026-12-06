@@ -106,6 +106,14 @@ CREATE TABLE IF NOT EXISTS screenings (
   decided_at    TEXT
 );
 
+-- Troy's own marks on the postmaster's verdicts (postoffice postmaster review).
+CREATE TABLE IF NOT EXISTS screening_reviews (
+  message_id  TEXT PRIMARY KEY REFERENCES messages(message_id),
+  mark        TEXT NOT NULL CHECK (mark IN ('agree', 'too-strict', 'too-lenient')),
+  note        TEXT,                      -- Troy's own words, at most 200 characters; never audited
+  reviewed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
   key           TEXT PRIMARY KEY,          -- 'pin_hash' | 'pin_failures' | 'pin_locked_until'
   value         TEXT NOT NULL
