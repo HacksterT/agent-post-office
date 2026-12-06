@@ -25,6 +25,7 @@ from tests.helpers import (
     FAKE_SECURITY,
     POSTOFFICE,
     Shim,
+    audit_rows,
     call,
     free_port,
     mcp_session,
@@ -556,3 +557,44 @@ def test_userinfo_url_server_down(repo_a, shim, plain_dir):
     run = run_hook(shim, plain_dir, hook_input(repo_a))
     assert_failed(run)
     assert run.stderr == "postoffice hook: server not reachable\n"
+
+
+UNNAMED = "postoffice hook: refusing the server: it did not name the token's box\n"
+
+
+@pytest.mark.parametrize("box", [None, "claude_code"])
+def test_troy_token_is_refused(url, repo_a, shim, plain_dir, box):
+    """A troy token, whatever POSTOFFICE_BOX says: refused once the server names troy."""
+    conn = db.connect()
+    try:
+        send(conn, "claude_code", to="troy", summary="waiting for troy")
+    finally:
+        conn.close()
+    shim.env["POSTOFFICE_TOKEN"] = shim.token("troy")
+    shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
+    if box is not None:
+        shim.env["POSTOFFICE_BOX"] = box
+    run = run_hook(shim, plain_dir, claude_code_input(repo_a))
+    assert (run.code, run.stdout, run.stderr) == (0, "", TROY_REFUSED)
+    assert run.seconds < BOUND_SECONDS
+    assert [row for row in audit_rows() if row[0] == "troy"] == []
+
+
+def test_unnamed_box_is_refused(unnamed_url, repo_a, shim, plain_dir):
+    shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    shim.env["POSTOFFICE_URL"] = f"{unnamed_url}/mcp"
+    run = run_hook(shim, plain_dir, claude_code_input(repo_a))
+    assert (run.code, run.stdout, run.stderr) == (0, "", UNNAMED)
+    assert [row for row in audit_rows() if row[1] == "check_box"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("box", [None, "claude_desktop"])
+async def test_other_token_lists_mail_whatever_the_box(
+    url, repo_a, wired, plain_dir, box
+):
+    message_id = await send_task(url, wired)
+    if box is not None:
+        wired.env["POSTOFFICE_BOX"] = box
+    run = run_hook(wired, plain_dir, claude_code_input(repo_a))
+    assert_lists_task(context_of(run), message_id)

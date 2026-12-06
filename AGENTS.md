@@ -179,7 +179,10 @@ header-only events (`message_id`, `thread_id`, `sender_box`, `kind`,
 `repo_id`, `summary`, `response_expected`; never parts) for the caller's box
 and repo, by the same repo rule as `check_box`. Its 200 response carries the
 header `X-Postoffice-Box` with the token's box (for every box, `troy`
-included); no other route sends it. On connect it replays the
+included), once. Every response to an authenticated request on `/mcp`
+carries the same header, once, naming the caller's box, so the clients
+learn the token's box from their `initialize` response; the middleware's
+401 and 403 answers and `GET /healthz` do not carry it. On connect `/events` replays the
 box's un-acked deliveries whose `notified_at` is NULL, oldest first, then
 streams each new delivery as `send` commits, with a comment heartbeat every
 30 seconds. The first event sent for a delivery sets its `notified_at` and
@@ -310,6 +313,15 @@ row plus ` via=window`.
 
 The page at / is a brass-and-wood counter: one column per active box and a
 letter modal, refreshing from /api/boxes, /api/mail and /api/messages/<id>.
+The columns are ordered by unacked count, highest first, then box id, on
+first load and again on each 60-second full refresh (never on the 5-second
+ticks), with the door numbers following the displayed order and keyboard
+focus kept; the compose To boxes and the admin tables keep the `/api/boxes`
+order. Above 40rem the columns fill the width in a grid (`repeat(auto-fill,
+minmax(16rem, 1fr))`) that wraps to new rows; at 40rem and below they stay
+16rem wide in one row that scrolls sideways. The focus ring is `--paper` on
+wood (the column row and everything in a column) and ink (`--brass-ink`) on
+paper and brass.
 `/api/mail` returns every unacked delivery plus the acked ones from the last
 8 hours (`HANDLED_HOLD_HOURS`, cut off from `db.utc_now()` at each request),
 at most the 100 most recently acked per box (`HANDLED_CAP_PER_BOX`), both
@@ -561,6 +573,21 @@ the Keychain or the token file), makes no connection (no `/events` either)
 and every tool returns `postoffice: refusing the troy box: only the post
 office window sends as troy`, even with `POSTOFFICE_TOKEN` set: only the
 window sends as `troy`.
+A troy token supplied any other way (`$POSTOFFICE_TOKEN`, or another box's
+Keychain item or token file) is refused once the server names its box. The
+shim reads `X-Postoffice-Box` from each upstream session's `initialize`
+response, before the session serves a `tools/call` or `tools/list`, and from
+each `/events` stream that opens with 200 (the stream is closed unread when
+refused). A header naming exactly `troy` refuses with `postoffice: refusing
+the troy box: only the post office window sends as troy`; a missing header,
+or one that is not a valid box id (an older server), with `postoffice:
+refusing the server: it did not name the token's box`. The refusal lasts for
+the life of the process: the session is discarded and no new one is opened,
+the `/events` follower stops and is not reconnected, no event becomes a
+channel notification, `list_tools` lists the tool names only, and every tool
+returns that refusal as its tool error. The shim keeps running and prints
+nothing. A token whose box the server names as any other box works as that
+box, whatever `$POSTOFFICE_BOX` says.
 When the server URL's host is not `127.0.0.1`, `::1` or `localhost` (or the
 URL cannot be parsed), the shim reads no token, makes no connection (no
 `/events` either), keeps running and every tool returns `postoffice:
@@ -632,6 +659,14 @@ the caller is and even with `POSTOFFICE_TOKEN` set: it reads no token, makes
 no git or network call, prints nothing on stdout and `postoffice hook:
 refusing the troy box: only the post office window sends as troy` on stderr,
 and exits 0.
+A troy token supplied any other way is refused after `initialize`: when the
+`X-Postoffice-Box` header of the server's `initialize` response names
+exactly `troy` it calls no tool, prints nothing on stdout and `postoffice
+hook: refusing the troy box: only the post office window sends as troy` on
+stderr, and exits 0; when the header is missing or not a valid box id it does
+the same with `postoffice hook: refusing the server: it did not name the
+token's box`. A 401, a timeout and an unreachable server keep their own
+lines.
 After that refusal, the input check and the silent return for another tool, a
 `$POSTOFFICE_URL` whose host is not `127.0.0.1`, `::1` or `localhost` (or
 that cannot be parsed) is refused before any git, Keychain or network call:
@@ -672,7 +707,12 @@ refused the same way, so the token never leaves this machine. The token is `$POS
 `token.load_token` as the shim, so the file counts only under the shim's
 checks. The repo headers are those of the working
 directory, with the same 0.5-second git and Keychain limits. It never reads
-`.env` or the data home. The `send` body comes only from `--file PATH`, or
+`.env` or the data home. Each command reads the token's box from the
+`X-Postoffice-Box` header of the server's `initialize` response and makes
+its tool call only when that names a valid box other than `troy`, so a troy
+token supplied any other way (`$POSTOFFICE_TOKEN`, or another box's Keychain
+item or token file) calls nothing and writes no `--save-to` file. The
+`send` body comes only from `--file PATH`, or
 stdin with `--file -`, as UTF-8; no option or argument takes body text.
 Without `--save-to`, `get-file` refuses a file over 65536 bytes inline;
 `--save-to` and `--overwrite` follow the shim's `save_to` rules (path
@@ -688,7 +728,10 @@ for an unreadable or non-UTF-8 body, a `save_to` refusal or a file over the
 inline limit). Exit 2 prints nothing on stdout and one fixed line on stderr:
 `postoffice mail: refusing the troy box: only the post office window sends
 as troy` when `$POSTOFFICE_BOX` is `troy`, for every command, before the
-Keychain is read, the body is read or any connection is made,
+Keychain is read, the body is read or any connection is made, and when the
+`initialize` response names `troy` as the token's box, before any tool call,
+`postoffice mail: refusing the server: it did not name the token's box` when
+that response has no `X-Postoffice-Box` or one that is not a valid box id,
 `postoffice mail: refusing --server: it is not the configured server URL`
 when `--server` names another URL, before the token, the body or the repo is
 read, `postoffice mail: refusing to send the token to a server off this machine`,
@@ -780,13 +823,33 @@ retried after 5 and then 20 seconds, then dropped: nothing is written to the
 store and the letter stays un-acked in the box. POSTs run one at a time, in
 the order they became due, off the stream-reading path.
 
+A dropped wake raises one owner alert when `$POSTOFFICE_ALERT_COMMAND` is
+set: right after `webhook event dropped`, the relay hands its own
+`alerts.Alerter` one `wake_dropped` alert naming the dropped POST's latest
+letter (`message_id`, `sender` its `sender_box`, `recipients`
+`[<the relay's box>]`, its `kind`, `repo` its `repo_id`, `rules` `[]`),
+headers only. A wake that succeeds on any attempt alerts nothing, and after
+the alert the relay does nothing more for the letter: no re-send, reminder,
+tool call or poll, since its agent is taken to be off. The alerter runs the
+command in a worker thread, off the POST and stream-reading paths, under
+the server alerter's rules (absolute path, no shell or arguments, output
+discarded, 10-second limit, the same stdin keys) and 5-minute collapse
+(one run at once with `count` 1, then the latest held one when the window
+ends, with `count` the number held), with the relay's environment minus
+`POSTOFFICE_TOKEN`. It never opens a store: no `postmaster_alert` or
+`postmaster_alert_failed` row is written, and a command that is not an
+absolute path, can't start, exits non-zero or times out prints `postoffice
+relay: alert failed` instead; nothing retries and relaying goes on. With
+the variable unset or empty nothing is run or printed.
+
 Stdout stays empty. Stderr gets one fixed line per state change:
 `postoffice relay: connected` when a stream opens with 200,
 `postoffice relay: stream lost` when an opened stream ends or fails (failed
 reconnects print nothing more), `postoffice relay: webhook failed (HTTP
 <code>)` or `postoffice relay: webhook failed (no answer)` per failed
-attempt, `postoffice relay: webhook event dropped`, and, when it refuses a
-stream and exits, `postoffice relay: refusing a troy token: the relay never
+attempt, `postoffice relay: webhook event dropped`, `postoffice relay:
+alert failed` per failed alert command run, and, when it refuses a stream
+and exits, `postoffice relay: refusing a troy token: the relay never
 relays troy's mail` or `postoffice relay: refusing the stream: the server did
 not name the token's box`. No line, log or exception names the webhook url,
 the key, the secret file path, the token or the server URL; the relay
@@ -1091,12 +1154,14 @@ no audit row included.
 ### Alerts
 
 `src/postoffice/alerts.py` alerts the owner outside the window. An alert has
-an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
-`ValueError`) and headers only: message id, sender, recipients (sorted,
+an `event` (`flagged`, `certified`, `pin_lockout` or `wake_dropped`; any
+other is a `ValueError`) and headers only: message id, sender, recipients (sorted,
 `box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
 the letter's headers, never its summary, parts or files. `flagged` has the
-screening worker as its caller, `certified` the held send (`screener.certify`)
-and `pin_lockout` `pin.verify`. `record_alert(conn, alert)` writes one
+screening worker as its caller, `certified` the held send (`screener.certify`),
+`pin_lockout` `pin.verify` and `wake_dropped` `postoffice relay` (see Relay),
+whose own alerter has no home and a failure callback in place of the store,
+so it writes no `postmaster_alert` or `postmaster_alert_failed` row. `record_alert(conn, alert)` writes one
 `postmaster_alert` audit row with no box and the alert's message id in the
 caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
 rules=<ids>` otherwise) and never commits, runs anything or hands the alert
@@ -1153,7 +1218,7 @@ optional `:<port>`, with no control or whitespace character anywhere in it;
 anything else, userinfo included, exits 1 with `telegram-alert: refusing TELEGRAM_API_BASE: it must
 be https://, or http:// to 127.0.0.1, ::1 or localhost` before the env file
 is read and before any request. The text is
-`Post office: <flagged|Certified|PIN locked> <message_id> from <sender> to
+`Post office: <flagged|Certified|PIN locked|wake dropped> <message_id> from <sender> to
 <recipients> kind <kind> repo <repo> rules <ids>` (`none` for a null field
 or an empty list), plus `Open the post office window and enter your PIN to
 release it.` for `certified` and `<count> alerts since the last message;

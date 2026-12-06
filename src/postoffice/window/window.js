@@ -362,6 +362,7 @@
     for (let index = 0; index < column.keys.length; index += 1) {
       if (rows.get(column.keys[index]).acked_at == null) unacked += 1;
     }
+    column.unacked = unacked;
     column.count.textContent = unacked + " unacked";
     const handled = column.stubKeys.length;
     column.empty.hidden = column.keys.length + handled !== 0;
@@ -374,6 +375,33 @@
 
   function syncColumns() {
     for (const boxId of columnByBox.keys()) syncColumn(boxId);
+  }
+
+  // Columns run by unacked count, highest first, then box id; the doors are
+  // renumbered to match. Focus inside the row survives the move.
+  function orderColumns() {
+    const row = document.getElementById("columns");
+    const order = Array.from(columnByBox.values());
+    order.sort(function (a, b) {
+      if (a.unacked !== b.unacked) return b.unacked - a.unacked;
+      if (a.boxId < b.boxId) return -1;
+      if (a.boxId > b.boxId) return 1;
+      return 0;
+    });
+    let changed = false;
+    for (let index = 0; index < order.length; index += 1) {
+      if (row.children[index] !== order[index].section) changed = true;
+      order[index].number.textContent = String(index + 1);
+    }
+    if (!changed) return;
+    const focused = document.activeElement;
+    const inside = focused !== null && row.contains(focused);
+    for (let index = 0; index < order.length; index += 1) {
+      row.append(order[index].section);
+    }
+    if (inside && document.activeElement !== focused) {
+      focused.focus({ preventScroll: true });
+    }
   }
 
   function refreshTimes() {
@@ -452,6 +480,10 @@
       column.append(door, empty, list, drawer);
       row.append(column);
       const entry = {
+        boxId: box.box_id,
+        section: column,
+        number: number,
+        unacked: 0,
         keys: [],
         stubKeys: [],
         count: count,
@@ -510,6 +542,7 @@
     newest = mailRows.length === 0 ? null : maxMessageId(mailRows);
     refreshTimes();
     syncColumns();
+    orderColumns();
   }
 
   function applySince(mailRows) {

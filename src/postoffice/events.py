@@ -9,7 +9,8 @@ tagged one only that repo.
 
 The 200 response carries `X-Postoffice-Box` (BOX_HEADER) naming the
 authenticated caller's box, so a client holding only a token learns whose it
-is. A stream subscribes, writes a `: subscribed` comment, replays the box's
+is; `server.AuthMiddleware` adds the same header to every authenticated
+`/mcp` response. A stream subscribes, writes a `: subscribed` comment, replays the box's
 un-acked deliveries whose `notified_at` is NULL (oldest first), then writes
 live events. Each event is one `data:` line of compact JSON with the header
 keys of `mail.Event`, never parts. After an event is written, the delivery's

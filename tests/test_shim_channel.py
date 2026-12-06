@@ -21,7 +21,13 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from postoffice import db, server
-from postoffice.shim import CHANNEL_INSTRUCTIONS, follow_events
+from postoffice.shim import (
+    CHANNEL_INSTRUCTIONS,
+    TOOL_NAMES,
+    TROY_REFUSED,
+    UNNAMED_REFUSED,
+    follow_events,
+)
 from tests.helpers import (
     POSTOFFICE,
     call,
@@ -59,8 +65,14 @@ def block(event: Any) -> bytes:
     return f"data: {json.dumps(event)}\n\n".encode()
 
 
-def stub_events(blocks: list[bytes], requests: list[dict[str, str]]) -> Starlette:
-    """An app whose /events writes `blocks`, then stays open; it records requests."""
+def stub_events(
+    blocks: list[bytes], requests: list[dict[str, str]], box: str | None = "claude_code"
+) -> Starlette:
+    """An app whose /events writes `blocks`, then stays open; it records requests.
+
+    Like the server, its 200 names the token's box in `X-Postoffice-Box`
+    (`box`), unless `box` is None.
+    """
 
     async def events(request: Request) -> Response:
         requests.append(dict(request.headers))
@@ -70,7 +82,10 @@ def stub_events(blocks: list[bytes], requests: list[dict[str, str]]) -> Starlett
                 yield chunk
             await anyio.sleep_forever()
 
-        return StreamingResponse(body(), media_type="text/event-stream")
+        headers = {} if box is None else {"X-Postoffice-Box": box}
+        return StreamingResponse(
+            body(), media_type="text/event-stream", headers=headers
+        )
 
     return Starlette(routes=[Route("/events", events)])
 
@@ -296,6 +311,36 @@ async def test_nothing_before_initialized(plain_dir, shim):
     assert answered["id"] == 1 and "result" in answered
     assert pushed["method"] == "notifications/claude/channel"
     assert pushed["params"]["meta"]["message_id"] == FIRST["message_id"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("box", "refusal"),
+    [("troy", TROY_REFUSED), (None, UNNAMED_REFUSED), ("Troy", UNNAMED_REFUSED)],
+)
+async def test_refused_stream_stops_the_shim(repo_a, shim, box, refusal):
+    """A stream naming troy or no box: nothing pushed, no reconnect, tools refused."""
+    shim.env["POSTOFFICE_TOKEN"] = STUB_TOKEN
+    shim.secrets.append(STUB_TOKEN)
+    requests: list[dict[str, str]] = []
+    seen: list[JSONRPCNotification] = []
+    app = stub_events([block(FIRST), block(SECOND)], requests, box=box)
+    with serve(app) as base:
+        async with shim.session(
+            repo_a, "--server", f"{base}/mcp", notifications=seen
+        ) as session:
+            with anyio.fail_after(10):
+                while not requests:
+                    await anyio.sleep(0.05)
+            await anyio.sleep(3)
+            result = await session.call_tool("whoami", {})
+            listed = await session.list_tools()
+    assert len(requests) == 1
+    assert channel(seen) == []
+    assert result.isError
+    assert [block.text for block in result.content if block.type == "text"] == [refusal]
+    assert {tool.name for tool in listed.tools} == set(TOOL_NAMES)
+    assert shim.stderr() == ""
 
 
 @pytest.mark.anyio

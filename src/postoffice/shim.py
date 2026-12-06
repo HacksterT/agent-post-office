@@ -16,6 +16,15 @@ not `127.0.0.1`, `::1` or `localhost` is refused the same way: the shim
 reads no token, connects to nothing and every tool returns `postoffice:
 refusing to send the token to a server off this machine`.
 
+A troy token supplied any other way is refused once the server names its
+box: the `X-Postoffice-Box` header of each upstream session's `initialize`
+response, and of each `/events` stream, must name a valid box other than
+`troy` (`named_box`). Otherwise the shim is refused for the rest of its
+life: the session is discarded and none is opened again, the `/events`
+follower stops, nothing more is pushed, `list_tools` lists the fallback
+tools and every tool call returns `TROY_REFUSED`, or `UNNAMED_REFUSED` for a
+server that named no valid box.
+
 With a token, the shim also pushes mail headers into the Claude Code session
 as channel events. It declares the `claude/channel` capability and, from
 start-up, consumes the server's `GET /events` stream with the same headers.
@@ -28,6 +37,7 @@ Code loads the channel only when started with
 """
 
 import contextlib
+import enum
 import html
 import json
 import os
@@ -61,11 +71,15 @@ from mcp.types import (
     ToolAnnotations,
 )
 
-from postoffice import mail, server, token
+from postoffice import events, ids, mail, server, token
 
 DEFAULT_URL = "http://127.0.0.1:7311/mcp"
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 OFF_MACHINE = "postoffice: refusing to send the token to a server off this machine"
+TROY_REFUSED = (
+    "postoffice: refusing the troy box: only the post office window sends as troy"
+)
+UNNAMED_REFUSED = "postoffice: refusing the server: it did not name the token's box"
 REPO_PATH_HEADER = "X-PostOffice-Repo-Path"
 REPO_REMOTE_HEADER = "X-PostOffice-Repo-Remote"
 INLINE_MAX_BYTES = mail.MESSAGE_MAX_BYTES
@@ -141,6 +155,29 @@ class Unreachable(Exception):
 
 class SaveError(Exception):
     """A `save_to` refused. The message is returned to the agent as is."""
+
+
+class Named(enum.Enum):
+    """What the server's `X-Postoffice-Box` header says about the token's box."""
+
+    ACCEPTED = "accepted"
+    TROY = "troy"
+    UNNAMED = "unnamed"
+
+
+def named_box(headers: httpx.Headers) -> Named:
+    """Return what a server response's headers name as the token's box.
+
+    `troy` exactly is TROY. A missing header, or a value that is not a valid
+    box id (several values, which httpx joins with `, `, included), is
+    UNNAMED. Any other box id is ACCEPTED.
+    """
+    box = headers.get(events.BOX_HEADER)
+    if box == "troy":
+        return Named.TROY
+    if box is None or not ids.valid_name(box):
+        return Named.UNNAMED
+    return Named.ACCEPTED
 
 
 @dataclass(frozen=True)
@@ -407,6 +444,9 @@ class Upstream:
     """The session to the central server, opened on first use and reused.
 
     A failed open or call discards the session; the next call opens a new one.
+    Once the server names `troy` as the token's box, or names no valid box,
+    the upstream is refused for good: the session is discarded and no new
+    one is opened.
     """
 
     def __init__(self, url: str, headers: dict[str, str], tasks: TaskGroup) -> None:
@@ -415,9 +455,24 @@ class Upstream:
         self.tasks = tasks
         self.lock = anyio.Lock()
         self.connection: Connection | None = None
+        self.refusal: str | None = None
+        self.refused = anyio.Event()
+
+    def refuse(self, named: Named) -> None:
+        """Refuse the server for good, for a TROY or UNNAMED box."""
+        if self.refusal is None:
+            self.refusal = TROY_REFUSED if named is Named.TROY else UNNAMED_REFUSED
+            self.refused.set()
+        if self.connection is not None:
+            self.discard(self.connection)
 
     async def hold(self, connection: Connection) -> None:
         """Open the session, then keep it open until it fails or is stopped."""
+        responses: list[httpx.Response] = []
+
+        async def record(response: httpx.Response) -> None:
+            responses.append(response)
+
         # Transport failures arrive as exception groups whose text may name
         # the URL; none of it reaches the agent, and the shim keeps running.
         try:
@@ -431,7 +486,14 @@ class Upstream:
                     ),
                     ClientSession(read, write) as session,
                 ):
+                    http.event_hooks["response"].append(record)
                     await session.initialize()
+                    # The first response answers initialize and names the
+                    # token's box; the session is used only for an accepted one.
+                    named = named_box(responses[0].headers)
+                    if named is not Named.ACCEPTED:
+                        self.refuse(named)
+                        return
                     connection.session = session
                     connection.ready.set()
                     await connection.stop.wait()
@@ -443,6 +505,8 @@ class Upstream:
     async def connect(self) -> tuple[Connection, bool]:
         """Return the open connection and whether it was opened just now."""
         async with self.lock:
+            if self.refusal is not None:
+                raise Unreachable
             connection = self.connection
             if connection is not None and not connection.closed.is_set():
                 return connection, False
@@ -450,6 +514,10 @@ class Upstream:
             self.tasks.start_soon(self.hold, connection)
             await connection.ready.wait()
             if connection.session is None:
+                raise Unreachable
+            # The /events stream may have refused the server meanwhile.
+            if self.refusal is not None:
+                self.discard(connection)
                 raise Unreachable
             self.connection = connection
             return connection, True
@@ -518,12 +586,35 @@ class Shim:
     async def consume_events(
         self, write: MemoryObjectSendStream[SessionMessage]
     ) -> None:
-        """Turn the server's /events stream into channel notifications, for good."""
+        """Turn the server's /events stream into channel notifications.
+
+        The stream is followed for good, until the upstream is refused: by a
+        stream whose `X-Postoffice-Box` names `troy` or no valid box, or by
+        the MCP session. Then the follower stops, whether it is reading,
+        connecting or waiting to reconnect.
+        """
 
         async def emit(data: str) -> None:
             await self.emit(data, write)
 
-        await follow_events(self.events_url, self.upstream.headers, emit)
+        def accept(headers: httpx.Headers) -> bool:
+            named = named_box(headers)
+            if named is not Named.ACCEPTED:
+                self.upstream.refuse(named)
+                return False
+            return True
+
+        async with anyio.create_task_group() as group:
+
+            async def stop() -> None:
+                await self.upstream.refused.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(stop)
+            await follow_events(
+                self.events_url, self.upstream.headers, emit, accept=accept
+            )
+            group.cancel_scope.cancel()
 
     async def emit(
         self, data: str, write: MemoryObjectSendStream[SessionMessage]
@@ -549,6 +640,8 @@ class Shim:
         self.emitted.add(message_id)
         params = channel_params(event, message_id, sender_box, kind)
         await self.initialized.wait()
+        if self.upstream.refusal is not None:
+            return
         notification = JSONRPCNotification(
             jsonrpc="2.0", method=CHANNEL_METHOD, params=params
         )
@@ -572,7 +665,7 @@ class Shim:
         )
 
     async def list_tools(self) -> list[Tool]:
-        if self.token is not None:
+        if self.token is not None and self.upstream.refusal is None:
             try:
                 connection = await self.connection()
                 listed = await self.upstream.run(
@@ -587,10 +680,7 @@ class Shim:
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
         if self.token is None:
             if token.box_id() == "troy":
-                return error(
-                    "postoffice: refusing the troy box: only the post office"
-                    " window sends as troy"
-                )
+                return error(TROY_REFUSED)
             if self.off_machine:
                 return error(OFF_MACHINE)
             return error(
@@ -604,6 +694,8 @@ class Shim:
                 return await self.send(arguments)
             return await self.call(name, arguments)
         except Unreachable:
+            if self.upstream.refusal is not None:
+                return error(self.upstream.refusal)
             return self.unreachable()
 
     async def get_file(self, arguments: dict[str, Any]) -> CallToolResult:
