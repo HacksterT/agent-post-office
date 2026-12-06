@@ -485,46 +485,12 @@ class Shim:
     async def consume_events(
         self, write: MemoryObjectSendStream[SessionMessage]
     ) -> None:
-        """Turn the server's /events stream into channel notifications, for good.
+        """Turn the server's /events stream into channel notifications, for good."""
 
-        Every failure, including a 401, is swallowed (its text may name the
-        URL) and followed by a wait of the current delay times a random
-        factor in [0.5, 1.0]. The delay starts at 1 s, doubles up to 60 s and
-        resets once a stream opens with status 200.
-        """
-        headers = {**self.upstream.headers, "Accept": "text/event-stream"}
-        timeout = httpx.Timeout(MCP_DEFAULT_TIMEOUT, read=EVENTS_READ_TIMEOUT_SECONDS)
-        delay = BACKOFF_START_SECONDS
-        while True:
-            with contextlib.suppress(Exception):
-                async with (
-                    create_mcp_http_client(headers=headers, timeout=timeout) as http,
-                    http.stream("GET", self.events_url) as response,
-                ):
-                    if response.status_code == 200:
-                        delay = BACKOFF_START_SECONDS
-                        await self.read_events(response.aiter_lines(), write)
-            await anyio.sleep(delay * random.uniform(0.5, 1.0))
-            delay = min(delay * 2, BACKOFF_MAX_SECONDS)
+        async def emit(data: str) -> None:
+            await self.emit(data, write)
 
-    async def read_events(
-        self,
-        lines: AsyncIterator[str],
-        write: MemoryObjectSendStream[SessionMessage],
-    ) -> None:
-        """Parse SSE lines; emit each event's data, skipping comments."""
-        data: list[str] = []
-        async for line in lines:
-            if line.startswith(":"):
-                continue
-            if line:
-                field, _, value = line.partition(":")
-                if field == "data":
-                    data.append(value.removeprefix(" "))
-                continue
-            if data:
-                await self.emit("\n".join(data), write)
-                data = []
+        await follow_events(self.events_url, self.upstream.headers, emit)
 
     async def emit(
         self, data: str, write: MemoryObjectSendStream[SessionMessage]
@@ -707,6 +673,62 @@ def content_of(result: CallToolResult) -> str:
     if not isinstance(content, str):
         raise Unreachable
     return content
+
+
+async def follow_events(
+    url: str,
+    headers: dict[str, str],
+    on_data: Callable[[str], Awaitable[None]],
+    on_open: Callable[[], None] | None = None,
+    on_end: Callable[[], None] | None = None,
+) -> None:
+    """Follow the server's /events stream at `url`, for good.
+
+    Each event's data goes to `on_data`. `on_open` is called when a stream
+    opens with status 200 and `on_end` when such a stream ends or fails.
+    Every failure, including a 401, is swallowed (its text may name the
+    URL) and followed by a wait of the current delay times a random
+    factor in [0.5, 1.0]. The delay starts at 1 s, doubles up to 60 s and
+    resets once a stream opens with status 200.
+    """
+    headers = {**headers, "Accept": "text/event-stream"}
+    timeout = httpx.Timeout(MCP_DEFAULT_TIMEOUT, read=EVENTS_READ_TIMEOUT_SECONDS)
+    delay = BACKOFF_START_SECONDS
+    while True:
+        opened = False
+        with contextlib.suppress(Exception):
+            async with (
+                create_mcp_http_client(headers=headers, timeout=timeout) as http,
+                http.stream("GET", url) as response,
+            ):
+                if response.status_code == 200:
+                    delay = BACKOFF_START_SECONDS
+                    opened = True
+                    if on_open is not None:
+                        on_open()
+                    await read_events(response.aiter_lines(), on_data)
+        if opened and on_end is not None:
+            on_end()
+        await anyio.sleep(delay * random.uniform(0.5, 1.0))
+        delay = min(delay * 2, BACKOFF_MAX_SECONDS)
+
+
+async def read_events(
+    lines: AsyncIterator[str], on_data: Callable[[str], Awaitable[None]]
+) -> None:
+    """Parse SSE lines; pass each event's data to `on_data`, skipping comments."""
+    data: list[str] = []
+    async for line in lines:
+        if line.startswith(":"):
+            continue
+        if line:
+            field, _, value = line.partition(":")
+            if field == "data":
+                data.append(value.removeprefix(" "))
+            continue
+        if data:
+            await on_data("\n".join(data))
+            data = []
 
 
 async def serve(url: str) -> None:
