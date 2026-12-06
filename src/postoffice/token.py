@@ -12,7 +12,8 @@ A token is never read from a `.env` file, never logged or printed, and never
 put into an exception or message, nor is the Keychain command's stderr, the
 token file's content or its path.
 A Keychain command that runs longer than `KEYCHAIN_TIMEOUT_SECONDS` gives
-None.
+None. A token file over `TOKEN_FILE_MAX_BYTES` gives None, and no more than
+that many bytes of it are ever read.
 """
 
 import os
@@ -24,6 +25,7 @@ from postoffice import ids
 
 DEFAULT_BOX = "claude_code"
 KEYCHAIN_TIMEOUT_SECONDS = 0.5
+TOKEN_FILE_MAX_BYTES = 4096
 
 
 def box_id() -> str:
@@ -84,9 +86,11 @@ def load_file_token(box: str) -> str | None:
     writable by group or other. The file is opened relative to it, without
     following a symlink and without blocking, and must be a regular file
     owned by the user with no group or other bits. Both checks are made with
-    `fstat` on the descriptor that is read. The token is the first line of
-    strict UTF-8 text, without its `\\n` or `\\r\\n`; an empty one, any
-    failed check and any OSError give None.
+    `fstat` on the descriptor that is read. A file whose `fstat` size is over
+    `TOKEN_FILE_MAX_BYTES` gives None without being read, and the reads stop
+    at that many bytes in total, so a file that grew since is never read past
+    it. The token is the first line of strict UTF-8 text, without its `\\n`
+    or `\\r\\n`; an empty one, any failed check and any OSError give None.
     """
     if not ids.valid_name(box):
         return None
@@ -108,11 +112,16 @@ def load_file_token(box: str) -> str | None:
                     not stat.S_ISREG(info.st_mode)
                     or info.st_uid != os.getuid()
                     or info.st_mode & 0o077
+                    or info.st_size > TOKEN_FILE_MAX_BYTES
                 ):
                     return None
                 chunks = []
-                while chunk := os.read(fd, 4096):
+                size = 0
+                while size < TOKEN_FILE_MAX_BYTES and (
+                    chunk := os.read(fd, TOKEN_FILE_MAX_BYTES - size)
+                ):
                     chunks.append(chunk)
+                    size += len(chunk)
             finally:
                 os.close(fd)
         finally:
