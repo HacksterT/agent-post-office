@@ -29,11 +29,17 @@ from the app's own limiter of `HELD_SCREENING_THREADS`; further held sends
 wait for a slot, still hidden behind their hold rows. A `clear` verdict
 lets the letter through, and anything else leaves it Certified, with one
 `postmaster_certified` audit row and one certified alert row (`certify`) for
-each letter that becomes Certified. Nothing here logs or prints.
+each letter that becomes Certified. The server awaits it through
+`screen_held_async`: a send cancelled while it waits for a slot or during the
+model call is Certified there with reason SCREEN_FAILED, in a shielded
+cleanup, before the cancellation goes on. A held verdict is written only over
+a `certified` row with no reason, so a screening that finishes after that
+cleanup writes nothing. Nothing here logs or prints.
 """
 
 import contextlib
 import sqlite3
+from functools import partial
 from pathlib import Path
 
 import anyio
@@ -54,7 +60,8 @@ OVER_LIMIT = "over the tunnel volume limit"
 POSTMASTER_OFF = "postmaster off"
 # The most held sends one server app screens at once.
 HELD_SCREENING_THREADS = 4
-# A held letter's verdict is written only over its own hold row.
+# A held letter's verdict is written only over its own hold row, and only
+# while that row has no reason (`postmaster.screen`'s `without_reason`).
 HELD_REPLACEABLE = ("certified",)
 HOLD_SQL = (
     "INSERT INTO screenings (message_id, status, rules, reason)"
@@ -177,7 +184,8 @@ def screen_held(home: Path, message_id: str) -> list[mail.DeliveryEvent] | None:
     `certified` in the verdict's transaction and certifies it. With the
     postmaster off (or its configuration refused) the letter is certified
     with reason POSTMASTER_OFF and no request. A screening Troy settled
-    during the call writes nothing more. Any other failure rolls back, then
+    during the call, or one whose row got a reason meanwhile (the cleanup of
+    a cancelled send), writes nothing more. Any other failure rolls back, then
     certifies the letter with reason SCREEN_FAILED; if that fails too, the
     letter stays held with no reason. Only None means it is not delivered.
     """
@@ -194,7 +202,11 @@ def screen_held(home: Path, message_id: str) -> list[mail.DeliveryEvent] | None:
         try:
             with conn:
                 verdict = postmaster.screen(
-                    conn, message_id, home, replaceable=HELD_REPLACEABLE
+                    conn,
+                    message_id,
+                    home,
+                    replaceable=HELD_REPLACEABLE,
+                    without_reason=True,
                 )
                 if verdict.status == "clear":
                     events = mail.message_events(conn, message_id)
@@ -221,6 +233,32 @@ def screen_held(home: Path, message_id: str) -> list[mail.DeliveryEvent] | None:
         with contextlib.suppress(Exception):
             alerts.hand_in(alert)
     return events
+
+
+async def screen_held_async(
+    home: Path, message_id: str, limiter: anyio.CapacityLimiter
+) -> list[mail.DeliveryEvent] | None:
+    """Run `screen_held` in a worker thread from `limiter`; return its result.
+
+    The thread is abandoned on cancel. A cancelled wait for a slot or for the
+    thread certifies the letter with reason SCREEN_FAILED (`certify_unscreened`,
+    which leaves a row already screened or decided alone) in a shielded scope,
+    on the default thread limiter so it never waits for a held slot; a failed
+    cleanup leaves the letter held with no reason. The cancellation is then
+    raised again.
+    """
+    try:
+        return await anyio.to_thread.run_sync(
+            partial(screen_held, home, message_id),
+            abandon_on_cancel=True,
+            limiter=limiter,
+        )
+    except anyio.get_cancelled_exc_class():
+        with anyio.CancelScope(shield=True), contextlib.suppress(Exception):
+            await anyio.to_thread.run_sync(
+                partial(certify_unscreened, home, message_id, SCREEN_FAILED)
+            )
+        raise
 
 
 class Screener:
