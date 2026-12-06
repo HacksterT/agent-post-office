@@ -1,13 +1,39 @@
+import os
 import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from postoffice import db, server
+from postoffice import config, db, server
 from tests.helpers import Shim, add_repo, git_init, serve
 
 REPO_HEADER = "X-PostOffice-Repo-Path"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def guard_store(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Fail any db.connect whose store resolves outside pytest's temp folder.
+
+    It is installed for the whole session, so a test's monkeypatch.undo()
+    leaves it in place. It fails before the real connect runs, so nothing
+    outside the temp folder is created or opened.
+    """
+    base = tmp_path_factory.getbasetemp().resolve()
+    original = db.connect
+
+    def guarded(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
+        path = (Path(home) if home is not None else config.data_home()).resolve()
+        if not path.is_relative_to(base):
+            pytest.fail(
+                f"db.connect would open {path}, outside the pytest temp folder "
+                f"{base}; tests must use a temporary data home"
+            )
+        return original(home)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(db, "connect", guarded)
+        yield
 
 
 @pytest.fixture(autouse=True)
