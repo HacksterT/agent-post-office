@@ -12,7 +12,10 @@ the URL or an exception. The URL is the configured one, `$POSTOFFICE_URL`
 or the default; the agent does not choose it, and a `--server` naming any
 other URL is refused before anything else but the troy check. The token goes
 only to a server on this machine: a URL whose host is not a loopback host is
-refused before the token is loaded. The session runs under one `DEADLINE_SECONDS` deadline. Mail content is printed as JSON data only: nothing it contains is
+refused before the token is loaded. The session (connect, initialize and
+the call) runs under one deadline: `SEND_DEADLINE_SECONDS` for `send`, so a
+held send's screening can finish, and `DEADLINE_SECONDS` for every other
+command. Mail content is printed as JSON data only: nothing it contains is
 run, opened, fetched or followed, and the only file written is a
 `--save-to` target.
 """
@@ -36,6 +39,9 @@ from mcp.types import CallToolResult
 from postoffice import shim, token
 
 DEADLINE_SECONDS = 10.0
+# A held send is screened before `send` returns: the postmaster's 60-second
+# model call plus margin.
+SEND_DEADLINE_SECONDS = 75.0
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 TOOLS = {
     "whoami": "whoami",
@@ -116,8 +122,9 @@ def tool_arguments(args: argparse.Namespace) -> dict[str, Any]:
 async def call_tool(
     url: str, headers: dict[str, str], name: str, arguments: dict[str, Any]
 ) -> CallToolResult:
-    """Make the one tool call under the deadline; a failure raises Failed."""
-    timeout = httpx.Timeout(DEADLINE_SECONDS)
+    """Make the one tool call under its deadline; a failure raises Failed."""
+    deadline = SEND_DEADLINE_SECONDS if name == "send" else DEADLINE_SECONDS
+    timeout = httpx.Timeout(deadline)
     statuses: list[int] = []
     result: CallToolResult | None = None
 
@@ -125,7 +132,7 @@ async def call_tool(
         statuses.append(response.status_code)
 
     try:
-        with anyio.fail_after(DEADLINE_SECONDS):
+        with anyio.fail_after(deadline):
             async with (
                 create_mcp_http_client(headers=headers, timeout=timeout) as http,
                 streamable_http_client(url, http_client=http) as (read, write, _),
