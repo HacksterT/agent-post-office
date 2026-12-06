@@ -372,6 +372,7 @@ def _ask(url: str, model: str, prompt: str) -> tuple[str, list[str], str, str]:
         "seed": SEED,
         "response_format": {"type": "json_object"},
         "stream": False,
+        "reasoning_effort": "none",
     }
     endpoint = f"{url.rstrip('/')}/v1/chat/completions"
     try:
