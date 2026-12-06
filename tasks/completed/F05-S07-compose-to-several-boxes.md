@@ -1,7 +1,7 @@
 ---
 type: story
 feature: F05
-status: open
+status: completed
 created: 2026-12-05
 priority: medium
 ---

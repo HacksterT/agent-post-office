@@ -24,6 +24,7 @@
   let confirmOpener = null;
   let confirmSection = null;
   let confirmGo = false;
+  let repoBeforeAdmin = null;
 
   function asText(value) {
     if (value == null) return "";
@@ -526,9 +527,13 @@
     addFieldNode(fields, "To", toLines(message.deliveries));
     addField(fields, "Repo", message.repo_id == null ? "none" : asText(message.repo_id));
     addField(fields, "Kind", message.kind === "admin" ? "Admin" : asText(message.kind));
-    addField(fields, "Task state", asText(message.task_state));
+    if (message.task_state != null) {
+      addField(fields, "Task state", asText(message.task_state));
+    }
     addField(fields, "Thread", asText(message.thread_id));
-    addField(fields, "In reply to", asText(message.in_reply_to));
+    if (message.in_reply_to != null) {
+      addField(fields, "In reply to", asText(message.in_reply_to));
+    }
     addField(fields, "Sent", absoluteTime(message.created_at));
     addField(fields, "Message id", asText(message.message_id));
     body.append(fields);
@@ -732,14 +737,57 @@
     select.value = value;
   }
 
+  function addRecipient(group, value, text, checked) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = value;
+    box.checked = checked;
+    const name = document.createElement("span");
+    name.textContent = text;
+    const label = document.createElement("label");
+    label.append(box, name);
+    group.append(label);
+  }
+
+  function boxInputs() {
+    return document.getElementById("compose-to").querySelectorAll("input");
+  }
+
   function fillBoxes(boxList) {
-    const select = document.getElementById("compose-to");
-    clearChildren(select);
+    const group = document.getElementById("compose-to");
+    const labels = group.querySelectorAll("label");
+    for (let index = 0; index < labels.length; index += 1) {
+      labels[index].remove();
+    }
     for (let index = 0; index < boxList.length; index += 1) {
       const box = boxList[index];
       const boxId = asText(box.box_id);
-      addOption(select, boxId, asText(box.display_name) + " (" + boxId + ")");
+      const label = asText(box.display_name) + " (" + boxId + ")";
+      addRecipient(group, boxId, label, false);
     }
+  }
+
+  // A reply ticks only the sender. A sender the list lacks (an inactive box)
+  // is added ticked, as chooseOption does; the server judges it.
+  function tickOnly(value) {
+    const inputs = boxInputs();
+    let found = false;
+    for (let index = 0; index < inputs.length; index += 1) {
+      inputs[index].checked = inputs[index].value === value;
+      if (inputs[index].checked) found = true;
+    }
+    if (!found) {
+      addRecipient(document.getElementById("compose-to"), value, value, true);
+    }
+  }
+
+  function tickedBoxes() {
+    const inputs = boxInputs();
+    const ticked = [];
+    for (let index = 0; index < inputs.length; index += 1) {
+      if (inputs[index].checked) ticked.push(inputs[index].value);
+    }
+    return ticked;
   }
 
   function fillRepos(repoList) {
@@ -772,12 +820,40 @@
     error.hidden = true;
   }
 
-  // Admin mail never carries a repo: choosing Admin empties and disables Repo.
+  function showToError(text) {
+    const error = document.getElementById("compose-to-error");
+    error.textContent = text;
+    error.hidden = false;
+  }
+
+  function clearToError() {
+    const error = document.getElementById("compose-to-error");
+    error.textContent = "";
+    error.hidden = true;
+  }
+
+  // Admin mail never carries a repo: choosing Admin empties and disables Repo,
+  // and leaving Admin restores the repo chosen before if it is still listed.
   function syncRepoToKind() {
     const repo = document.getElementById("compose-repo");
     const isAdmin = document.getElementById("compose-kind").value === "admin";
+    if (isAdmin && !repo.disabled) {
+      repoBeforeAdmin = repo.value;
+    } else if (!isAdmin && repo.disabled) {
+      let restore = "";
+      for (let index = 0; index < repo.options.length; index += 1) {
+        if (repo.options[index].value === repoBeforeAdmin) {
+          restore = repoBeforeAdmin;
+        }
+      }
+      repo.value = restore;
+      repoBeforeAdmin = null;
+    }
     if (isAdmin) repo.value = "";
     repo.disabled = isAdmin;
+    const note = document.getElementById("compose-repo-note");
+    note.textContent = "Admin letters carry no repo.";
+    note.hidden = !isAdmin;
   }
 
   function resetCompose() {
@@ -787,12 +863,14 @@
     line.textContent = "";
     line.hidden = true;
     clearComposeError();
+    clearToError();
     updateCount();
+    repoBeforeAdmin = null;
     syncRepoToKind();
   }
 
   function applyPrefill(prefill) {
-    chooseOption(document.getElementById("compose-to"), prefill.to);
+    tickOnly(prefill.to);
     chooseOption(document.getElementById("compose-repo"), prefill.repo);
     document.getElementById("compose-kind").value = prefill.kind;
     syncRepoToKind();
@@ -841,15 +919,22 @@
     document.getElementById("columns").inert = true;
     document.getElementById("plate").inert = true;
     dialog.showModal();
-    const first = prefill === null ? "compose-to" : "compose-body";
-    document.getElementById(first).focus();
+    const first =
+      prefill === null ? boxInputs()[0] : document.getElementById("compose-body");
+    if (first !== undefined) first.focus();
   }
 
   async function sendLetter() {
     if (sending || csrf === null) return;
+    const to = tickedBoxes();
+    if (to.length === 0) {
+      showToError("Choose at least one box.");
+      return;
+    }
+    clearToError();
     const repo = document.getElementById("compose-repo").value;
     const payload = {
-      to: document.getElementById("compose-to").value,
+      to: to,
       kind: document.getElementById("compose-kind").value,
       summary: document.getElementById("compose-summary").value,
       text: document.getElementById("compose-body").value,
@@ -930,6 +1015,9 @@
       .getElementById("compose-summary")
       .addEventListener("input", updateCount);
     document.getElementById("compose-kind").addEventListener("change", syncRepoToKind);
+    document.getElementById("compose-to").addEventListener("change", function () {
+      if (tickedBoxes().length > 0) clearToError();
+    });
     dialog.addEventListener("close", function () {
       document.getElementById("columns").inert = false;
       document.getElementById("plate").inert = false;

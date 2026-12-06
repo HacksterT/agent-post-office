@@ -451,6 +451,8 @@ body {
 }
 
 [id="compose-reply"],
+[id="compose-repo-note"],
+[id="compose-to-error"],
 [id="compose-error"],
 [id="compose-actions"] {
   grid-column: 1 / -1;
@@ -458,6 +460,7 @@ body {
   overflow-wrap: anywhere;
 }
 
+[id="compose-to-error"],
 [id="compose-error"] {
   padding: 0.45rem 0.6rem;
   border: 2px solid var(--stamp-red);
@@ -466,7 +469,7 @@ body {
 }
 
 [id="compose-form"] select,
-[id="compose-form"] input,
+[id="compose-form"] input[type="text"],
 [id="compose-form"] textarea {
   width: 100%;
   min-width: 0;
@@ -491,6 +494,12 @@ body {
 
 [id="compose-count"] {
   flex-shrink: 0;
+  font-size: 0.85rem;
+}
+
+[id="compose-repo-note"] {
+  color: var(--ink);
+  font-family: var(--font);
   font-size: 0.85rem;
 }
 
@@ -563,6 +572,19 @@ body {
 
 .admin-checks label {
   margin-right: 1rem;
+}
+
+[id="compose-to"] {
+  min-width: 0;
+}
+
+[id="compose-to"] label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  font-weight: normal;
+  overflow-wrap: anywhere;
 }
 
 .admin-actions {

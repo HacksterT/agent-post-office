@@ -107,10 +107,13 @@
 <h2 id="compose-title">Write a letter</h2>
 <form id="compose-form" method="dialog">
 <p id="compose-reply" hidden></p>
-<label for="compose-to">To</label>
-<select id="compose-to" required></select>
+<fieldset id="compose-to" class="admin-checks">
+<legend>To</legend>
+</fieldset>
+<p id="compose-to-error" role="alert" hidden></p>
 <label for="compose-repo">Repo</label>
-<select id="compose-repo"></select>
+<select id="compose-repo" aria-describedby="compose-repo-note"></select>
+<p id="compose-repo-note" hidden></p>
 <label for="compose-kind">Kind</label>
 <select id="compose-kind">
 <option value="note">Note</option>

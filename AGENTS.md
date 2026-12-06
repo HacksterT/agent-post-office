@@ -214,9 +214,15 @@ envelope per delivery, and a letter modal, refreshing from /api/boxes,
 a "Reply" button in the letter modal open a compose modal (To, Repo, Kind
 of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
 /api/boxes and `GET /api/repos` (active registered repos by id). Choosing
-Admin clears and disables Repo. An admin letter shows an `Admin` stamp on
+Admin clears and disables Repo and shows the note `Admin letters carry no
+repo.` under it; switching back to Note or Task restores the repo chosen
+before for that letter only (or none if it is no longer listed), and every
+new letter, reply or send forgets it. An admin letter shows an `Admin` stamp on
 its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 (a task or admin letter stays so, anything else becomes a note).
+To is a group of checkboxes, one per active box, so one letter can go to
+several boxes; sending with none ticked shows `Choose at least one box.`
+and sends nothing, and Reply ticks only the sender.
 `GET /api/session` returns `{"csrf", "can_send", "reason"}`; with `can_send`
 false both buttons are disabled and show the reason (`The troy box is not
 active.` or the no-token text below).
@@ -238,7 +244,10 @@ Keychain is read. A body over 524288 bytes (512 KiB), by `Content-Length`
 or by the bytes read, gets 413 `{"error": "The request body is over 524288
 bytes."}` before it is parsed or the Keychain is read. The body is
 `{to, kind, summary, text}` plus optional
-`repo` and `in_reply_to`; a malformed body or a server tool error gives 400
+`repo` and `in_reply_to`, where `to` is a box id or a list of 1 to 16
+different box ids; any other list gets 400 `{"error": "to must be a box id
+or a list of 1 to 16 different box ids."}` before the Keychain is read. A
+malformed body or a server tool error gives 400
 `{"error"}` (with `repos` for `repo_required`), success 200
 `{"message_id"}`. No Keychain token gives 503 `No token for troy in the
 Keychain. Run: postoffice admin issue-token troy --keychain`; a server 401

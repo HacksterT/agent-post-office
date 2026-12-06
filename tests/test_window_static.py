@@ -165,6 +165,61 @@ def _function_body(javascript: str, name: str) -> str:
     return javascript[match.start() : end]
 
 
+def test_index_html_has_the_to_checkbox_group():
+    html = _read("index.html")
+    form = re.search(r'<form id="compose-form".*?</form>', html, re.DOTALL)
+    assert form is not None
+    group = re.search(
+        r'<fieldset id="compose-to"[^>]*>(.*?)</fieldset>', form[0], re.DOTALL
+    )
+    assert group is not None
+    assert "<legend>To</legend>" in group[1]
+    after = form[0][group.end() :].lstrip()
+    assert after.startswith('<p id="compose-to-error" role="alert" hidden></p>')
+    assert '<select id="compose-to"' not in html
+
+
+def test_window_js_builds_the_to_checkboxes():
+    javascript = _read("window.js")
+    add = _function_body(javascript, "addRecipient")
+    assert 'document.createElement("input")' in add
+    assert 'box.type = "checkbox"' in add
+    assert "name.textContent = text" in add
+    assert 'document.createElement("label")' in add
+    fill = _function_body(javascript, "fillBoxes")
+    assert 'const label = asText(box.display_name) + " (" + boxId + ")"' in fill
+    assert "addRecipient(group, boxId, label, false)" in fill
+
+
+def test_window_js_declares_each_function_once():
+    names = re.findall(r"\bfunction (\w+)\(", _read("window.js"))
+    assert len(names) == len(set(names))
+
+
+def test_window_js_needs_a_ticked_box_before_sending():
+    send = _function_body(_read("window.js"), "sendLetter")
+    check = send.index("if (to.length === 0)")
+    refusal = send.index('showToError("Choose at least one box.")')
+    assert check < refusal < send.index("return;", refusal)
+    assert send.index("return;", refusal) < send.index('fetch("/api/send"')
+    assert "to: to," in send
+
+
+def test_window_js_reply_ticks_only_the_sender():
+    javascript = _read("window.js")
+    prefill = _function_body(javascript, "applyPrefill")
+    assert "tickOnly(prefill.to)" in prefill
+    tick = _function_body(javascript, "tickOnly")
+    assert "inputs[index].checked = inputs[index].value === value" in tick
+    assert "if (!found) {" in tick
+    assert (
+        'addRecipient(document.getElementById("compose-to"), value, value, true)'
+        in tick
+    )
+    reset = _function_body(javascript, "resetCompose")
+    assert "clearToError()" in reset
+
+
 def test_index_html_offers_three_kinds():
     html = _read("index.html")
     kinds = re.search(r'<select id="compose-kind">(.*?)</select>', html, re.DOTALL)
@@ -191,6 +246,71 @@ def test_window_js_admin_kind_empties_and_disables_repo():
     prefill = _function_body(javascript, "applyPrefill")
     kind_set = prefill.index('getElementById("compose-kind").value = prefill.kind')
     assert prefill.index("syncRepoToKind()") > kind_set
+
+
+def test_window_js_restores_the_repo_after_admin_kind():
+    javascript = _read("window.js")
+    assert javascript.count("let repoBeforeAdmin = null;") == 1
+    sync = _function_body(javascript, "syncRepoToKind")
+    enter = sync.index("if (isAdmin && !repo.disabled) {")
+    leave = sync.index("} else if (!isAdmin && repo.disabled) {")
+    assert enter < sync.index("repoBeforeAdmin = repo.value;") < leave
+    restore = sync[leave : sync.index('if (isAdmin) repo.value = "";')]
+    assert 'let restore = "";' in restore
+    assert "repo.options[index].value === repoBeforeAdmin" in restore
+    assert "restore = repoBeforeAdmin;" in restore
+    assert "repo.value = restore;" in restore
+    assert restore.index("repo.value = restore;") < restore.index(
+        "repoBeforeAdmin = null;"
+    )
+    assert "addOption" not in sync
+    assert "chooseOption" not in sync
+
+
+def test_window_js_reset_forgets_the_repo_before_admin():
+    reset = _function_body(_read("window.js"), "resetCompose").rstrip()
+    assert reset.endswith("syncRepoToKind();")
+    assert reset.index("repoBeforeAdmin = null;") < reset.index("syncRepoToKind();")
+
+
+def test_index_html_has_the_repo_note():
+    html = _read("index.html")
+    assert (
+        '<select id="compose-repo" aria-describedby="compose-repo-note"></select>\n'
+        '<p id="compose-repo-note" hidden></p>\n'
+    ) in html
+    assert html.count('id="compose-repo-note"') == 1
+    assert "style=" not in html
+    assert re.search(r"<script(?![^>]*\ssrc=)[^>]*>", html) is None
+
+
+def test_window_js_shows_the_repo_note_only_for_admin():
+    sync = _function_body(_read("window.js"), "syncRepoToKind")
+    assert 'const note = document.getElementById("compose-repo-note");' in sync
+    assert 'note.textContent = "Admin letters carry no repo.";' in sync
+    assert "note.hidden = !isAdmin;" in sync
+
+
+def test_window_css_styles_the_repo_note():
+    css = _read("window.css")
+    start = css.index('[id="compose-reply"],')
+    rows = css[start : css.index("}", start)]
+    assert '[id="compose-repo-note"],' in rows
+    assert "grid-column: 1 / -1;" in rows
+    start = css.index('[id="compose-repo-note"] {')
+    rule = css[start : css.index("}", start)]
+    assert "color: var(--ink);" in rule
+    assert "font-family: var(--font);" in rule
+    assert "font-size: 0.85rem;" in rule
+    assert "--stamp-red" not in rule
+    assert "border" not in rule
+
+
+def test_window_js_sends_only_the_selected_repo():
+    send = _function_body(_read("window.js"), "sendLetter")
+    assert 'const repo = document.getElementById("compose-repo").value;' in send
+    assert 'repo: repo === "" ? null : repo,' in send
+    assert "repoBeforeAdmin" not in send
 
 
 def test_window_js_reply_keeps_task_and_admin():
@@ -236,6 +356,28 @@ def test_window_js_names_unread_and_unacked_times():
     assert 'line.className = "to-row"' in lines
     assert "line.textContent =" in lines
     assert 'if (value == null) return "";' in _function_body(javascript, "absoluteTime")
+
+
+def test_window_js_hides_an_empty_task_state():
+    letter = _function_body(_read("window.js"), "renderLetter")
+    assert letter.count('"Task state"') == 1
+    kind = letter.index('addField(fields, "Kind",')
+    guard = letter.index("if (message.task_state != null) {")
+    call = letter.index('addField(fields, "Task state", asText(message.task_state));')
+    close = letter.index("\n    }\n", guard)
+    thread = letter.index('addField(fields, "Thread",')
+    assert kind < guard < call < close < thread
+
+
+def test_window_js_hides_an_empty_in_reply_to():
+    letter = _function_body(_read("window.js"), "renderLetter")
+    assert letter.count('"In reply to"') == 1
+    thread = letter.index('addField(fields, "Thread",')
+    guard = letter.index("if (message.in_reply_to != null) {")
+    call = letter.index('addField(fields, "In reply to", asText(message.in_reply_to));')
+    close = letter.index("\n    }\n", guard)
+    sent = letter.index('addField(fields, "Sent",')
+    assert thread < guard < call < close < sent
 
 
 def test_window_css_dims_a_disabled_compose_select():

@@ -82,7 +82,9 @@ NOT_OBJECT = "The request body must be a JSON object."
 NOT_UNICODE = "The request body must be valid Unicode text."
 SEND_BODY_MAX_BYTES = 512 * 1024
 SEND_TOO_LARGE = f"The request body is over {SEND_BODY_MAX_BYTES} bytes."
-SEND_FIELDS = ("to", "kind", "summary", "text")
+SEND_FIELDS = ("kind", "summary", "text")
+TO_MAX = 16
+TO_LIST = f"to must be a box id or a list of 1 to {TO_MAX} different box ids."
 ADMIN_BODY_MAX_BYTES = 16384
 ADMIN_TOO_LARGE = f"The request body is over {ADMIN_BODY_MAX_BYTES} bytes."
 TROY_STAYS = (
@@ -336,6 +338,16 @@ def send_arguments(body: bytes) -> dict[str, Any] | str:
         return NOT_OBJECT
     if not isinstance(fields, dict):
         return NOT_OBJECT
+    to = fields.get("to")
+    if isinstance(to, list):
+        if (
+            not 1 <= len(to) <= TO_MAX
+            or not all(isinstance(box, str) for box in to)
+            or len(set(to)) != len(to)
+        ):
+            return TO_LIST
+    elif not isinstance(to, str):
+        return "to must be a string."
     for name in SEND_FIELDS:
         if not isinstance(fields.get(name), str):
             return f"{name} must be a string."
@@ -343,7 +355,7 @@ def send_arguments(body: bytes) -> dict[str, Any] | str:
         if not isinstance(fields.get(name), str | None):
             return f"{name} must be a string or null."
     arguments: dict[str, Any] = {
-        "to": fields["to"],
+        "to": to,
         "summary": fields["summary"],
         "parts": [{"text": fields["text"]}],
         "kind": fields["kind"],
