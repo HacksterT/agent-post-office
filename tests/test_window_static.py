@@ -472,6 +472,12 @@ def test_window_css_lays_the_envelope_out_on_a_grid():
     assert "display: grid;" in rule
     assert "grid-template-areas:" in rule
     assert "padding: 1.15rem 0.55rem 0.55rem;" in rule
+    # Fixed postmark and stamp tracks keep the postmark in one place on every
+    # envelope, stamped or not.
+    assert re.search(
+        r"grid-template-columns: minmax\(0, 1fr\) [0-9.]+rem [0-9.]+rem;", rule
+    )
+    assert re.search(r'"repo +postmark +stamp"', rule)
 
 
 def test_window_css_places_each_mark_in_its_own_area():
