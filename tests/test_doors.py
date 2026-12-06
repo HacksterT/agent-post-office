@@ -7,7 +7,11 @@ the one temporary home. `duet` is a tunnel box whose allowed list is
 
 import base64
 import json
+import os
+import sqlite3
+import time
 from collections.abc import Iterator
+from contextlib import AsyncExitStack, ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,6 +21,8 @@ import anyio
 import httpx
 import pytest
 from mcp import ClientSession
+from mcp.server.lowlevel.server import request_ctx
+from mcp.types import CallToolResult
 
 from postoffice import auth, cli, db, events, ids, mail, server
 from tests import test_postmaster
@@ -766,6 +772,144 @@ async def test_the_door_is_read_at_upload_time(doors):
     assert rows("put_file_rejected") == [
         ("claude_desktop", "put_file_rejected", None, "rule=hour_limit")
     ]
+
+
+CONCURRENT_APPS = 8
+BUSY = "Error executing tool put_file: the post office is busy; try the upload again"
+
+
+async def put_concurrently(
+    home: Path, clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> list[CallToolResult]:
+    """Fire one duet put_file through each of CONCURRENT_APPS tunnel apps at once.
+
+    check_put_limit sleeps after counting, so without the write lock every
+    upload would pass the same count before any of them stored.
+    """
+    count = mail.check_put_limit
+
+    def slow_count(conn: sqlite3.Connection, box_id: str) -> None:
+        count(conn, box_id)
+        time.sleep(0.2)
+
+    monkeypatch.setattr(mail, "check_put_limit", slow_count)
+    token = issue("duet")
+    results: list[CallToolResult] = []
+
+    async def upload(session: ClientSession, number: int) -> None:
+        arguments = {
+            "filename": "f.txt",
+            "media_type": "text/plain",
+            "content": f"upload {number}",
+        }
+        results.append(await session.call_tool("put_file", arguments))
+
+    with ExitStack() as apps:
+        urls = [
+            apps.enter_context(serve(server.create_app(home, clock, door="tunnel")))
+            for _ in range(CONCURRENT_APPS)
+        ]
+        async with AsyncExitStack() as sessions:
+            opened = [
+                (await sessions.enter_async_context(mcp_session(url, token)))[0]
+                for url in urls
+            ]
+            with anyio.fail_after(10):
+                async with anyio.create_task_group() as group:
+                    for number, session in enumerate(opened):
+                        group.start_soon(upload, session, number)
+    return results
+
+
+def assert_one_stored(results: list[CallToolResult]) -> None:
+    refused = [text_of(result) for result in results if result.isError]
+    assert len(results) == CONCURRENT_APPS
+    assert refused == [UPLOAD_LIMIT] * (CONCURRENT_APPS - 1)
+
+
+@pytest.mark.anyio
+async def test_concurrent_uploads_at_the_hour_limit_store_one(
+    doors, postoffice_home, monkeypatch
+):
+    seed_audit("duet", "put_file", 19, timedelta(minutes=30))
+    stored = blob_store(postoffice_home)[0]
+    assert_one_stored(await put_concurrently(postoffice_home, doors.clock, monkeypatch))
+    assert len(rows("put_file")) == 20
+    assert blob_store(postoffice_home)[0] == stored + 1
+    assert rows("put_file_rejected") == [
+        ("duet", "put_file_rejected", None, "rule=hour_limit")
+    ] * (CONCURRENT_APPS - 1)
+
+
+@pytest.mark.anyio
+async def test_concurrent_uploads_at_the_day_limit_store_one(
+    doors, postoffice_home, monkeypatch
+):
+    seed_audit("duet", "put_file", 99, timedelta(hours=2))
+    stored = blob_store(postoffice_home)[0]
+    assert_one_stored(await put_concurrently(postoffice_home, doors.clock, monkeypatch))
+    assert len(rows("put_file")) == 100
+    assert blob_store(postoffice_home)[0] == stored + 1
+    assert rows("put_file_rejected") == [
+        ("duet", "put_file_rejected", None, "rule=day_limit")
+    ] * (CONCURRENT_APPS - 1)
+
+
+@pytest.mark.anyio
+async def test_only_tunnel_uploads_count_under_the_write_lock(doors, monkeypatch):
+    count = mail.check_put_limit
+    locked: list[bool] = []
+
+    def spy(conn: sqlite3.Connection, box_id: str) -> None:
+        locked.append(conn.in_transaction)
+        count(conn, box_id)
+
+    monkeypatch.setattr(mail, "check_put_limit", spy)
+    async with mcp_session(doors.internal, issue("claude_desktop")) as (session, _):
+        await put(session, "text/plain", "internal")
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        await put(session, "text/plain", "tunnel")
+    assert locked == [False, True]
+
+
+@pytest.mark.anyio
+async def test_a_tunnel_upload_that_cannot_get_the_lock_is_busy(
+    doors, postoffice_home, monkeypatch
+):
+    connect = db.connect
+    holder: list[sqlite3.Connection] = []
+
+    def busy_connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
+        """Open with a 0.1 s busy timeout; the tool's open also locks the store."""
+        conn = connect(home)
+        conn.execute("PRAGMA busy_timeout = 100")
+        if not holder and request_ctx.get(None) is not None:
+            other = sqlite3.connect(
+                postoffice_home / "postoffice.db", check_same_thread=False
+            )
+            other.execute("BEGIN IMMEDIATE")
+            holder.append(other)
+        return conn
+
+    before = audit_entries()
+    store = blob_store(postoffice_home)
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(db, "connect", busy_connect)
+                result = await session.call_tool(
+                    "put_file",
+                    {"filename": "f.txt", "media_type": "text/plain", "content": "x"},
+                )
+        finally:
+            for other in holder:
+                other.rollback()
+                other.close()
+    assert len(holder) == 1
+    assert result.isError
+    assert text_of(result) == BUSY
+    assert audit_entries() == before
+    assert blob_store(postoffice_home) == store
 
 
 # --- internal unchanged -------------------------------------------------------

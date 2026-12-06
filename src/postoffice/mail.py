@@ -60,6 +60,8 @@ TUNNEL_UPLOAD_LIMIT_TEXT = (
     f"tunnel boxes may store at most {TUNNEL_HOUR_LIMIT} files an hour"
     f" and {TUNNEL_DAY_LIMIT} a day"
 )
+# A tunnel put_file that waited past the busy timeout for the write lock.
+TUNNEL_UPLOAD_BUSY_TEXT = "the post office is busy; try the upload again"
 # One fixed text per rule, so a refusal never echoes the input.
 TUNNEL_REFUSALS = {
     "recipient": "tunnel mail may go only to this box's allowed recipients",
@@ -552,7 +554,9 @@ def check_put_limit(conn: sqlite3.Connection, box_id: str) -> None:
     the day ending now. TUNNEL_HOUR_LIMIT already reached raises
     TunnelRefused("hour_limit"), else TUNNEL_DAY_LIMIT already reached
     TunnelRefused("day_limit"); otherwise, and for a box whose door isn't
-    `tunnel`, nothing. It writes nothing.
+    `tunnel`, nothing. It writes nothing. For a tunnel box the server calls
+    it under the write lock (`BEGIN IMMEDIATE`), so concurrent uploads are
+    counted one at a time.
     """
     if auth.box_door(conn, box_id) != "tunnel":
         return

@@ -1,4 +1,4 @@
-"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`, `mail`, `postmaster`.
+"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`, `mail`, `postmaster`, `relay`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -32,6 +32,7 @@ from postoffice import (
     hook,
     pin,
     postmaster,
+    relay,
     screening_log,
     server,
     shim,
@@ -755,7 +756,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="postoffice", description="Agent Post Office."
     )
     groups = parser.add_subparsers(
-        dest="group", metavar="{admin,serve,window,shim,hook,setup,mail,postmaster}"
+        dest="group",
+        metavar="{admin,serve,window,shim,hook,setup,mail,postmaster,relay}",
     )
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes, repos and the release PIN"
@@ -1000,6 +1002,22 @@ def build_parser() -> argparse.ArgumentParser:
     cmd.add_argument(
         "--json", action="store_true", help="one compact ASCII JSON object per line"
     )
+
+    cmd = groups.add_parser(
+        "relay",
+        help="push one box's new mail headers to its agent's webhook",
+        description="Follow the box's /events stream and POST one header-only"
+        " JSON event per new letter to the webhook in the secret file. Runs"
+        " until stopped; exit 2 when a start-up check refuses.",
+    )
+    mail_server(cmd)
+    cmd.add_argument(
+        "--secret-file",
+        required=True,
+        metavar="PATH",
+        help="JSON file with the webhook url, key and auth (bearer or hmac-v2);"
+        " a regular file you own at mode 0600",
+    )
     return parser
 
 
@@ -1023,6 +1041,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return client.main(args)
     if args.group == "postmaster":
         return POSTMASTER_COMMANDS[args.command](args)
+    if args.group == "relay":
+        return relay.main(args)
     conn = db.connect()
     try:
         with conn:

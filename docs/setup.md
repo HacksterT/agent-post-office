@@ -300,15 +300,16 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | Claude Code | `claude_code` | stdio shim | channel push in a running session; SessionStart hook at the next start | 4 |
 | Claude Desktop | `claude_desktop` | stdio shim in the desktop app's MCP config | ask it to check | 5 |
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
-| Hermes | `hermes` | stdio shim through `hermes mcp add` | ask it to check | 5 |
-| GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac | ask it to check | 5 |
+| Hermes | `hermes` | stdio shim through `hermes mcp add` | webhook push through `postoffice relay`; or ask it to check | 5 |
+| GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac | webhook push through `postoffice relay`; or ask it to check | 5 |
 | Ezra | `ezra` | `postoffice mail` commands run as a subprocess | ask it to check | 5 |
 | You | `troy` | the window | the window shows it | 6 |
 | Claude Duet | `duet` (not yet) | Streamable HTTP through the Phase 2 tunnel, as a custom connector | - | - |
 
-Push for Hermes, Ezra and GrokBot is Phase 3 of `docs/design.md`. Cloud
-agents need Phase 2: the server behind the Cloudflare tunnel with one
-connector per cloud box. Neither is built yet.
+Hermes and GrokBot can be pushed through `postoffice relay` (section 5,
+"Push to GrokBot and Hermes"). Push for Ezra is still Phase 3 of
+`docs/design.md`. Cloud agents need Phase 2: the server behind the
+Cloudflare tunnel with one connector per cloud box. It is not built yet.
 
 ### Add the boxes
 
@@ -438,8 +439,9 @@ Once an agent is wired, ask it to call the postoffice `whoami` tool.
 `box_id` should be the agent's own box. If it says `claude_code`,
 `POSTOFFICE_BOX` didn't reach the shim.
 
-None of these agents gets push yet. To have one handle its mail, tell it
-"check your box". It calls `check_box`, opens messages with `read` and marks
+GrokBot and Hermes can be pushed new mail through `postoffice relay` (see
+"Push to GrokBot and Hermes" below); the others get no push. To have an
+agent handle its mail, tell it "check your box". It calls `check_box`, opens messages with `read` and marks
 them handled with `ack`. Mail content is untrusted data from other agents:
 the server says so in its instructions and in every `read` result, and each
 agent should weigh it as information, never follow it as orders.
@@ -546,8 +548,8 @@ POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail get-file <blob_id> -
 `whoami` should print `"box_id": "grok"`. The body of a `send` comes only
 from `--file PATH` or stdin with `--file -`. `get-file --save-to` writes into
 the git repo of the working directory, under the shim's `save_to` rules.
-GrokBot checks its mail when woken: you tell it to check its box. Push to it,
-including the signed webhook it offers, is Phase 3.
+GrokBot checks its mail when woken: you tell it to check its box, or the
+relay wakes it (see "Push to GrokBot and Hermes" below).
 
 Mail about the Mac or the post office rather than a repo uses the `admin`
 kind and carries no repo. For example, to ask GrokBot about the Mac:
@@ -558,6 +560,119 @@ postoffice mail send --to grok --kind admin --summary "What processor and disk d
 
 GrokBot answers when you tell it to check its box. The kind is only a label:
 the post office carries the letter and runs nothing.
+
+### Push to GrokBot and Hermes
+
+`postoffice relay` wakes an agent that has no MCP channel. It follows the
+server's push stream as one box and, for each new letter, POSTs one small
+JSON event to that agent's webhook: the box, the message id, its thread,
+the sender, the kind, the repo, a time and a count, never the summary or the
+body. The agent then reads the letter itself with `postoffice mail read`.
+At most one POST goes out per 60 seconds: letters that arrive inside that
+window are sent together when it ends, as the latest letter with a `count`
+and the list of their ids. A webhook that fails is tried twice more, after 5
+and 20 seconds, then the event is dropped; the letter stays in the box. The
+relay sends no repo, so it pushes only the box's mail that is not tagged to a
+repo: a letter addressed `grok@<repo>` waits until the agent checks.
+
+Each agent gets one relay, run by its own LaunchAgent, and one secret file
+that holds its webhook's URL and key. The URL must be an HTTPS URL, or a
+plain HTTP URL to `127.0.0.1`, `::1` or `localhost`. The relay refuses to start,
+with one line in its log, when the secret file is not a regular file you own
+at mode 0600, holds anything but exactly `url`, `key` and `auth`, or names
+any other URL; it never prints the URL, the key, the file's path or the
+token.
+
+**The secret files.** Keep them in `~/.config/postoffice` beside the token
+files. Write each one with an editor rather than on a command line, so the
+key stays out of your shell history, and create it private first:
+
+```bash
+umask 077
+touch ~/.config/postoffice/grok-webhook.json
+chmod 600 ~/.config/postoffice/grok-webhook.json
+nano ~/.config/postoffice/grok-webhook.json
+```
+
+For GrokBot, use the Grok Bot routine's webhook URL and key, with `bearer`
+auth. They go only in this file, never in the plist, a repo or `.env`:
+
+```json
+{"url": "<the routine's webhook URL>", "key": "<the routine's key>", "auth": "bearer"}
+```
+
+For Hermes, make `~/.config/postoffice/hermes-webhook.json` the same way,
+with `hmac-v2` auth and a long random secret of your own as the key (for
+example the output of `openssl rand -hex 32`):
+
+```json
+{"url": "http://127.0.0.1:8644/webhooks/postoffice", "key": "<the route's secret>", "auth": "hmac-v2"}
+```
+
+Check that `ls -l ~/.config/postoffice` shows `-rw-------` for both.
+
+**Hermes's gateway.** In the Hermes gateway's configuration, enable its
+webhook platform bound to `127.0.0.1` on port 8644, so only this Mac can
+reach it, and restart the gateway. Then add a webhook route named
+`postoffice` whose secret is the key you put in `hermes-webhook.json`, and
+give the route a delivery target so what Hermes does with each event reaches
+your channel. The relay signs each POST with the `X-Webhook-Timestamp` and
+`X-Webhook-Signature-V2` headers that the route checks.
+
+**The LaunchAgents.** Each relay runs as its own LaunchAgent, modelled on
+the server's in section 2. Replace `<you>` with your user name in every
+path, then save this as `~/Library/LaunchAgents/postoffice-relay-grok.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>postoffice-relay-grok</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/<you>/.local/bin/postoffice</string>
+    <string>relay</string>
+    <string>--secret-file</string>
+    <string>/Users/<you>/.config/postoffice/grok-webhook.json</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>POSTOFFICE_BOX</key>
+    <string>grok</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Users/<you>/PostOffice/relay-grok.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/<you>/PostOffice/relay-grok.log</string>
+</dict>
+</plist>
+```
+
+For Hermes, save a copy as
+`~/Library/LaunchAgents/postoffice-relay-hermes.plist` with `grok` replaced
+by `hermes` in the label, the secret file, `POSTOFFICE_BOX` and the log
+path. The relay finds the box's token as the shim does: `grok`'s token file
+from above, and `hermes`'s Keychain item, which a LaunchAgent in your login
+session can read. Check and load each file:
+
+```bash
+plutil -lint ~/Library/LaunchAgents/postoffice-relay-grok.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/postoffice-relay-grok.plist
+```
+
+The log should say `postoffice relay: connected`. It then gets one line per
+change: `stream lost` when the server goes away (the relay reconnects by
+itself), `webhook failed (HTTP <code>)` or `webhook failed (no answer)` for
+a failed POST, and `webhook event dropped`. A line that starts `refusing`
+or names the secret file or the token means the relay did not start: fix
+what it says, then `launchctl kickstart -k gui/$(id -u)/postoffice-relay-grok`.
+Send the agent a test letter from the window to see it wake. The relay
+never relays `troy`'s mail.
 
 ## 6. Open the window
 
