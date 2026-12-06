@@ -406,23 +406,20 @@ MARKS = (
 )
 
 
-def _css_rules(css: str) -> list[tuple[tuple[str, ...], str]]:
-    return [
-        (tuple(name.strip() for name in selectors.split(",")), body)
-        for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
-    ]
-
-
 def _own_rule(css: str, *names: str) -> str:
-    """Return the first rule whose selector list is exactly `names`."""
-    bodies = [body for selectors, body in _css_rules(css) if selectors == names]
-    assert bodies, names
+    """Return the one top-level rule whose selector list is exactly `names`."""
+    bodies = [
+        body
+        for media, selectors, body in _css_rules(css)
+        if media is None and tuple(selectors) == names
+    ]
+    assert len(bodies) == 1, names
     return bodies[0]
 
 
 def _mark_rules(css: str) -> list[str]:
-    names = (*MARKS, ".sender", ".summary", ".envelope", ".handled-mark")
-    return [body for selectors, body in _css_rules(css) if set(selectors) & set(names)]
+    names = {*MARKS, ".sender", ".summary", ".envelope", ".handled-mark"}
+    return [body for _media, selectors, body in _css_rules(css) if names & {*selectors}]
 
 
 def test_window_css_styles_the_marks_with_the_palette():
@@ -490,8 +487,8 @@ def test_window_css_places_each_mark_in_its_own_area():
     template = _own_rule(css, ".envelope")
     for area in areas.values():
         assert re.search(rf'"[^"]*\b{area}\b[^"]*"', template), area
-    for selectors, body in _css_rules(css):
-        if len(set(selectors) & set(MARKS)) > 1:
+    for _media, selectors, body in _css_rules(css):
+        if len({*selectors} & {*MARKS}) > 1:
             assert "inline-block" not in body
 
 
