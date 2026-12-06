@@ -218,9 +218,10 @@ both gave nothing. The file counts only when the box id is valid, the folder
 (opened without following a symlink) is owned by the user and not writable
 by group or other, and the file (opened relative to it, without following a
 symlink and without blocking) is a regular file owned by the user with no
-group or other bits; the token is its first line of UTF-8 text. Anything
-else counts as no token, and the lookup never logs or prints the token or
-the path. The file is for headless boxes only, never `troy`. The shim never
+group or other bits; the token is its first line of UTF-8 text. A token
+file over 4096 bytes counts as no token, and the reader never reads more
+than 4096 bytes of it. Anything else counts as no token, and the lookup
+never logs or prints the token or the path. The file is for headless boxes only, never `troy`. The shim never
 reads `.env` or the data home. The repo comes from the working directory: at start-up the
 shim sends its `git rev-parse --show-toplevel` and `origin` URL as repo
 headers, and none outside a git repo. The `origin` URL is sent with any

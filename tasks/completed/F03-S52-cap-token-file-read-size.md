@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: open
+status: completed
 created: 2026-12-05
 priority: should-have
 ---
@@ -18,16 +18,16 @@ priority: should-have
 
 ## Acceptance Criteria
 
-- [ ] The reader reads at most a fixed number of bytes (4096 is ample) from the token file and never more.
-- [ ] A file whose size (from the same `fstat` already made on the open descriptor) is over that cap gives None, without being read, and nothing is logged or printed.
-- [ ] A file at or under the cap behaves as today: the first line, without `\n` or `\r\n`, strict UTF-8, empty gives None.
-- [ ] Tests in `tests/test_token.py` cover a file one byte over the cap (None) and a normal token file followed by trailing lines under the cap (the token).
-- [ ] `AGENTS.md` (Shim section) states the cap.
+- [x] The reader reads at most a fixed number of bytes (4096 is ample) from the token file and never more.
+- [x] A file whose size (from the same `fstat` already made on the open descriptor) is over that cap gives None, without being read, and nothing is logged or printed.
+- [x] A file at or under the cap behaves as today: the first line, without `\n` or `\r\n`, strict UTF-8, empty gives None.
+- [x] Tests in `tests/test_token.py` cover a file one byte over the cap (None) and a normal token file followed by trailing lines under the cap (the token).
+- [x] `AGENTS.md` (Shim section) states the cap.
 
 ## Tasks
 
-- [ ] In `load_file_token`, check `info.st_size` against a module constant after the existing `fstat` checks, and replace the read loop with reads bounded by that constant.
-- [ ] Add the tests and the `AGENTS.md` sentence.
+- [x] In `load_file_token`, check `info.st_size` against a module constant after the existing `fstat` checks, and replace the read loop with reads bounded by that constant.
+- [x] Add the tests and the `AGENTS.md` sentence.
 
 ## Technical Notes
 
