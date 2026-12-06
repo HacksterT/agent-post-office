@@ -20,6 +20,7 @@ TABLES = {
     "access_requests",
     "audit_log",
     "screenings",
+    "settings",
 }
 SCREENINGS_COLUMNS = [
     "message_id",
@@ -138,7 +139,6 @@ def test_version_2_store_migrates_to_active_repos(tmp_path, with_active):
     conn = db.connect(home)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
-        assert db.SCHEMA_VERSION == 4
         rows = conn.execute(
             "SELECT repo_id, path, remote, description, active FROM repos"
         ).fetchall()
@@ -162,7 +162,7 @@ def test_new_store_has_the_screenings_table(tmp_path):
     conn = db.connect(tmp_path)
     try:
         assert screenings_columns(conn) == SCREENINGS_COLUMNS
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     finally:
         conn.close()
 
@@ -180,8 +180,42 @@ def test_version_3_store_gains_the_screenings_table(tmp_path):
     conn.close()
     conn = db.connect(tmp_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
         assert screenings_columns(conn) == SCREENINGS_COLUMNS
+        for table, rows in before.items():
+            assert conn.execute(f"SELECT * FROM {table}").fetchall() == rows
+    finally:
+        conn.close()
+
+
+def settings_columns(conn: sqlite3.Connection) -> list[str]:
+    return [row[1] for row in conn.execute("PRAGMA table_info(settings)")]
+
+
+def test_new_store_has_the_settings_table(tmp_path):
+    conn = db.connect(tmp_path)
+    try:
+        assert settings_columns(conn) == ["key", "value"]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+    finally:
+        conn.close()
+
+
+def test_version_4_store_gains_the_settings_table(tmp_path):
+    conn = db.connect(tmp_path)
+    with conn:
+        conn.execute("DROP TABLE settings")
+        conn.execute("INSERT INTO repos (repo_id, path) VALUES ('demo', '/srv/demo')")
+        conn.execute("PRAGMA user_version = 4")
+    before = {
+        table: conn.execute(f"SELECT * FROM {table}").fetchall()
+        for table in ("boxes", "repos", "screenings", "audit_log")
+    }
+    conn.close()
+    conn = db.connect(tmp_path)
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+        assert settings_columns(conn) == ["key", "value"]
         for table, rows in before.items():
             assert conn.execute(f"SELECT * FROM {table}").fetchall() == rows
     finally:
