@@ -8,7 +8,10 @@ Two behaviours stay local: `get_file(save_to=...)` writes a received file
 into the repo, confined to it, and a `send` the server answers with
 `repo_required` asks the human for the repo by elicitation and is retried
 once. Without a token, or with the server down, the shim keeps running and
-each tool returns an error; the next call tries the server again.
+each tool returns an error; the next call tries the server again. With
+`$POSTOFFICE_BOX` set to `troy` the shim reads no token, even with
+`$POSTOFFICE_TOKEN` set, connects to nothing and refuses every tool call,
+since only the post office window sends as troy.
 
 With a token, the shim also pushes mail headers into the Claude Code session
 as channel events. It declares the `claude/channel` capability and, from
@@ -553,6 +556,11 @@ class Shim:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
         if self.token is None:
+            if token.box_id() == "troy":
+                return error(
+                    "postoffice: refusing the troy box: only the post office"
+                    " window sends as troy"
+                )
             return error(
                 "postoffice: no token (set POSTOFFICE_TOKEN, or run:"
                 f" postoffice admin issue-token {token.box_id()} --keychain)"
@@ -734,7 +742,8 @@ async def read_events(
 async def serve(url: str) -> None:
     top, headers = detect_repo()
     async with anyio.create_task_group() as tasks:
-        shim = Shim(url, token.load_token(), top, headers, tasks)
+        token_value = None if token.box_id() == "troy" else token.load_token()
+        shim = Shim(url, token_value, top, headers, tasks)
         # Claude Code channels (https://code.claude.com/docs/en/channels-reference)
         # need server-initiated notifications, which MCP 2026-07-28 removes
         # (https://modelcontextprotocol.io/specification/2026-07-28/changelog):

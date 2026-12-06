@@ -20,7 +20,19 @@ import anyio
 import pytest
 from mcp import ClientSession
 
-from postoffice import admin, alerts, cli, db, hook, ids, mail, pin, postmaster, window
+from postoffice import (
+    admin,
+    alerts,
+    cli,
+    db,
+    hook,
+    ids,
+    mail,
+    pin,
+    postmaster,
+    screener,
+    window,
+)
 from tests import test_postmaster
 from tests.helpers import (
     audit_entries,
@@ -50,6 +62,7 @@ REASON = "It asks for a password."
 NOT_FOUND = "Error executing tool {}: message not found"
 STATES = ["certified", "rejected", "released"]
 LOCKED = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
+HELD_SQL = "SELECT message_id FROM screenings WHERE status = 'certified'"
 
 
 # --- helpers --------------------------------------------------------------------
@@ -582,6 +595,58 @@ async def test_a_letter_released_during_screening_writes_nothing_more(
     assert screening(message_id) == ("released", [], None, "troy")
     assert certified_rows(message_id) == alert_rows(message_id) == []
     assert entries("postmaster_screen", message_id) == []
+
+
+@pytest.mark.anyio
+async def test_held_screening_runs_at_most_its_limit_at_once(doors, model, rules):
+    limit = screener.HELD_SCREENING_THREADS
+    count = limit + 2
+    model.gate = threading.Event()
+    duet = issue("duet")
+    claude_code = issue("claude_code")
+    results: list[dict[str, Any]] = []
+
+    async def send_one(n: int) -> None:
+        arguments = {
+            "to": "claude_code",
+            "summary": f"held {n}",
+            "parts": [{"text": "hello"}],
+        }
+        async with mcp_session(doors.tunnel, duet) as (session, _):
+            results.append(await call(session, "send", arguments))
+
+    async def flood_while_gated() -> None:
+        with anyio.fail_after(10):
+            while len(model.requests) < limit or len(query(HELD_SQL)) < count:
+                await anyio.sleep(0.02)
+        await anyio.sleep(0.5)
+        assert len(model.requests) == limit
+        held = {row[0] for row in query(HELD_SQL)}
+        assert len(held) == count
+        async with mcp_session(doors.internal, claude_code) as (session, _):
+            with anyio.fail_after(2):
+                assert (await call(session, "whoami"))["box_id"] == "claude_code"
+            with anyio.fail_after(2):
+                listed = await call(session, "check_box", {"repo": "*"})
+        assert held.isdisjoint(h["message_id"] for h in listed["messages"])
+        assert len(model.requests) == limit
+        assert model.gate is not None
+        model.gate.set()
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(flood_while_gated)
+        for n in range(count):
+            group.start_soon(send_one, n)
+    assert len(results) == count
+    assert len(model.requests) == count
+    for result in results:
+        assert "certified" not in result
+        assert screening(result["message_id"])[0] == "clear"
+    async with mcp_session(doors.internal, claude_code) as (session, _):
+        listed = await call(session, "check_box", {"repo": "*"})
+    assert {r["message_id"] for r in results} <= {
+        h["message_id"] for h in listed["messages"]
+    }
 
 
 # --- release and reject: admin ---------------------------------------------------

@@ -32,6 +32,10 @@ from tests.helpers import (
 
 BOUND_SECONDS = 5.0
 BODY = "the body never reaches the hook"
+TROY_REFUSED = (
+    "postoffice hook: refusing the troy box:"
+    " only the post office window sends as troy\n"
+)
 
 
 @dataclass
@@ -408,6 +412,38 @@ async def test_grok_with_a_box_reads_its_keychain_item(url, repo_a, wired, plain
     run = run_hook(wired, plain_dir, grok_input(repo_a))
     assert_lists_task(context_of(run), sent["message_id"])
     assert marker.exists()
+
+
+@pytest.mark.parametrize("with_token", [False, True])
+@pytest.mark.parametrize("caller", ["claude-code", "grok", "cwd-only"])
+def test_troy_box_is_refused(repo_a, shim, plain_dir, caller, with_token):
+    """The troy box: no token, git or network, one fixed line, whoever runs it."""
+    marker = recording_keychain(shim, "troy")
+    git_marker = shim.tmp_path / "git-called"
+    git = shim.bin / "git"
+    git.write_text(f'#!/bin/sh\n: > "{git_marker}"\nexit 128\n')
+    git.chmod(0o755)
+    shim.env["POSTOFFICE_BOX"] = "troy"
+    if with_token:
+        shim.env["POSTOFFICE_TOKEN"] = shim.token("troy")
+    if caller == "grok":
+        shim.env.update(GROK_ENV, GROK_WORKSPACE_ROOT=str(repo_a))
+        stdin = grok_input(repo_a)
+    elif caller == "claude-code":
+        stdin = claude_code_input(repo_a)
+    else:
+        stdin = json.dumps({"cwd": str(repo_a)})
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(16)
+        sock.setblocking(False)
+        shim.env["POSTOFFICE_URL"] = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
+        run = run_hook(shim, plain_dir, stdin)
+        with pytest.raises(BlockingIOError):
+            sock.accept()
+    assert (run.code, run.stdout, run.stderr) == (0, "", TROY_REFUSED)
+    assert not marker.exists()
+    assert not git_marker.exists()
 
 
 def with_userinfo(shim: Shim, server_url: str) -> str:

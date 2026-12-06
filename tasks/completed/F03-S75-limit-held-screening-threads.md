@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-06
 priority: should-have
 ---
@@ -18,15 +18,15 @@ Each held send runs `screen_held` in an anyio worker thread for up to 60 seconds
 
 ## Acceptance Criteria
 
-- [ ] Held screening uses a dedicated `anyio.CapacityLimiter` (a small fixed size), not the default limiter.
-- [ ] A test starts more held sends than the limiter allows against a slow stub model and shows that `check_box` and `whoami` calls still answer promptly.
-- [ ] Sends beyond the limiter wait or fail closed (Certified), never delivered unscreened.
+- [x] Held screening uses a dedicated `anyio.CapacityLimiter` (a small fixed size), not the default limiter.
+- [x] A test starts more held sends than the limiter allows against a slow stub model and shows that `check_box` and `whoami` calls still answer promptly.
+- [x] Sends beyond the limiter wait or fail closed (Certified), never delivered unscreened.
 
 ## Tasks
 
-- [ ] Create the limiter at app start and pass it as `limiter=` to the held-screening `run_sync` call.
-- [ ] Add the concurrency test.
-- [ ] Note the limit in AGENTS.md (Dev server held sends).
+- [x] Create the limiter at app start and pass it as `limiter=` to the held-screening `run_sync` call.
+- [x] Add the concurrency test.
+- [x] Note the limit in AGENTS.md (Dev server held sends).
 
 ## Technical Notes
 
