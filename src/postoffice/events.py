@@ -7,7 +7,9 @@ commits, and the hub queues it only for subscribers of the recipient box
 whose repo matches: an untagged delivery matches every repo (and no repo), a
 tagged one only that repo.
 
-A stream subscribes, writes a `: subscribed` comment, replays the box's
+The 200 response carries `X-Postoffice-Box` (BOX_HEADER) naming the
+authenticated caller's box, so a client holding only a token learns whose it
+is. A stream subscribes, writes a `: subscribed` comment, replays the box's
 un-acked deliveries whose `notified_at` is NULL (oldest first), then writes
 live events. Each event is one `data:` line of compact JSON with the header
 keys of `mail.Event`, never parts. After an event is written, the delivery's
@@ -46,6 +48,7 @@ QUEUE_MAX_EVENTS = 100
 MAX_STREAMS_PER_BOX = 16
 SUBSCRIBED = b": subscribed\n\n"
 HEARTBEAT = b": heartbeat\n\n"
+BOX_HEADER = "X-Postoffice-Box"
 
 
 @dataclass(eq=False)
@@ -185,7 +188,7 @@ class EventStreamResponse(StreamingResponse):
         super().__init__(
             feed(home, hub, identity, self.subscriber),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
+            headers={"Cache-Control": "no-cache", BOX_HEADER: identity.box_id},
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
