@@ -27,7 +27,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.shared.message import SessionMessage
 from mcp.types import CallToolResult, InitializeResult, JSONRPCNotification
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from postoffice import auth, cli, db, mail
 
@@ -157,6 +157,37 @@ def serve(app: ASGIApp, port: int = 0) -> Iterator[str]:
     finally:
         srv.should_exit = True
         thread.join(10)
+
+
+def without_box_header(app: ASGIApp) -> ASGIApp:
+    """Wrap `app` so no response carries `X-Postoffice-Box`, like an older server."""
+
+    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
+        async def strip(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (key, value)
+                    for key, value in message.get("headers", [])
+                    if key.lower() != b"x-postoffice-box"
+                ]
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await app(scope, receive, strip)
+
+    return wrapped
+
+
+def counting(app: ASGIApp, requests: list[tuple[str, str, bool]]) -> ASGIApp:
+    """Wrap `app` to record each HTTP request as (method, path, has a session id)."""
+
+    async def wrapped(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            session = any(key == b"mcp-session-id" for key, _ in scope["headers"])
+            requests.append((scope["method"], scope["path"], session))
+        await app(scope, receive, send)
+
+    return wrapped
 
 
 @asynccontextmanager

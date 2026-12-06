@@ -4,7 +4,10 @@ Each subcommand loads the box token itself (`token.load_token`), detects the
 repo of the working directory with the shim's rules, opens one Streamable
 HTTP MCP session, makes exactly one tool call and exits. There is no loop,
 retry or polling. The `troy` box is refused before anything else: only the
-post office window sends as `troy`. A result is printed as one JSON object on one line of
+post office window sends as `troy`. A troy token supplied any other way is
+refused too: the server names the token's box in the `X-Postoffice-Box`
+header of its `initialize` response, and a header naming `troy`, or naming
+no valid box (an older server), exits 2 before any tool call. A result is printed as one JSON object on one line of
 stdout: the tool's structured result with exit 0, or a tool error or local
 refusal with exit 1. A connection failure prints one fixed
 `postoffice mail: ...` line on stderr and exits 2; it never names the token,
@@ -113,14 +116,19 @@ def tool_arguments(args: argparse.Namespace) -> dict[str, Any]:
 async def call_tool(
     url: str, headers: dict[str, str], name: str, arguments: dict[str, Any]
 ) -> CallToolResult:
-    """Make the one tool call under its deadline; a failure raises Failed."""
+    """Make the one tool call under its deadline; a failure raises Failed.
+
+    So does an initialize response whose `X-Postoffice-Box` names `troy` or
+    no valid box (`shim.named_box`): then no tool is called.
+    """
     deadline = SEND_DEADLINE_SECONDS if name == "send" else DEADLINE_SECONDS
     timeout = httpx.Timeout(deadline)
-    statuses: list[int] = []
+    responses: list[httpx.Response] = []
+    named: shim.Named | None = None
     result: CallToolResult | None = None
 
     async def record(response: httpx.Response) -> None:
-        statuses.append(response.status_code)
+        responses.append(response)
 
     try:
         with anyio.fail_after(deadline):
@@ -131,11 +139,16 @@ async def call_tool(
             ):
                 http.event_hooks["response"].append(record)
                 await session.initialize()
-                result = await session.call_tool(name, arguments)
+                # The first response answers initialize and names the token's
+                # box; the call is made only for an accepted one.
+                named = shim.named_box(responses[0].headers)
+                if named is shim.Named.ACCEPTED:
+                    result = await session.call_tool(name, arguments)
     except TimeoutError as exc:
         if result is not None:
             return result
-        raise Failed("server did not answer in time") from exc
+        if named in (None, shim.Named.ACCEPTED):
+            raise Failed("server did not answer in time") from exc
     # Transport failures arrive as exception groups whose text may name the
     # URL; none of it is printed.
     except Exception as exc:
@@ -143,9 +156,16 @@ async def call_tool(
         # result: the call has happened.
         if result is not None:
             return result
-        if 401 in statuses:
-            raise Failed("token refused") from exc
-        raise Failed("server not reachable") from exc
+        if named in (None, shim.Named.ACCEPTED):
+            if 401 in (response.status_code for response in responses):
+                raise Failed("token refused") from exc
+            raise Failed("server not reachable") from exc
+    if result is None:
+        if named is shim.Named.TROY:
+            raise Failed(
+                "refusing the troy box: only the post office window sends as troy"
+            )
+        raise Failed("refusing the server: it did not name the token's box")
     return result
 
 
