@@ -7,6 +7,7 @@ model from `test_postmaster`, with the rules file in the temporary home.
 import json
 import os
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from postoffice import db, mail, postmaster, screener, server, window
+from postoffice import cli, db, mail, postmaster, screener, server, window
 from tests import test_postmaster
 from tests.helpers import audit_entries, call, free_port, issue, mcp_session, serve
 from tests.helpers import send as send_direct
@@ -286,11 +287,13 @@ def fail_screening(
     original = postmaster.screen
     calls: list[str] = []
 
-    def screen(conn: Any, message_id: str, home: Path | None = None) -> Any:
+    def screen(
+        conn: Any, message_id: str, home: Path | None = None, **kwargs: Any
+    ) -> Any:
         calls.append(message_id)
         if message_id == bad:
             raise error
-        return original(conn, message_id, home)
+        return original(conn, message_id, home, **kwargs)
 
     monkeypatch.setattr(postmaster, "screen", screen)
     return calls
@@ -356,7 +359,9 @@ async def test_a_row_settled_elsewhere_is_left_alone(
     good = queue_letter(to="claude_code", summary="good")
     original = postmaster.screen
 
-    def screen(conn: Any, message_id: str, home: Path | None = None) -> Any:
+    def screen(
+        conn: Any, message_id: str, home: Path | None = None, **kwargs: Any
+    ) -> Any:
         if message_id == bad:
             other = db.connect()
             try:
@@ -369,7 +374,7 @@ async def test_a_row_settled_elsewhere_is_left_alone(
             finally:
                 other.close()
             raise postmaster.Refused(postmaster.SETTLED)
-        return original(conn, message_id, home)
+        return original(conn, message_id, home, **kwargs)
 
     monkeypatch.setattr(postmaster, "screen", screen)
     with serve(server.create_app(postoffice_home)):
@@ -424,3 +429,110 @@ def test_queue_writes_only_while_the_postmaster_is_on(conn, monkeypatch):
         )
         assert postmaster.queue(conn, message_id) is True
     assert screening(message_id)[0] == "flagged"
+
+
+def wait_requests(model: test_postmaster.Model, count: int) -> None:
+    """Wait until the stub model holds `count` requests."""
+    deadline = time.monotonic() + 10
+    while len(model.requests) < count:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
+def start_worker(worker: screener.Screener, results: list[bool]) -> threading.Thread:
+    """Run one `screen_next` of `worker` in a thread, appending its result."""
+    thread = threading.Thread(target=lambda: results.append(worker.screen_next()))
+    thread.start()
+    return thread
+
+
+def test_two_worker_screenings_of_one_letter_write_one_verdict(
+    model, rules, postoffice_home
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    model.gate = threading.Event()
+    message_id = queue_letter(to="claude_code", summary="raced")
+    workers = [screener.Screener(postoffice_home) for _ in range(2)]
+    results: list[bool] = []
+    threads: list[threading.Thread] = []
+    try:
+        threads = [start_worker(worker, results) for worker in workers]
+        wait_requests(model, 2)
+    finally:
+        model.gate.set()
+        for thread in threads:
+            thread.join(10)
+    assert results == [True, True]
+    assert screening(message_id) == ("flagged", '["R1"]', REASON)
+    assert len(entries("postmaster_screen", message_id)) == 1
+    assert entries("postmaster_alert", message_id) == [
+        (None, "postmaster_alert", message_id, "rules=R1")
+    ]
+    assert all(worker.skipped == set() for worker in workers)
+
+
+def test_a_worker_finishing_after_the_check_writes_nothing(
+    model, rules, monkeypatch, postoffice_home, capsys
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    model.gate = threading.Event()
+    message_id = queue_letter(to="claude_code", summary="checked meanwhile")
+    worker = screener.Screener(postoffice_home)
+    results: list[bool] = []
+    thread: threading.Thread | None = None
+    try:
+        thread = start_worker(worker, results)
+        wait_requests(model, 1)
+        # The worker is held in its model call; the check settles the letter
+        # with an answer that does not wait for the gate.
+        monkeypatch.setattr(
+            postmaster, "_ask", lambda *_: ("clear", [], "Checked.", CONFIGURED_MODEL)
+        )
+        assert cli.main(["postmaster", "check", message_id]) == 0
+        capsys.readouterr()
+    finally:
+        model.gate.set()
+        if thread is not None:
+            thread.join(10)
+    assert results == [True]
+    assert screening(message_id) == ("clear", "[]", "Checked.")
+    assert [row[3].split()[0] for row in entries("postmaster_screen", message_id)] == [
+        "status=clear"
+    ]
+    assert entries("postmaster_alert", message_id) == []
+    assert worker.skipped == set()
+
+
+def test_the_check_still_replaces_a_worker_verdict(
+    model, rules, postoffice_home, capsys
+):
+    model.answer(verdict("flag", ["R1"], REASON))
+    message_id = queue_letter(to="claude_code", summary="flagged first")
+    assert screener.Screener(postoffice_home).screen_next() is True
+    assert screening(message_id) == ("flagged", '["R1"]', REASON)
+    model.answer(verdict("clear", [], "Fine."))
+    assert cli.main(["postmaster", "check", message_id]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "clear"
+    assert screening(message_id) == ("clear", "[]", "Fine.")
+    assert len(entries("postmaster_screen", message_id)) == 2
+    assert len(entries("postmaster_alert", message_id)) == 1
+
+
+@pytest.mark.anyio
+async def test_shutdown_does_not_wait_for_the_model(model, rules, postoffice_home):
+    model.answer(verdict("clear", [], "Fine."))
+    model.gate = threading.Event()
+    message_id = queue_letter(to="claude_code", summary="held at shutdown")
+    try:
+        with serve(server.create_app(postoffice_home)):
+            with anyio.fail_after(10):
+                while not model.requests:
+                    await anyio.sleep(0.02)
+            leaving = time.monotonic()
+        assert time.monotonic() - leaving < 5
+        assert not model.gate.is_set()
+        assert screening(message_id) == ("queued", None, None)
+    finally:
+        model.gate.set()
+    # The abandoned thread finishes its call and writes over the queued row.
+    assert await wait_screened(message_id) == ("clear", "[]", "Fine.")

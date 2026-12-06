@@ -628,7 +628,13 @@ letter whose verdict was not committed stays `queued` for the next start.
 Delivery and `/events` push never wait for it. A `flagged` verdict also
 writes, in the same transaction, one `postmaster_alert` audit row with no
 box, the message id and detail `rules=<ids>`, never the reason or any
-content. An `unscreened` verdict is final: the worker never selects it
+content. The worker's verdict, its `postmaster_screen` row and any
+`postmaster_alert` row are written only while the letter is still `queued`,
+checked in the write's transaction: a worker screening that finds the letter
+already settled (by another worker, a restarted server or `postoffice
+postmaster check`) writes nothing, does not settle it as `screening failed`
+and does not skip it. A thread abandoned at shutdown may still finish its
+model call, but it can write only over a row that is still `queued`. An `unscreened` verdict is final: the worker never selects it
 again and nothing retries it. While the postmaster is off the worker
 screens nothing and leaves queued rows queued. A letter whose screening
 raises (a `Refused` or any other error) is rolled back, then settled in its
@@ -638,8 +644,8 @@ own transaction as `unscreened` with rules `[]`, the fixed reason
 rules= latency_ms=0 rules_sha256=none`; it gets no `postmaster_alert` and,
 like any `unscreened` letter, is never selected again. A row that is no
 longer `queued` by then is left alone with no audit row. Only when that
-settle write fails is the letter rolled back and skipped until the server
-restarts, staying `queued`. Nothing ends the worker or the server, and it
+settle write fails is the letter skipped until the server restarts, staying
+`queued`. Nothing ends the worker or the server, and it
 logs and prints nothing. Agents never see a screening: `check_box`, `read`,
 `get_thread`, `get_file`, `whoami`, `/events` and the SessionStart hook are
 unchanged.
