@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from postoffice import admin, auth, cli, db, mail
+from postoffice import admin, auth, cli, db, mail, shim
 from postoffice import token as token_module
 
 TOKEN_PATTERN = re.compile(r"po_[A-Za-z0-9_-]{43}")
@@ -1041,6 +1041,116 @@ def test_add_repo_refuses_an_inactive_repos_id_or_path(capsys, argv, message):
     assert err == f"postoffice: {message}\n"
     assert query("SELECT * FROM repos") == before
     assert audit_rows() == audit_before
+
+
+@pytest.fixture
+def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+    real_git = shim.git
+
+    def spy(*args: str, cwd: str | None = None) -> str | None:
+        calls.append(args)
+        return real_git(*args, cwd=cwd)
+
+    monkeypatch.setattr("postoffice.shim.git", spy)
+    return calls
+
+
+@pytest.fixture
+def eleven(user_home: Path) -> Path:
+    path = user_home / "Projects" / "Eleven-To-Three"
+    path.mkdir(parents=True)
+    git(path, "init", "-q")
+    git(path, "remote", "add", "origin", "https://user:secret@example.invalid/o/e.git")
+    return path
+
+
+def test_add_repo_without_an_id_derives_it_and_the_remote(capsys, eleven, git_calls):
+    code, out, err = run(capsys, "admin", "add-repo", "--path", f"{eleven}/")
+    assert (code, out, err) == (0, f"added repo eleven-to-three at {eleven}\n", "")
+    assert query("SELECT repo_id, path, remote, description, active FROM repos") == [
+        ("eleven-to-three", str(eleven), "https://example.invalid/o/e.git", None, 1)
+    ]
+    assert audit_rows() == [(None, "admin_add_repo", "repo=eleven-to-three")]
+    assert git_calls == [("-C", f"{eleven}/", "remote", "get-url", "origin")]
+
+
+def test_add_repo_without_an_id_or_origin_has_no_remote(capsys, tmp_path, git_calls):
+    path = tmp_path / "Plain_Folder"
+    path.mkdir()
+    code, out, _ = run(capsys, "admin", "add-repo", "--path", str(path))
+    assert (code, out) == (0, f"added repo plain_folder at {path}\n")
+    assert query("SELECT repo_id, remote FROM repos") == [("plain_folder", None)]
+    assert len(git_calls) == 1
+
+
+def test_add_repo_without_an_id_takes_remote_without_git(capsys, eleven, git_calls):
+    code, out, _ = run(
+        capsys,
+        "admin",
+        "add-repo",
+        "--path",
+        str(eleven),
+        "--remote",
+        "https://u:p@example.invalid/o/other.git",
+    )
+    assert (code, out) == (0, f"added repo eleven-to-three at {eleven}\n")
+    assert query("SELECT remote FROM repos") == [
+        ("https://example.invalid/o/other.git",)
+    ]
+    assert git_calls == []
+
+
+def test_add_repo_with_an_id_is_unchanged_and_never_runs_git(capsys, eleven, git_calls):
+    code, out, err = run(
+        capsys, "admin", "add-repo", "example", "--path", f"{eleven}/./"
+    )
+    assert (code, out, err) == (0, f"added repo example at {eleven}\n", "")
+    assert query("SELECT repo_id, path, remote, description, active FROM repos") == [
+        ("example", str(eleven), None, None, 1)
+    ]
+    assert audit_rows() == [(None, "admin_add_repo", "repo=example")]
+    code, out, err = run(capsys, "admin", "add-box", "hermes", "--name", "Hermes")
+    assert (code, out, err) == (0, "added box hermes\n", "")
+    code, out, err = run(capsys, "admin", "repos")
+    assert (code, out, err) == (0, f"example\t{eleven}\t\t\tactive\n", "")
+    assert audit_rows()[1:] == [
+        (None, "admin_add_box", "box=hermes"),
+        (None, "admin_repos", "count=1"),
+    ]
+    assert git_calls == []
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("Projects/x", "repo path must be absolute: Projects/x"),
+        ("/tmp/---", "the folder name does not give a valid repo id"),
+        ("/tmp/___", "the folder name does not give a valid repo id"),
+        ("/", "the folder name does not give a valid repo id"),
+        (f"/tmp/{'a' * 65}", "the folder name does not give a valid repo id"),
+    ],
+)
+def test_add_repo_without_an_id_refuses(capsys, git_calls, path, message):
+    code, out, err = run(capsys, "admin", "add-repo", "--path", path)
+    assert (code, out, err) == (1, "", f"postoffice: {message}\n")
+    assert query("SELECT * FROM repos") == []
+    assert audit_rows() == []
+    assert git_calls == []
+
+
+@pytest.mark.parametrize(
+    ("folder", "repo_id"),
+    [
+        ("Eleven-To-Three", "eleven-to-three"),
+        ("My Repo.v2", "my-repo-v2"),
+        ("-_x", "x"),
+        ("_x_", "x_"),
+        ("9lives", "9lives"),
+    ],
+)
+def test_derive_repo_id(folder, repo_id):
+    assert admin.derive_repo_id(folder) == repo_id
 
 
 def test_admin_refused_is_the_shared_admin_error():
