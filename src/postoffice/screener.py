@@ -24,11 +24,12 @@ A held send (`held`: from or to a tunnel box, never from troy) is screened
 before delivery instead. Its send's transaction writes a `certified` hold
 row (`hold`), which hides the letter from its recipients through
 `mail.NOT_HELD`; an over-limit letter is Certified there and then. The
-server then runs `screen_held` in a worker thread before `send` returns: a
-`clear` verdict lets the letter through, and anything else leaves it
-Certified, with one `postmaster_certified` audit row and one certified
-alert row (`certify`) for each letter that becomes Certified. Nothing here
-logs or prints.
+server then runs `screen_held` before `send` returns, in a worker thread
+from the app's own limiter of `HELD_SCREENING_THREADS`; further held sends
+wait for a slot, still hidden behind their hold rows. A `clear` verdict
+lets the letter through, and anything else leaves it Certified, with one
+`postmaster_certified` audit row and one certified alert row (`certify`) for
+each letter that becomes Certified. Nothing here logs or prints.
 """
 
 import contextlib
@@ -51,6 +52,8 @@ OWNER = "troy"
 # The fixed reasons on a held letter Certified without a model verdict.
 OVER_LIMIT = "over the tunnel volume limit"
 POSTMASTER_OFF = "postmaster off"
+# The most held sends one server app screens at once.
+HELD_SCREENING_THREADS = 4
 # A held letter's verdict is written only over its own hold row.
 HELD_REPLACEABLE = ("certified",)
 HOLD_SQL = (

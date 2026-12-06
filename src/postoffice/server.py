@@ -14,9 +14,11 @@ postmaster, when it is on, in the same transaction, and wakes the app's
 `screener.Screener`, which the app's lifespan runs in the background beside
 the `alerts.Alerter` that sends the postmaster's alerts. A held send (from or
 to a tunnel box, never from troy) is instead stored hidden and screened
-before `send` returns, in a worker thread so the loop keeps serving; it is
-published only when its verdict is `clear`, and otherwise stays Certified
-for Troy and returns `certified: true`.
+before `send` returns, in a worker thread so the loop keeps serving. The
+thread comes from the app's own limiter of `screener.HELD_SCREENING_THREADS`,
+apart from the default one, and further held sends wait for a slot while
+held. It is published only when its verdict is `clear`, and otherwise stays
+Certified for Troy and returns `certified: true`.
 
 Each app listens on one door, `internal` or `tunnel`: a token works only on
 the listener whose door its box's stored door names. Each app keeps its own
@@ -437,6 +439,7 @@ def create_app(
     hub = events.Hub()
     worker = screener.Screener(home)
     alerter = alerts.Alerter(home, clock)
+    held_limiter = anyio.CapacityLimiter(screener.HELD_SCREENING_THREADS)
 
     async def stream_events(request: Request) -> Response:
         identity: context.Identity = request.scope[context.SCOPE_KEY]
@@ -615,6 +618,7 @@ def create_app(
             clear = await anyio.to_thread.run_sync(
                 partial(screener.screen_held, home, result["message_id"]),
                 abandon_on_cancel=True,
+                limiter=held_limiter,
             )
             if clear is None:
                 return send_result(result, certified=True)
