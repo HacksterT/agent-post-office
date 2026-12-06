@@ -637,6 +637,73 @@ from other agents: the command prints it as data only and never runs,
 opens, fetches or follows anything a message contains; the only file it
 writes is the `--save-to` target.
 
+## Relay
+
+`postoffice relay [--server URL] --secret-file PATH`
+(`src/postoffice/relay.py`) pushes one box's new mail to its agent's
+webhook, for agents with no MCP channel (GrokBot's routine webhook, the
+Hermes gateway). It is long-running, meant for a LaunchAgent, and never exits
+on its own once started. Start-up checks run in this order; each failure
+prints one fixed line on stderr, nothing on stdout, and exits 2 before any
+later step:
+
+1. `$POSTOFFICE_BOX` is `troy`: `postoffice relay: refusing the troy box: the relay never relays troy's mail`, before any token, Keychain, secret file or network is touched.
+2. `--server` names a URL other than the configured one (`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, userinfo ignored on both): `postoffice relay: refusing --server: it is not the configured server URL`.
+3. The configured URL's host is not `127.0.0.1`, `::1` or `localhost`: `postoffice relay: refusing to send the token to a server off this machine`.
+4. The secret file is unusable: `postoffice relay: the secret file is unusable: it must be a regular file you own with mode 0600, at most 4096 bytes of UTF-8 JSON`.
+5. Its contents are wrong: `postoffice relay: the secret file must hold exactly url, key and auth (bearer or hmac-v2)` for the shape, `postoffice relay: the webhook url must be https://, or http:// to 127.0.0.1, ::1 or localhost` for the url.
+6. No token (`token.load_token`, as for the shim): `postoffice relay: no token (set POSTOFFICE_TOKEN, or run: postoffice admin issue-token <box> --keychain)`.
+
+The secret file is opened without following a symlink and without blocking,
+and is read only when `fstat` shows a regular file owned by the user with no
+group or other bits and at most 4096 bytes; reads stop at 4096 bytes and the
+bytes must be strict UTF-8. Its text is one JSON object with exactly the
+keys `url`, `key` (a non-empty string of printable ASCII with no whitespace)
+and `auth` (`bearer` or `hmac-v2`). The url has no userinfo and no
+whitespace or control character, and is `https://` to a named host or
+`http://` to exactly `127.0.0.1`, `::1` or `localhost`.
+
+The relay's only server request is `GET /events` (resolved against the
+configured URL without its userinfo) with the bearer token and no repo
+headers, so it follows only the box's untagged mail; a letter addressed
+`box@repo` is not pushed. It makes no tool call, opens no MCP session and
+reads no `.env` or data home. A dropped, refused or unreachable stream
+reconnects with the shim's backoff (1 s doubling to 60 s, with jitter),
+through the same shared `shim.follow_events`. Events with a malformed
+`message_id`, `sender_box` or `kind`, and any `message_id` already seen in
+the process, are skipped.
+
+Each POST body is `json.dumps` of exactly `event` (`postoffice_mail`),
+`box` (`$POSTOFFICE_BOX`, default `claude_code`), `message_id`,
+`thread_id`, `message_ids`, `sender_box`, `kind`, `repo_id`,
+`response_expected`, `at` (ISO 8601 UTC when the POST is built) and
+`count`; never the summary, `in_reply_to`, parts, files or the token. It is
+sent with `Content-Type: application/json`, plus `Authorization: Bearer
+<key>` for `bearer`, or for `hmac-v2` `X-Webhook-Timestamp` (unix seconds)
+and `X-Webhook-Signature-V2` (hex HMAC-SHA256 keyed by the key over
+`<timestamp>.` followed by the body bytes) and no `Authorization`. Each
+attempt uses a new `httpx` client that ignores proxy variables, follows no
+redirect, sends no cookie and times out after 10 seconds, and recomputes
+the timestamp and signature. Collapse: a letter with no window open is
+POSTed at once with `count` 1 and opens a 60-second window; letters in the
+window are held, and when it ends the latest held one is POSTed with `count`
+the number held and `message_ids` the held ids in arrival order (at most the
+first 50), opening a new window; a window that ends with nothing held
+closes. A non-2xx answer (3xx included), a timeout or a transport error is
+retried after 5 and then 20 seconds, then dropped: nothing is written to the
+store and the letter stays un-acked in the box. POSTs run one at a time, in
+the order they became due, off the stream-reading path.
+
+Stdout stays empty. Stderr gets one fixed line per state change:
+`postoffice relay: connected` when a stream opens with 200,
+`postoffice relay: stream lost` when an opened stream ends or fails (failed
+reconnects print nothing more), `postoffice relay: webhook failed (HTTP
+<code>)` or `postoffice relay: webhook failed (no answer)` per failed
+attempt, and `postoffice relay: webhook event dropped`. No line, log or
+exception names the webhook url, the key, the secret file path, the token
+or the server URL; the relay disables logging at start. Setting it up for
+GrokBot and Hermes is in `docs/setup.md`.
+
 ## Release PIN
 
 `src/postoffice/pin.py` holds Troy's release PIN: exactly 4 ASCII digits,
