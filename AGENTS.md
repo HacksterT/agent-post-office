@@ -71,6 +71,9 @@ against the data home:
 - `allow-recipient <box_id> <recipient>` and `disallow-recipient <box_id> <recipient>`: add a box to, or remove it from, the boxes `box_id` may write to while its door is `tunnel` (the `allowed_recipients` table). Audit rows `admin_allow_recipient` and `admin_disallow_recipient` (`box=<b> recipient=<r>`).
 - `set-pin`: set or change Troy's release PIN, typed at the terminal (see Release PIN).
 - `pin-status`: print `set` or `not set`, and `locked until <time>` while the PIN is locked.
+- `certified`: print one line of compact ASCII JSON per Certified letter, oldest first, with exactly the keys `message_id`, `sender`, `recipients`, `kind`, `repo`, `rules` and `reason` (control characters only as escapes); nothing when there are none. Audit row `admin_certified` (`count=<n>`).
+- `release <message_id>`: release a Certified letter with the PIN (see Release PIN). Refused, in this order, with `no Certified letter <message_id>`, `pin.NOT_SET`, `release needs a terminal: run postoffice admin release <message_id> yourself in a terminal` and `PIN entry is locked until <time>`; then it reads the PIN with `getpass` from the terminal only (`no PIN entered` for an empty entry or end of input) and prints `released <message_id>`. A wrong PIN gives `wrong PIN`, or the lock text on the fifth, and still commits its `pin_fail` count.
+- `reject <message_id>`: after `no Certified letter <message_id>` is ruled out, writes `Reject <message_id>? It will never be delivered. Type yes to reject: ` on stderr and reads one line of stdin; only `yes` (surrounding whitespace ignored) rejects and prints `rejected <message_id>`, anything else or end of input is refused with `not rejected` and writes nothing.
 
 Every box has a door, `internal` (the default, and every box's after the
 schema version 6 upgrade) or `tunnel`, and a list of allowed recipients, empty
@@ -218,10 +221,27 @@ coalesced per box, action and rule like the secret-pattern rows:
 
 A tunnel box's letter that is its 21st or more in the hour, or 101st or more
 in the day, ending at its `created_at` (counting every message the box sent
-in that window, this one included) is still stored, delivered and pushed,
-and gets a `tunnel_over_limit` audit row (the box, the message id, detail
-`hour=<n> day=<n>`) in the send's transaction; `mail.over_limit` is the seam
-where a hold can go.
+in that window, this one included) gets a `tunnel_over_limit` audit row (the
+box, the message id, detail `hour=<n> day=<n>`) and is Certified in the
+send's transaction, with no model request: its screenings row is
+`certified` with reason `over the tunnel volume limit`, and it gets the
+`postmaster_certified` row `cause=over_limit rules=` and the certified alert
+(see Postmaster).
+
+A send is held when the sender's door or any addressed box's door is
+`tunnel` (read in the send's transaction, whichever listener it arrives on),
+except that a send from `troy` is never held: Troy's letters to a tunnel box
+are delivered, pushed and queued for screening like internal mail. A held
+send's transaction writes the letter, its deliveries and the `send` row as
+usual, but instead of queueing it writes a `certified` screenings row
+(`rules` `[]`, no reason) that hides the letter from its recipients at once;
+it publishes nothing and wakes no worker. The server then screens it before
+`send` returns (see Postmaster). A held send that ends Certified returns the
+usual result plus `"certified": true`; a clear held send and every other
+send return exactly the usual result, with no `certified` key. Because the
+model call can take up to 60 seconds, a 10-second client (the window's
+`/api/send`, `postoffice mail`) may report its timeout while the server
+still stores, screens and holds or delivers the letter.
 
 A tunnel box's `put_file` is refused once the box already has 20 successful
 `put_file` calls in the past hour, or 100 in the past day, counted from its
@@ -289,7 +309,8 @@ its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 To is a group of checkboxes, one per active box, so one letter can go to
 several boxes; sending with none ticked shows `Choose at least one box.`
 and sends nothing, and Reply ticks only the sender.
-Each `/api/mail` row also has `screening`, `{"status", "rules"}` from the
+`/api/mail` leaves out Certified and rejected letters (the shared condition
+`mail.NOT_HELD`); a released one is listed as usual. Each `/api/mail` row also has `screening`, `{"status", "rules"}` from the
 letter's `screenings` row (`rules` a list, `[]` when none) or `null`
 without one, and `/api/messages/<id>` has `screening` as `{"status",
 "rules", "reason"}` or `null`; both read on the read-only connection. A
@@ -408,6 +429,41 @@ CLI's text and changes nothing. A token issued from the window goes only to
 the Keychain and/or `~/.config/postoffice/<box>.token`: it never appears in
 a response, the page, an audit row or a log, and `--env-file` stays
 CLI-only.
+
+The Certified routes use `admin.list_certified`, `admin.release_certified`
+and `admin.reject_certified`, like the CLI. `GET /api/admin/certified` reads
+on the read-only connection, writes no audit row, and lists every Certified
+letter, oldest first, as `{message_id, sender, recipients, kind, repo,
+summary, rules, reason, created_at}`. `POST
+/api/admin/certified/<message_id>/release` takes `{pin}`; after the admin
+guard, a missing or non-string `pin` gives 400 `{"error": "pin must be a
+string."}` without touching the store or the PIN count. Otherwise it
+releases off the event loop and returns 200 `{"message_id", "status":
+"released"}`, with `postmaster_release` detail `decided_by=troy via=window`.
+Its refusals are 400 `{"error"}`: `Wrong PIN.`, `The PIN is locked until
+<time>.` (the fifth wrong PIN included), `pin.NOT_SET`, or `no Certified
+letter <message_id>`. `POST /api/admin/certified/<message_id>/reject` takes
+a JSON object body (`{}`), ignores its fields and returns 200
+`{"message_id", "status": "rejected"}` (`postmaster_reject` detail
+`decided_by=troy via=window`), or 400 `no Certified letter <message_id>`.
+The PIN travels only in the release body and never appears in a response,
+an audit row, an exception text or a log line.
+
+The counter's plate shows `Certified <n>`, and a Certified tray above the
+columns lists each Certified letter (sender, recipients, kind, repo,
+summary, `Rules:` ids or `none`, `Reason:` or `none`, and the message id,
+all set as text) with Release and Reject buttons, or `No Certified
+letters.`. The tray and count load with the counter, reload on the
+60-second full refresh and after every release or reject, and are hidden on
+`/admin`. Release opens an in-page dialog naming the sender and message id,
+with a 4-digit PIN field (`type="password"`, `inputmode="numeric"`,
+`autocomplete="off"`, `maxlength="4"`, `pattern="[0-9]{4}"`, `required`),
+a message line and Release and Cancel; the field is cleared whenever the
+dialog closes and after every answer, and the PIN is kept nowhere else. A
+refusal shows the API's text in the dialog's message line; success closes
+it and reloads the tray and the columns. Reject opens the confirm dialog
+naming the message id, and Cancel or Escape sends nothing. Both post through
+the admin helper with `X-Window-CSRF`.
 
 The plate's Admin button opens the admin page at `/admin` (the same
 `index.html`, served behind the same session cookie; the launch key admits
@@ -610,15 +666,31 @@ the count starts again from zero, a success clears the count, and `set-pin`
 clears both. `pin_set` (`kind=new` or `kind=changed`) records a set. The
 PIN, its hash and its salt never appear in output, an audit row or an
 exception. `pin.NOT_SET` (`Set a release PIN first: postoffice admin
-set-pin`) is the refusal for a release with no PIN set. Nothing releases mail
-with the PIN yet. A forgotten PIN is recovered by deleting the `pin_hash` row
+set-pin`) is the refusal for a release with no PIN set. `admin.release_certified`
+releases a Certified letter with it, from the CLI (`postoffice admin
+release`) or the window: it refuses a letter that is not Certified with `no
+Certified letter <message_id>` before the PIN is consulted (no failure is
+counted), then a store with no PIN with `pin.NOT_SET`, then checks the PIN
+with `pin.verify`, so a wrong one is counted and committed (`admin.WrongPin`,
+or `admin.PinLocked` once entry is locked, the fifth wrong PIN included) and
+releases nothing. A right PIN sets the screenings row to `released` with
+`decided_by='troy'` and `decided_at`, and writes `postmaster_release` (no
+box, the message id, detail `decided_by=troy`), in one transaction; a letter
+decided meanwhile is refused with the same `no Certified letter` text.
+Release writes no event and publishes nothing: the deliveries keep
+`notified_at` NULL, so the recipient's next `/events` connection on either
+listener replays the letter once, and `check_box` and the SessionStart hook
+list it at once. `admin.reject_certified` sets `rejected` the same way and
+writes `postmaster_reject`; a rejected letter is never delivered. Only those
+two functions write `released` or `rejected`. A forgotten PIN is recovered by deleting the `pin_hash` row
 (`docs/setup.md`) and running `set-pin` again.
 
 ## Postmaster
 
 The postmaster screens one letter against the owner's postal rules with a
-local model (`src/postoffice/postmaster.py`). The server screens mail after
-delivery (below), and `postoffice postmaster check` screens one letter by
+local model (`src/postoffice/postmaster.py`). The server screens internal
+mail after delivery and held mail (from or to a tunnel box) before it
+(below), and `postoffice postmaster check` screens one letter by
 hand. Its URL and model come
 from `$POSTOFFICE_POSTMASTER_URL` and `$POSTOFFICE_POSTMASTER_MODEL`, read
 at call time, with no defaults: when either is unset or empty the postmaster
@@ -714,8 +786,8 @@ command only, never exposed over MCP or in the window. It writes no
 `postmaster_alert` row.
 
 When the postmaster is on (`postmaster.settings()` accepts the
-configuration), every `send` (`note`, `task` and `admin`, the window's
-included) queues its letter: a `screenings` row with status `queued`, in the
+configuration), every `send` that is not held (`note`, `task` and `admin`,
+the window's included) queues its letter: a `screenings` row with status `queued`, in the
 same transaction as the letter, its deliveries and the `send` audit row,
 never replacing an existing row. While it is off nothing is queued.
 `postoffice serve` runs one background worker (`src/postoffice/screener.py`)
@@ -750,9 +822,35 @@ like any `unscreened` letter, is never selected again. A row that is no
 longer `queued` by then is left alone with no audit row. Only when that
 settle write fails is the letter skipped until the server restarts, staying
 `queued`. Nothing ends the worker or the server, and it
-logs and prints nothing. Agents never see a screening: `check_box`, `read`,
-`get_thread`, `get_file`, `whoami`, `/events` and the SessionStart hook are
-unchanged.
+logs and prints nothing. Agents never see a screening's verdict, reason or
+rules. They do see its effect on Certified and rejected letters: one shared
+SQL condition, `mail.NOT_HELD`, hides those from every recipient read path
+and from push (`check_box`, `read`, `ack`, `get_thread`, `get_file` through
+`blob_visible_to`, `send`'s `in_reply_to`, `thread_id` and `task_id` checks,
+`/events` replay and live publish, and so the SessionStart hook), exactly as
+if the letter did not exist (`message not found`). The sender still sees its
+own letter. A released letter is visible as usual.
+
+A held send (see Dev server) is screened before delivery by
+`screener.screen_held`, in a worker thread (`anyio.to_thread.run_sync`,
+abandoned on cancel) on its own `db.connect` transaction, so the server
+keeps serving during the model call. It runs `postmaster.screen` with
+`replaceable=("certified",)`. A `clear` verdict leaves the row `clear`, and
+the letter's events are published after the commit. A `flagged` or
+`unscreened` verdict puts the row back to `certified` (keeping its rules and
+reason) and, in the same transaction, writes one `postmaster_certified` audit
+row (no box, the message id, detail `cause=<flagged|unscreened> rules=<ids>`,
+never the reason or content) and the certified `postmaster_alert` row
+(`event=certified rules=<ids>`), whose alert is handed in after the commit.
+With the postmaster off or its configuration refused, no request is sent and
+the hold row gets reason `postmaster off` with `cause=unscreened rules=` and
+the alert. A letter Troy releases or rejects during the call gets nothing
+more. Any other failure rolls back, then, only while the row is still
+`certified` with no reason, sets reason `screening failed` with
+`cause=unscreened rules=` and the alert in its own transaction; if that
+fails too the letter stays held with no reason. Each letter that becomes
+Certified gets exactly one `postmaster_certified` row and one certified
+alert row, and a Certified or rejected letter never sets `notified_at`.
 
 ### Alerts
 
@@ -761,8 +859,8 @@ an `event` (`flagged`, `certified` or `pin_lockout`; any other is a
 `ValueError`) and headers only: message id, sender, recipients (sorted,
 `box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
 the letter's headers, never its summary, parts or files. `flagged` has the
-screening worker as its caller and `pin_lockout` has `pin.verify`;
-`certified` is ready for a later story. `record_alert(conn, alert)` writes one
+screening worker as its caller, `certified` the held send (`screener.certify`)
+and `pin_lockout` `pin.verify`. `record_alert(conn, alert)` writes one
 `postmaster_alert` audit row with no box and the alert's message id in the
 caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
 rules=<ids>` otherwise) and never commits, runs anything or hands the alert

@@ -378,7 +378,7 @@ Which policy applies is decided by the door a box uses, and the door is fixed pe
 
 **Tunnel mail can become Certified.** A tunnel box is a door to the outside: a cloud agent's session can be steered by any page it reads. Its mail passes layer 1, then the postmaster, before any recipient can see it. A clear letter is delivered at once. A flagged letter, a letter over the volume limits, or one the postmaster could not screen in time is Certified: it exists in the store but is invisible to `check_box`, `read`, `get_thread`, `/events` and the SessionStart hook until Troy releases it.
 
-**Outbound to tunnel boxes too.** Mail from a local agent to `duet` leaves the machine, which makes it the exfiltration path, so it gets both layers as well and can become Certified. The cost is that a local agent's letter to Duet can wait on Troy.
+**Outbound to tunnel boxes too.** Mail from a local agent to `duet` leaves the machine, which makes it the exfiltration path, so it gets both layers as well and can become Certified. The cost is that a local agent's letter to Duet can wait on Troy. Troy's own letters (the `troy` box) are the exception: they go straight through to a tunnel box, delivered and pushed like internal mail and screened afterwards when the postmaster is on (Troy's decision).
 
 ### Layer 1 for the tunnel door (code, deterministic)
 

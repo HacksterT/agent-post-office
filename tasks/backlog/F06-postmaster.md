@@ -27,7 +27,7 @@ Decided by Troy on 2026-12-05: internal mail gets a single layer with no hold, b
 | F06-S03 | Alerts through an alert command and Telegram | Must-Have | completed |
 | F06-S04 | Doors per box and tunnel layer 1 | Must-Have | completed |
 | F06-S05 | Troy's release PIN | Must-Have | completed |
-| F06-S06 | Certified mail: hold before delivery, release with the PIN | Must-Have | open |
+| F06-S06 | Certified mail: hold before delivery, release with the PIN | Must-Have | completed |
 
 Build them in order: each one touches files the next one needs. S01 to S03 are useful with no tunnel; S04 to S06 are what Phase 2 waits on.
 
