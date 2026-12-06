@@ -621,6 +621,7 @@ HTTP MCP session, makes exactly one tool call and exits: no loop, retry,
 polling or `/events`:
 
 - `whoami`: calls `whoami`.
+- `boxes`: calls `list_boxes`.
 - `check [--repo R] [--include-read] [--limit N]`: calls `check_box`.
 - `read <message_id>`: calls `read`.
 - `ack <message_id> [--note T]`: calls `ack`.
