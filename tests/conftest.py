@@ -17,6 +17,18 @@ def postoffice_home(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def user_home(tmp_path_factory, monkeypatch):
+    """Point HOME at an empty temporary directory, away from the real token files.
+
+    It is outside tmp_path, which some tests require to stay empty. The shim
+    and hook subprocesses inherit it.
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"

@@ -141,6 +141,23 @@ the tokens; no code reads it. Each new box gets its own
 admin tokens` lists credentials by hash prefix, and `postoffice admin revoke
 <hash-prefix>` revokes one.
 
+A box whose agent runs headless, in a shell that can't use the login
+Keychain (`security` fails there with `Device not configured`), gets a token
+file instead:
+
+```bash
+postoffice admin issue-token <box> --token-file
+```
+
+It writes `~/.config/postoffice/<box>.token` at mode 0600, in a folder kept
+at 0700, by atomic replace. The shim and the hook read it only when
+`$POSTOFFICE_TOKEN` is unset and the Keychain has no token for the box, and
+only while the file and its folder are private to you. The file is weaker
+than the Keychain: any process running as your user can read it. Use it only
+for a box whose agent runs headless, never for `troy`. Issuing again replaces
+the file but leaves the earlier token live; revoke it with `postoffice admin
+tokens` and `postoffice admin revoke <hash-prefix>`.
+
 ### Register repos
 
 Register every repo that Claude Code should receive mail in. The shell
@@ -271,22 +288,22 @@ GrokBot runs on a cloud machine. It can't launch the shim or reach
 as your user. It gets one box, `grok`, and routes mail to its own
 specialists. It uses the `postoffice mail` commands: each one loads the token
 itself, makes one call to the server and prints the result as one JSON
-object, so the token never passes through GrokBot's shell. Add its box and
-issue its token as it works today:
+object, so the token never passes through GrokBot's shell. Its headless
+shell can't read the login Keychain, so its token goes in a token file
+(section 3):
 
 ```bash
 postoffice admin add-box grok --name "GrokBot"
-postoffice admin issue-token grok --keychain --env-file <checkout>/.env
+postoffice admin issue-token grok --token-file
 ```
 
-The commands read the token from the Keychain, and a headless shell can't
-read the login Keychain. A follow-up story, F03-S47, is to add a token file
-for that case (`issue-token --token-file`, at
-`~/.config/postoffice/grok.token`, mode 0600). Until it lands the commands
-work for `grok` only from a shell that can read the Keychain. The commands
-use only `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, and refuse a
-`--server` naming any other URL. They send the token only to a server on this
-Mac: a host other than `127.0.0.1`, `::1` or `localhost` is refused.
+That writes `~/.config/postoffice/grok.token` at mode 0600. The commands load
+the token through the same `token.load_token` as the shim and the hook:
+`$POSTOFFICE_TOKEN`, else the Keychain, else that file, which counts only
+while it and its folder are private to you. The commands use only
+`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, and refuse a `--server`
+naming any other URL. They send the token only to a server on this Mac: a
+host other than `127.0.0.1`, `::1` or `localhost` is refused.
 
 GrokBot runs these, each with `POSTOFFICE_BOX=grok` and the full path to
 `postoffice`:
