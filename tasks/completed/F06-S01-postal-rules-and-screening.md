@@ -1,7 +1,7 @@
 ---
 type: story
 feature: F06
-status: open
+status: completed
 created: 2026-12-05
 priority: high
 ---

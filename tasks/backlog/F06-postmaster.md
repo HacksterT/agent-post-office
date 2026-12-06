@@ -22,7 +22,7 @@ Decided by Troy on 2026-12-05: internal mail gets a single layer with no hold, b
 
 | ID | Title | Priority | Status |
 | --- | --- | --- | --- |
-| F06-S01 | Postal rules and the screening call | Must-Have | open |
+| F06-S01 | Postal rules and the screening call | Must-Have | completed |
 | F06-S02 | Screen internal mail after delivery and mark flags in the window | Must-Have | open |
 | F06-S03 | Alerts through an alert command and Telegram | Must-Have | open |
 | F06-S04 | Doors per box and tunnel layer 1 | Must-Have | open |

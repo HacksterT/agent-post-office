@@ -149,7 +149,7 @@ def test_help_lists_the_subcommands():
     top = subprocess.run(
         [POSTOFFICE, "--help"], capture_output=True, text=True, check=False
     )
-    assert "{admin,serve,window,shim,hook,setup,mail}" in top.stdout
+    assert "{admin,serve,window,shim,hook,setup,mail,postmaster}" in top.stdout
 
 
 def test_mail_without_a_subcommand_is_a_usage_error(shim, plain_dir):

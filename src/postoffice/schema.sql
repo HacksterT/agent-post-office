@@ -86,6 +86,18 @@ CREATE TABLE IF NOT EXISTS access_requests (
   result_hash   TEXT                       -- sha256 of what was returned; content not logged
 );
 
+CREATE TABLE IF NOT EXISTS screenings (
+  message_id    TEXT PRIMARY KEY REFERENCES messages(message_id),
+  status        TEXT NOT NULL,             -- queued|clear|flagged|unscreened|certified|released|rejected
+  rules         TEXT,                      -- JSON list of rule ids from the verdict
+  reason        TEXT,                      -- the model's one sentence; shown to Troy only
+  rules_sha256  TEXT,                      -- the postal rules file the verdict used
+  model         TEXT,                      -- model id reported by the endpoint
+  screened_at   TEXT,
+  decided_by    TEXT,                      -- 'troy' for release and reject; NULL otherwise
+  decided_at    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
   id            INTEGER PRIMARY KEY,
   at            TEXT NOT NULL,

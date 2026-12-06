@@ -1,4 +1,4 @@
-"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`, `mail`.
+"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`, `mail`, `postmaster`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -6,6 +6,7 @@ changes nothing and writes no row.
 """
 
 import argparse
+import json
 import os
 import secrets
 import sqlite3
@@ -25,6 +26,7 @@ from postoffice import (
     config,
     db,
     hook,
+    postmaster,
     server,
     shim,
     window,
@@ -465,12 +467,43 @@ def mail_server(cmd: argparse.ArgumentParser) -> None:
     )
 
 
+def postmaster_check(args: argparse.Namespace) -> int:
+    """Screen one letter, commit the verdict and print it as one JSON line.
+
+    The off and non-loopback refusals come before the store is opened.
+    """
+    try:
+        postmaster.settings()
+        conn = db.connect()
+        try:
+            with conn:
+                verdict = postmaster.screen(conn, args.message_id)
+        finally:
+            conn.close()
+    except postmaster.Refused as exc:
+        print(f"postoffice: {exc}", file=sys.stderr)
+        return 1
+    print(
+        json.dumps(
+            {
+                "message_id": args.message_id,
+                "status": verdict.status,
+                "rules": verdict.rules,
+                "reason": verdict.reason,
+                "rules_sha256": verdict.rules_sha256,
+                "model": verdict.model,
+            }
+        )
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="postoffice", description="Agent Post Office."
     )
     groups = parser.add_subparsers(
-        dest="group", metavar="{admin,serve,window,shim,hook,setup,mail}"
+        dest="group", metavar="{admin,serve,window,shim,hook,setup,mail,postmaster}"
     )
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes and repos"
@@ -607,6 +640,13 @@ def build_parser() -> argparse.ArgumentParser:
         "claude-code", help="print the one-time Claude Code wiring; writes nothing"
     )
     add_mail(groups)
+
+    cmd = groups.add_parser(
+        "postmaster", help="try the postal rules on the local model"
+    )
+    commands = cmd.add_subparsers(dest="command", required=True)
+    cmd = commands.add_parser("check", help="screen one letter and print the verdict")
+    cmd.add_argument("message_id")
     return parser
 
 
@@ -628,6 +668,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return setup_claude_code()
     if args.group == "mail":
         return client.main(args)
+    if args.group == "postmaster":
+        return postmaster_check(args)
     conn = db.connect()
     try:
         with conn:
