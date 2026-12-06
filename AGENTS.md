@@ -177,7 +177,9 @@ A `/mcp` request body over 7056044 bytes (a 5 MiB file as base64 plus
 `GET /events` is push: an authenticated Server-Sent Events stream of
 header-only events (`message_id`, `thread_id`, `sender_box`, `kind`,
 `repo_id`, `summary`, `response_expected`; never parts) for the caller's box
-and repo, by the same repo rule as `check_box`. On connect it replays the
+and repo, by the same repo rule as `check_box`. Its 200 response carries the
+header `X-Postoffice-Box` with the token's box (for every box, `troy`
+included); no other route sends it. On connect it replays the
 box's un-acked deliveries whose `notified_at` is NULL, oldest first, then
 streams each new delivery as `send` commits, with a comment heartbeat every
 30 seconds. The first event sent for a delivery sets its `notified_at` and
@@ -341,7 +343,9 @@ calls the post office's own `send` tool over MCP at `--server`, else
 `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, so the server stamps,
 scans, audits and pushes it like any agent's send. Userinfo (user and
 password) in that server URL is dropped before connecting; the post office
-authenticates with the bearer token only. The token is read at each
+authenticates with the bearer token only. The `/api/send` call to the server
+ignores proxy variables such as `HTTP_PROXY` and `ALL_PROXY` and goes
+straight to the server URL. The token is read at each
 send from the Keychain item service `postoffice`, account `troy` (issue it
 with `postoffice admin issue-token troy --keychain`), never from
 `$POSTOFFICE_TOKEN`, `$POSTOFFICE_BOX` or `.env`, and is never kept, logged
@@ -508,7 +512,10 @@ launches. It forwards every tool call to the post office over Streamable HTTP
 with the box token and returns the server's result unchanged. The URL is
 `--server`, else `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`.
 Userinfo (user and password) in that URL is dropped before connecting; the
-post office authenticates with the bearer token only. The
+post office authenticates with the bearer token only. Its MCP session and
+its `/events` reader ignore proxy variables such as `HTTP_PROXY` and
+`ALL_PROXY` and go straight to the server URL, so the token never reaches a
+proxy. The
 token is `$POSTOFFICE_TOKEN`, else the Keychain item (service `postoffice`,
 account `$POSTOFFICE_BOX`, default `claude_code`), else the token file
 `~/.config/postoffice/<box>.token` for that box, which is opened only when
@@ -571,7 +578,9 @@ process's working directory) with the shim's rules and headers. The token and
 URL resolve as for the shim (`$POSTOFFICE_TOKEN`, else the Keychain, else
 the token file; `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`), and it never reads
 `.env` or the data home. As in the shim, userinfo (user and password) in the
-server URL is dropped before connecting. It calls `check_box` with
+server URL is dropped before connecting, and its MCP session ignores
+proxy variables such as `HTTP_PROXY` and `ALL_PROXY` and goes straight to
+the server URL. It calls `check_box` with
 `limit=20` and, with mail
 waiting, prints `{"hookSpecificOutput": {"hookEventName": "SessionStart",
 "additionalContext": ...}}`: one line per header (line breaks in fields become
@@ -621,7 +630,8 @@ polling or `/events`:
 
 Options are sent only when given. The URL is the configured one,
 `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, with userinfo dropped;
-the agent does not choose it. Every command accepts `--server URL` only when
+the agent does not choose it. Its MCP session ignores proxy variables such
+as `HTTP_PROXY` and `ALL_PROXY` and goes straight to that URL. Every command accepts `--server URL` only when
 it names that same URL (userinfo ignored, otherwise compared exactly); any
 other is refused before the token is loaded or any connection is made. A
 configured URL whose host is not `127.0.0.1`, `::1` or `localhost` is
@@ -668,10 +678,10 @@ writes is the `--save-to` target.
 `postoffice relay [--server URL] --secret-file PATH`
 (`src/postoffice/relay.py`) pushes one box's new mail to its agent's
 webhook, for agents with no MCP channel (GrokBot's routine webhook, the
-Hermes gateway). It is long-running, meant for a LaunchAgent, and never exits
-on its own once started. Start-up checks run in this order; each failure
-prints one fixed line on stderr, nothing on stdout, and exits 2 before any
-later step:
+Hermes gateway). It is long-running, meant for a LaunchAgent, and once
+started exits only when it refuses a stream (below). Start-up checks run in
+this order; each failure prints one fixed line on stderr, nothing on stdout,
+and exits 2 before any later step:
 
 1. `$POSTOFFICE_BOX` is `troy`: `postoffice relay: refusing the troy box: the relay never relays troy's mail`, before any token, Keychain, secret file or network is touched.
 2. `--server` names a URL other than the configured one (`$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`, userinfo ignored on both): `postoffice relay: refusing --server: it is not the configured server URL`.
@@ -689,13 +699,29 @@ and `auth` (`bearer` or `hmac-v2`). The url has no userinfo and no
 whitespace or control character, and is `https://` to a named host or
 `http://` to exactly `127.0.0.1`, `::1` or `localhost`.
 
+After the start-up checks, every stream that opens with 200 (the first and
+each reconnect) is checked before any of its events is passed on, since the
+token alone decides whose mail it carries, whatever `$POSTOFFICE_BOX` says.
+An `X-Postoffice-Box` of exactly `troy` gives `postoffice relay: refusing a
+troy token: the relay never relays troy's mail`; a missing header, or one
+that is not a valid box id (an older server), gives `postoffice relay:
+refusing the stream: the server did not name the token's box`. Either way
+the stream is closed unread, no event reaches the collapse window, no
+webhook POST is made, neither `connected` nor `stream lost` is printed, the
+pending POSTs are cancelled, the line goes to stderr with nothing on stdout,
+and the relay exits 2. With the server down at start it keeps reconnecting
+as usual, and a 401 or other non-200 answer is a failed stream, not a
+refusal.
+
 The relay's only server request is `GET /events` (resolved against the
 configured URL without its userinfo) with the bearer token and no repo
 headers, so it follows only the box's untagged mail; a letter addressed
-`box@repo` is not pushed. It makes no tool call, opens no MCP session and
+`box@repo` is not pushed. It learns the token's box from that response's
+`X-Postoffice-Box` header. It makes no tool call, opens no MCP session and
 reads no `.env` or data home. A dropped, refused or unreachable stream
 reconnects with the shim's backoff (1 s doubling to 60 s, with jitter),
-through the same shared `shim.follow_events`. Events with a malformed
+through the same shared `shim.follow_events`, so the stream ignores
+proxy variables such as `HTTP_PROXY` and `ALL_PROXY` too. Events with a malformed
 `message_id`, `sender_box` or `kind`, and any `message_id` already seen in
 the process, are skipped.
 
@@ -725,10 +751,13 @@ Stdout stays empty. Stderr gets one fixed line per state change:
 `postoffice relay: stream lost` when an opened stream ends or fails (failed
 reconnects print nothing more), `postoffice relay: webhook failed (HTTP
 <code>)` or `postoffice relay: webhook failed (no answer)` per failed
-attempt, and `postoffice relay: webhook event dropped`. No line, log or
-exception names the webhook url, the key, the secret file path, the token
-or the server URL; the relay disables logging at start. Setting it up for
-GrokBot and Hermes is in `docs/setup.md`.
+attempt, `postoffice relay: webhook event dropped`, and, when it refuses a
+stream and exits, `postoffice relay: refusing a troy token: the relay never
+relays troy's mail` or `postoffice relay: refusing the stream: the server did
+not name the token's box`. No line, log or exception names the webhook url,
+the key, the secret file path, the token or the server URL; the relay
+disables logging at start. Setting it up for GrokBot and Hermes is in
+`docs/setup.md`.
 
 ## Release PIN
 

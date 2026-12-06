@@ -13,6 +13,13 @@ machine; an unusable secret file; a secret file with the wrong shape or a
 refused webhook URL; and no token. Nothing is read or connected past the
 first refusal.
 
+The token alone decides whose mail `/events` streams, whatever
+`$POSTOFFICE_BOX` says, so every stream that opens with 200 is checked
+before any of its events is passed on: the server names the token's box in
+the `X-Postoffice-Box` header. A `troy` box, or a missing or invalid header
+(an older server), ends the relay with one fixed line on stderr and exit 2,
+with no webhook POST.
+
 The first new letter with no window open is POSTed at once and opens a
 `WINDOW_SECONDS` window; letters inside it are held, and when it ends the
 latest held one is POSTed with the number held as `count`. A failed POST is
@@ -20,7 +27,7 @@ retried after each of `RETRY_DELAYS_SECONDS`, then dropped; the letter stays
 in the box. Stderr gets one fixed line per state change and never the
 webhook URL, the key, the secret file path, the token or the server URL;
 stdout stays empty. The relay reads no `.env` and no data home, makes no
-tool call, and never exits on its own once started.
+tool call, and once started exits only on a refused stream.
 """
 
 import argparse
@@ -43,7 +50,7 @@ import anyio
 import httpx
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 
-from postoffice import client, db, shim, token
+from postoffice import client, db, ids, shim, token
 
 PREFIX = "postoffice relay: "
 WINDOW_SECONDS = 60
@@ -54,6 +61,10 @@ SECRET_FILE_MAX_BYTES = 4096
 # How often held letters are checked for a window that has ended.
 TICK_SECONDS = 0.5
 AUTH_SCHEMES = ("bearer", "hmac-v2")
+# The `/events` response header naming the token's box (events.BOX_HEADER).
+BOX_HEADER = "X-Postoffice-Box"
+TROY_TOKEN = "refusing a troy token: the relay never relays troy's mail"
+NO_BOX = "refusing the stream: the server did not name the token's box"
 UNUSABLE = (
     "the secret file is unusable: it must be a regular file you own with mode"
     " 0600, at most 4096 bytes of UTF-8 JSON"
@@ -342,6 +353,17 @@ class Relay:
         self.outbox: MemoryObjectSendStream[Post]
         self.inbox: MemoryObjectReceiveStream[Post]
         self.outbox, self.inbox = anyio.create_memory_object_stream[Post](math.inf)
+        # The fixed text of the stream refusal that ended the relay, if any.
+        self.refusal: str | None = None
+
+    def accept(self, headers: httpx.Headers) -> bool:
+        """Return whether a 200 stream's box may be relayed, noting the refusal if not."""
+        box = headers.get(BOX_HEADER)
+        if box == "troy":
+            self.refusal = TROY_TOKEN
+        elif box is None or not ids.valid_name(box):
+            self.refusal = NO_BOX
+        return self.refusal is None
 
     async def on_data(self, data: str) -> None:
         """Hand one event to the collapser; never waits on a POST."""
@@ -365,8 +387,12 @@ class Relay:
         async for post in self.inbox:
             await deliver(self.webhook, self.box, post)
 
-    async def run(self, events_url: str, headers: dict[str, str]) -> None:
-        """Follow `/events` and relay its letters, until cancelled."""
+    async def run(self, events_url: str, headers: dict[str, str]) -> str | None:
+        """Follow `/events` and relay its letters until a stream is refused.
+
+        Returns the refusal's fixed text once `accept` refuses a stream, after
+        cancelling the POST and tick tasks.
+        """
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(self.send_all)
             tasks.start_soon(self.tick)
@@ -376,7 +402,10 @@ class Relay:
                 self.on_data,
                 on_open=lambda: say("connected"),
                 on_end=lambda: say("stream lost"),
+                accept=self.accept,
             )
+            tasks.cancel_scope.cancel()
+        return self.refusal
 
 
 def start(server: str | None, secret_file: str) -> tuple[str, dict[str, str], Webhook]:
@@ -404,7 +433,7 @@ def start(server: str | None, secret_file: str) -> tuple[str, dict[str, str], We
 
 
 def main(args: argparse.Namespace) -> int:
-    """Run `postoffice relay`: exit 2 on a start-up refusal, else run for good."""
+    """Run `postoffice relay`: exit 2 on a start-up or stream refusal."""
     # Transport errors are logged with text that may name a URL; none may
     # reach stderr.
     logging.disable(logging.CRITICAL)
@@ -414,5 +443,8 @@ def main(args: argparse.Namespace) -> int:
         say(str(failure))
         return 2
     relay = Relay(webhook, token.box_id())
-    anyio.run(relay.run, events_url, headers)
-    return 0
+    refusal = anyio.run(relay.run, events_url, headers)
+    if refusal is None:
+        return 0
+    say(refusal)
+    return 2

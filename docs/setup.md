@@ -672,8 +672,14 @@ itself), `webhook failed (HTTP <code>)` or `webhook failed (no answer)` for
 a failed POST, and `webhook event dropped`. A line that starts `refusing`
 or names the secret file or the token means the relay did not start: fix
 what it says, then `launchctl kickstart -k gui/$(id -u)/postoffice-relay-grok`.
-Send the agent a test letter from the window to see it wake. The relay
-never relays `troy`'s mail.
+A `refusing` line can also appear after start, in place of `connected`
+once the server answers: `refusing a troy token: the relay never relays troy's mail`
+when the token it found is `troy`'s (whatever `POSTOFFICE_BOX` says), or
+`refusing the stream: the server did not name the token's box` when an older
+`postoffice serve` is still running. The relay then exits without POSTing
+anything; give it the right box's token, or restart the server, and
+`KeepAlive` starts the relay again. Send the agent a test letter from the
+window to see it wake. The relay never relays `troy`'s mail.
 
 ## 6. Open the window
 

@@ -6,7 +6,15 @@ from pathlib import Path
 import pytest
 
 from postoffice import config, db, server
-from tests.helpers import Shim, add_repo, git_init, serve
+from tests.helpers import (
+    PROXY_VARIABLES,
+    ProxyListener,
+    Shim,
+    add_repo,
+    git_init,
+    proxy_listener,
+    serve,
+)
 
 REPO_HEADER = "X-PostOffice-Repo-Path"
 
@@ -76,6 +84,21 @@ def url(postoffice_home: Path) -> Iterator[str]:
     """Run create_app(home) with uvicorn on a free 127.0.0.1 port in a thread."""
     with serve(server.create_app(postoffice_home)) as base:
         yield base
+
+
+@pytest.fixture
+def proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[ProxyListener]:
+    """Point every proxy variable at a listener that counts connections.
+
+    NO_PROXY and no_proxy are removed, so a client that trusts the
+    environment sends its requests to the listener.
+    """
+    with proxy_listener() as listener:
+        for name in PROXY_VARIABLES:
+            monkeypatch.setenv(name, listener.url)
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        yield listener
 
 
 @pytest.fixture

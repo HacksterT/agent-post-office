@@ -196,6 +196,52 @@ def free_port() -> int:
         return port
 
 
+PROXY_VARIABLES = (
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
+class ProxyListener:
+    """A local TCP listener standing in for a proxy: it counts and drops connections."""
+
+    def __init__(self) -> None:
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.sock.settimeout(0.05)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.accepted = 0
+        self.stopped = threading.Event()
+
+    def run(self) -> None:
+        while not self.stopped.is_set():
+            try:
+                connection, _ = self.sock.accept()
+            except TimeoutError:
+                continue
+            self.accepted += 1
+            connection.close()
+
+
+@contextmanager
+def proxy_listener() -> Iterator[ProxyListener]:
+    """Run a ProxyListener in a thread; yield it."""
+    listener = ProxyListener()
+    thread = threading.Thread(target=listener.run, daemon=True)
+    thread.start()
+    try:
+        yield listener
+    finally:
+        listener.stopped.set()
+        thread.join(10)
+        listener.sock.close()
+
+
 def git_init(path: Path) -> Path:
     path.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(path)], check=True)
