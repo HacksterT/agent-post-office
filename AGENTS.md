@@ -310,6 +310,15 @@ row plus ` via=window`.
 
 The page at / is a brass-and-wood counter: one column per active box and a
 letter modal, refreshing from /api/boxes, /api/mail and /api/messages/<id>.
+The columns are ordered by unacked count, highest first, then box id, on
+first load and again on each 60-second full refresh (never on the 5-second
+ticks), with the door numbers following the displayed order and keyboard
+focus kept; the compose To boxes and the admin tables keep the `/api/boxes`
+order. Above 40rem the columns fill the width in a grid (`repeat(auto-fill,
+minmax(16rem, 1fr))`) that wraps to new rows; at 40rem and below they stay
+16rem wide in one row that scrolls sideways. The focus ring is `--paper` on
+wood (the column row and everything in a column) and ink (`--brass-ink`) on
+paper and brass.
 `/api/mail` returns every unacked delivery plus the acked ones from the last
 8 hours (`HANDLED_HOLD_HOURS`, cut off from `db.utc_now()` at each request),
 at most the 100 most recently acked per box (`HANDLED_CAP_PER_BOX`), both
