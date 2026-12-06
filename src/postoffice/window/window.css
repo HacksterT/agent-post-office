@@ -584,6 +584,7 @@ body {
 
 .admin-section table {
   width: 100%;
+  min-width: 36rem;
   border-collapse: collapse;
 }
 
@@ -607,6 +608,11 @@ body {
 }
 
 .admin-section td {
+  white-space: nowrap;
+}
+
+.admin-section td.cell-wrap {
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 

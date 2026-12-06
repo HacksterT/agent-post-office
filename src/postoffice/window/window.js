@@ -1166,8 +1166,8 @@
     if (!active) row.className = "row-inactive";
     const repoId = asText(repo.repo_id);
     addCell(row, repoId);
-    addCell(row, asText(repo.path));
-    addCell(row, asText(repo.description));
+    addCell(row, asText(repo.path)).className = "cell-wrap";
+    addCell(row, asText(repo.description)).className = "cell-wrap";
     addCell(row, statusWord(active));
     const verb = active ? "Deactivate" : "Reactivate";
     const button = rowButton(verb, verb + " repo " + repoId);
@@ -1223,7 +1223,7 @@
     if (!active) row.className = "row-inactive";
     const boxId = asText(box.box_id);
     addCell(row, boxId);
-    addCell(row, asText(box.display_name));
+    addCell(row, asText(box.display_name)).className = "cell-wrap";
     addCell(row, statusWord(active));
     addCell(row, asText(box.live_credentials));
     const cell = addCell(row, "");
@@ -1312,7 +1312,7 @@
     const boxId = asText(token.box_id);
     const prefix = asText(token.hash_prefix);
     addCell(row, boxId);
-    addCell(row, asText(token.label));
+    addCell(row, asText(token.label)).className = "cell-wrap";
     addCell(row, prefix);
     addCell(row, asText(token.created_at));
     addCell(row, revoked ? asText(token.revoked_at) : "live");
