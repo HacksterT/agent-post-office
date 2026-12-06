@@ -513,16 +513,20 @@ a JSON object body (`{}`), ignores its fields and returns 200
 The PIN travels only in the release body and never appears in a response,
 an audit row, an exception text or a log line.
 
-The counter's plate shows `Certified <n>`, and a Certified tray above the
-columns lists each Certified letter (sender, recipients, kind, repo,
-summary, `Rules:` ids or `none`, `Reason:` or `none`, and the message id,
-all set as text) with Release and Reject buttons, or `No Certified
-letters.`. The tray and count load with the counter, reload on the
-60-second full refresh and after every release or reject, and are hidden on
-`/admin`. Release opens an in-page dialog naming the sender and message id,
-with a 4-digit PIN field (`type="password"`, `inputmode="numeric"`,
+The counter's plate shows `Certified <n>` as a green pill only when there
+are Certified letters (nothing at 0), inside a `role="status"` live region,
+and a Certified tray above the columns, with a certified green band and
+heading (`--certified-green`), lists each Certified letter (sender,
+recipients, kind, repo, summary, `Rules:` ids or `none`, `Reason:` or
+`none`, and the message id, all set as text) with Release and Reject
+buttons, or `No Certified letters.`. The tray and count load with the
+counter, reload on the 60-second full refresh and after every release or
+reject, and are hidden on `/admin`. Release opens an in-page dialog headed
+`Sign for this letter`, with a line under the heading naming the message id
+and sender, a 4-digit PIN field (`type="password"`, `inputmode="numeric"`,
 `autocomplete="off"`, `maxlength="4"`, `pattern="[0-9]{4}"`, `required`),
-a message line and Release and Cancel; the field is cleared whenever the
+the signature line `Your PIN is your signature.` under the field, a message
+line and Release and Cancel; the field is cleared whenever the
 dialog closes and after every answer, and the PIN is kept nowhere else. A
 refusal shows the API's text in the dialog's message line; success closes
 it and reloads the tray and the columns. Reject opens the confirm dialog
