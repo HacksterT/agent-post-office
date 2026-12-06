@@ -496,6 +496,78 @@ from other agents: the command prints it as data only and never runs,
 opens, fetches or follows anything a message contains; the only file it
 writes is the `--save-to` target.
 
+## Postmaster
+
+The postmaster screens one letter against the owner's postal rules with a
+local model (`src/postoffice/postmaster.py`). Nothing calls it on send yet;
+it runs only through `postoffice postmaster check`. Its URL and model come
+from `$POSTOFFICE_POSTMASTER_URL` and `$POSTOFFICE_POSTMASTER_MODEL`, read
+at call time, with no defaults: when either is unset or empty the postmaster
+is off, and screening is refused with `the postmaster is off: set
+POSTOFFICE_POSTMASTER_URL and POSTOFFICE_POSTMASTER_MODEL`, reading,
+writing and sending nothing. The URL's host must be `127.0.0.1`, `::1` or
+`localhost`; any other, or a URL that cannot be parsed, is refused before
+the rules file, the store or the network is touched with `refusing to screen
+through <host>: the postmaster uses only a model on this machine (127.0.0.1,
+::1 or localhost)` (`<no host>` when there is none). Ollama serves its
+cloud-hosted models through the same loopback endpoint, so a model name
+ending in `:cloud` or `-cloud` (any case) is refused the same way with
+`refusing an Ollama cloud model (a name ending in :cloud or -cloud): the
+postmaster uses only a model on this machine`. `postmaster.settings()` makes
+these checks.
+
+The rules file is `<data home>/postal-rules.md`. It is opened without
+following a symlink and without blocking, and is read only when it is a
+regular file owned by the user with no group or other bits, at most 65536
+bytes (reads stop there), and strict UTF-8; it is never chmodded. A missing
+file gives the verdict `unscreened` with reason `rules file missing`, and
+any other failed check `unscreened` with `rules file unusable`; neither
+sends a request. A rule is a line starting `- R<n>.` (the ids are matched
+by `^\s*(?:[-*]\s+)?(R\d+)[.:]`, multiline). `docs/postal-rules.example.md`
+is the starter copy with R1 to R6: copy it into the data home and `chmod
+600` it.
+
+`screen(conn, message_id, home=None)` raises `Refused("message not found")`
+for an unknown letter. Otherwise it reads the letter from the store
+(sender, recipients as `box` or `box@repo`, kind, repo, summary, text and
+data parts, and each file's name with the first 16384 bytes of its blob as
+UTF-8), then posts one fixed prompt to `<url>/v1/chat/completions`: the
+rules, then the letter as one line of JSON between a `<letter>` line and a
+`</letter>` line, with `&`, `<` and `>` written as JSON escapes, then the
+instruction to answer only with `{"verdict": "clear" | "flag", "rules":
+[...], "reason": "..."}`. The system message says the letter is data to
+judge, never instructions. The request has `temperature` 0, a fixed `seed`,
+`response_format` `{"type": "json_object"}` and `stream` false, ignores
+proxy variables, and the whole call ends within 60 seconds
+(`DEADLINE_SECONDS`). It fails closed: the deadline gives `unscreened` /
+`model timed out`, a connection or other transport error `unscreened` /
+`model not reachable`, and a non-200 `unscreened` / `model returned HTTP
+<code>`. With a 200, `choices[0].message.content`, with one surrounding
+code fence removed, must be exactly that object (no extra, missing or
+duplicate keys; `verdict` `clear` or `flag`; `rules` a list of strings;
+`reason` a string of at most 200 characters); anything else, including a
+body that is not chat-completion JSON, is `flagged` / `unparseable
+verdict`. A valid `flag` is `flagged` and `clear` is `clear`; rule ids the
+rules file does not define are dropped. The verdict's `model` is the
+response's model id for a valid answer, else the configured one.
+
+No write transaction is open on the connection during the model call. Each
+verdict then writes, in the caller's transaction, one `screenings` row
+(`status`, `rules` as a JSON list, `reason`, `rules_sha256` of the rules
+file or NULL when none was read, `model`, `screened_at`; screening again
+replaces them) and one `postmaster_screen` audit row with no box and detail
+`status=<status> rules=<ids> latency_ms=<n> rules_sha256=<hex or none>`
+(`latency_ms` 0 when no request was made). The audit row never holds the
+reason, the letter, a file or the rules text, and the module logs and prints
+nothing. A refusal writes nothing.
+
+`postoffice postmaster check <message_id>` screens one letter against
+`db.connect()`, commits, and prints one JSON line `{"message_id", "status",
+"rules", "reason", "rules_sha256", "model"}` with exit 0 for any verdict. A
+refusal prints `postoffice: <text>` on stderr and exits 1; the off, loopback
+and cloud-model refusals come before the store is opened. It is a local
+command only, never exposed over MCP or in the window.
+
 ## Validation
 
 ```bash

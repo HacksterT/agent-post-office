@@ -8,7 +8,11 @@ import pytest
 from postoffice import scan
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCS = [ROOT / "docs" / "setup.md", ROOT / "scripts" / "phase1-gate.md"]
+DOCS = [
+    ROOT / "docs" / "setup.md",
+    ROOT / "docs" / "postal-rules.example.md",
+    ROOT / "scripts" / "phase1-gate.md",
+]
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^/\s:\"'`<>)]*)")
 HOME_DIR = re.compile(r"/(?:Users|home)/(.)")
