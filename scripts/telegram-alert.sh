@@ -1,7 +1,8 @@
 #!/bin/bash
 # Send one post office alert to Telegram as a plain-text sendMessage.
 #
-# postoffice serve runs this as $POSTOFFICE_ALERT_COMMAND, with one JSON line
+# postoffice serve and postoffice relay (for a wake_dropped alert) run this
+# as $POSTOFFICE_ALERT_COMMAND, with one JSON line
 # of alert headers on stdin (event, message_id, sender, recipients, kind,
 # repo, rules, count). The line never carries a letter's content, so neither
 # does the message.
@@ -82,7 +83,8 @@ CHAT_ID="$(env_value TELEGRAM_CHAT_ID)"
 BODY="$(printf '%s\n' "$LINE" | TELEGRAM_CHAT_ID="$CHAT_ID" jq -c '
     def field: if . == null then "none" else tostring end;
     def list: if . == null or length == 0 then "none" else map(tostring) | join(",") end;
-    ({"flagged": "flagged", "certified": "Certified", "pin_lockout": "PIN locked"}[.event]
+    ({"flagged": "flagged", "certified": "Certified", "pin_lockout": "PIN locked",
+      "wake_dropped": "wake dropped"}[.event]
         // error("unknown event")) as $label
     | "Post office: \($label) \(.message_id | field) from \(.sender | field)"
       + " to \(.recipients | list) kind \(.kind | field) repo \(.repo | field)"
