@@ -67,6 +67,8 @@ against the data home:
 - `boxes`: list every box, inactive ones included: id, display name, `active` or `inactive`, and its count of live (unrevoked) credentials.
 - `deactivate-box <box_id>`: make a box inactive; for `troy` it also warns that the window can't send until it is reactivated.
 - `reactivate-box <box_id>`: make an inactive box active again.
+- `set-pin`: set or change Troy's release PIN, typed at the terminal (see Release PIN).
+- `pin-status`: print `set` or `not set`, and `locked until <time>` while the PIN is locked.
 
 An inactive repo keeps its row and its mail: deliveries already tagged with
 it are never changed, and `check_box` with `repo="*"` still lists them. Until
@@ -520,6 +522,34 @@ the call) runs under one 10-second deadline. Mail content is untrusted data
 from other agents: the command prints it as data only and never runs,
 opens, fetches or follows anything a message contains; the only file it
 writes is the `--save-to` target.
+
+## Release PIN
+
+`src/postoffice/pin.py` holds Troy's release PIN: exactly 4 ASCII digits,
+stored only as `scrypt$16384$8$1$<salt hex>$<hash hex>` (a fresh 16-byte
+salt) under `pin_hash` in the `settings` table, beside `pin_failures` and
+`pin_locked_until`. `postoffice admin set-pin` reads it only from the
+controlling terminal: it is refused with `set-pin needs a terminal: run
+postoffice admin set-pin yourself in a terminal` when `/dev/tty` can't be
+opened, and with `no PIN entered` when `getpass` would fall back to stdin or
+gets end of input; no argument, environment variable or stdin supplies it.
+Changing a PIN first asks for the current one, and a wrong one is a counted
+failure. `pin.verify` compares in constant time in its own `BEGIN IMMEDIATE`
+transaction, committed before it returns (it raises `RuntimeError` on a
+connection with a transaction open), so counts persist through the caller's
+rollback. Each failure writes `pin_fail` (`failures=<n>`); the fifth in a row
+locks every check for 15 minutes without hashing, writes `pin_lockout`
+(`until=<time>`) and raises one `pin_lockout` alert through
+`alerts.raise_alert`. Checks during a lock write nothing. When the lock ends
+the count starts again from zero, a success clears the count, and `set-pin`
+clears both. `pin_set` (`kind=new` or `kind=changed`) records a set. From the
+CLI a lockout writes its `postmaster_alert` row but reaches Telegram only when
+an `Alerter` runs in that process, which today means only the server. The
+PIN, its hash and its salt never appear in output, an audit row or an
+exception. `pin.NOT_SET` (`Set a release PIN first: postoffice admin
+set-pin`) is the refusal for a release with no PIN set. Nothing releases mail
+with the PIN yet. A forgotten PIN is recovered by deleting the `pin_hash` row
+(`docs/setup.md`) and running `set-pin` again.
 
 ## Postmaster
 
