@@ -690,8 +690,11 @@ whitespace or control character, and is `https://` to a named host or
 
 The relay's only server request is `GET /events` (resolved against the
 configured URL without its userinfo) with the bearer token and no repo
-headers, so it follows only the box's untagged mail; a letter addressed
-`box@repo` is not pushed. It makes no tool call, opens no MCP session and
+headers, so it follows only the box's untagged mail. Only `claude_code`
+deliveries are ever tagged (`mail.REPO_ADDRESSED_BOXES`): a letter addressed
+`claude_code@repo` is not pushed, while one addressed `grok@repo` or
+`hermes@repo` is delivered untagged and pushed with its `repo_id`. It makes
+no tool call, opens no MCP session and
 reads no `.env` or data home. A dropped, refused or unreachable stream
 reconnects with the shim's backoff (1 s doubling to 60 s, with jitter),
 through the same shared `shim.follow_events`. Events with a malformed

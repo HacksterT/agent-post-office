@@ -573,7 +573,9 @@ window are sent together when it ends, as the latest letter with a `count`
 and the list of their ids. A webhook that fails is tried twice more, after 5
 and 20 seconds, then the event is dropped; the letter stays in the box. The
 relay sends no repo, so it pushes only the box's mail that is not tagged to a
-repo: a letter addressed `grok@<repo>` waits until the agent checks.
+repo. Only Claude Code's mail is ever tagged: a letter addressed
+`grok@<repo>` or `hermes@<repo>` is delivered untagged, so the relay pushes it
+like any other, with the repo in its event's `repo`.
 
 Each agent gets one relay, run by its own LaunchAgent, and one secret file
 that holds its webhook's URL and key. The URL must be an HTTPS URL, or a
