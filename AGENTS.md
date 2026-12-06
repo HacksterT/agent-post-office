@@ -54,7 +54,7 @@ against the data home:
 - `revoke <hash-prefix>`: revoke one credential by at least 8 hex characters of its hash.
 - `tokens`: list credentials (box, label, 8-character hash prefix, created and revoked dates).
 - `add-box <box_id> --name N`: add an active box.
-- `add-repo <repo_id> --path P [--remote R] [--description D]`: register a repo by absolute path; any userinfo in a `scheme://` remote is removed before it is stored.
+- `add-repo [<repo_id>] --path P [--remote R] [--description D]`: register a repo by absolute path; any userinfo in a `scheme://` remote is removed before it is stored. Without a repo id, the id is derived from the path's last folder name (lowercased, each character outside `[a-z0-9_-]` replaced by `-`, leading `-` and `_` dropped; a name that gives no valid id is refused with `postoffice: the folder name does not give a valid repo id`) and, when `--remote` is not given, the remote is the folder's `origin` (`git -C P remote get-url origin`, 0.5-second limit, userinfo removed; none when git fails or there is no `origin`). With a repo id, git is never run.
 - `repos`: list registered repos, inactive ones included, with a last status column (`active` or `inactive`).
 - `deactivate-repo <repo_id>`: make a repo inactive.
 - `reactivate-repo <repo_id>`: make an inactive repo active again.
@@ -185,9 +185,11 @@ uvicorn without its access log, so the key in the link is not written to
 stderr either. Opening that link
 admits the browser: the right key sets an `HttpOnly`, `SameSite=Strict`
 session cookie and redirects to `/`, and every later request presents the
-cookie. After that one audit row the window never writes the store itself:
-it reads it on a read-only SQLite connection, so viewing mail never changes a
-delivery.
+cookie. The mail views read the store on a read-only SQLite connection, so
+viewing mail never changes a delivery. Besides the `window_open` row, the
+window writes the store only for admin actions, through the `/api/admin/`
+routes below, each on its own `db.connect` transaction with the CLI's audit
+row plus ` via=window`.
 
 The page at / is a brass-and-wood counter: one column per active box, an
 envelope per delivery, and a letter modal, refreshing from /api/boxes,
@@ -224,6 +226,40 @@ gives 503 `The post office server refused the troy token. Run: postoffice
 admin issue-token troy --keychain`; and an unreachable server or the
 10-second deadline gives 503 `The post office server isn't answering at
 <url>.`, with the `<url>` shown without its userinfo (user and password).
+
+The admin API lists, adds, deactivates and reactivates repos and boxes with
+the same shared functions in `admin.py` as the CLI. `GET /api/admin/repos`
+lists every repo, inactive ones included (`repo_id`, `path`, `remote`,
+`description`, `active`), and `GET /api/admin/boxes` every box (`box_id`,
+`display_name`, `active`, `live_credentials`); both read on the read-only
+connection and write no audit row. The writes are `POST /api/admin/repos`
+(`{path, description?}`, returning `{"repo_id", "path", "remote"}`),
+`POST /api/admin/repos/<repo_id>/deactivate` and `/reactivate`
+(`{"repo_id", "active"}`), `POST /api/admin/boxes` (`{box_id, name}`,
+returning `{"box_id", "display_name", "active"}`) and
+`POST /api/admin/boxes/<box_id>/deactivate` and `/reactivate`
+(`{"box_id", "active"}`); the deactivate and reactivate routes take a JSON
+object body (`{}`) and ignore its fields. Every admin `POST` is checked in
+this order: the session cookie (401), the `/api/send` guard (CSRF value,
+exact `Origin`, JSON `Content-Type`; 403 `Refused.`) before the body is read,
+a body over 16384 bytes, by `Content-Length` or by the bytes read (413
+`{"error": "The request body is over 16384 bytes."}`), then a malformed body
+(400 with a fixed text); none of these opens the store. `POST
+/api/admin/repos` then refuses, before git runs or the store is opened, a
+path that is not absolute (`repo path must be absolute`), does not exist
+(`repo path does not exist`), is not a directory (`repo path is not a
+directory`) or whose real path is not directly inside the real `~/Projects`
+(`repo path must be a folder directly inside ~/Projects`); it derives the id
+and the remote as `add-repo` does without an id, passing the path to git as
+an argument, and stores the normalized given path. A write opens its own
+`db.connect`, makes the change and writes the CLI's audit row with
+` via=window` appended to its detail (for example `repo=eleven-to-three
+via=window`) in one transaction, then closes the connection. A refusal
+gives 400 `{"error": <the CLI's message without "postoffice: ">}` and
+writes nothing. `POST /api/admin/boxes/troy/deactivate` is refused with 400
+`{"error": "The window can't deactivate troy. Use postoffice admin
+deactivate-box troy."}` without opening the store; reactivating `troy` from
+the window is allowed.
 
 ## Shim
 

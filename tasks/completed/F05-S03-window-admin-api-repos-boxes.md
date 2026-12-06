@@ -1,7 +1,7 @@
 ---
 type: story
 feature: F05
-status: open
+status: completed
 created: 2026-12-05
 priority: high
 ---
@@ -37,17 +37,17 @@ Routes (all behind the session cookie; every `POST` behind `send_allowed` and a 
 
 ## Acceptance Criteria
 
-- [ ] Each route does what its CLI counterpart does and writes the same audit row, with ` via=window` appended to the detail.
-- [ ] Adding a repo from its path alone works: `{"path": "<home>/Projects/Eleven-To-Three"}` registers `eleven-to-three` with that path and its `origin` remote, and the response returns `{"repo_id", "path", "remote"}`.
-- [ ] A path that is not absolute, does not exist, is not a directory, or is not directly inside the Projects folder (after resolving symlinks in both) is refused with 400 and a fixed message naming the rule; a folder name that yields an empty or invalid id is refused the same way.
-- [ ] `postoffice admin add-repo` accepts `--path` without a repo id (`add-repo --path P`) and derives the id and, when `--remote` is not given, the remote the same way; `add-repo <repo_id> --path P` still works as before.
-- [ ] A refusal returns 400 `{"error": <the CLI's message without the "postoffice: " prefix>}` and writes no audit row.
-- [ ] `POST /api/admin/boxes/troy/deactivate` is refused with 400 `{"error": "The window can't deactivate troy. Use postoffice admin deactivate-box troy."}`.
-- [ ] Missing CSRF header, wrong Origin or a non-JSON content type gets 403 `Refused.` and opens no connection; a body over 16384 bytes gets 413; no cookie gets 401.
-- [ ] A malformed body (not an object, missing or non-string fields) gets 400 with a fixed message.
-- [ ] Mail routes still use the read-only connection; an admin write while `postoffice serve` holds the store (same home) succeeds.
-- [ ] After deactivating a repo from the window, the compose modal's `GET /api/repos` omits it; after deactivating a box, `/api/boxes` omits its column.
-- [ ] `AGENTS.md` (Window) is updated: the window writes the store only for admin actions, through these routes.
+- [x] Each route does what its CLI counterpart does and writes the same audit row, with ` via=window` appended to the detail.
+- [x] Adding a repo from its path alone works: `{"path": "<home>/Projects/Eleven-To-Three"}` registers `eleven-to-three` with that path and its `origin` remote, and the response returns `{"repo_id", "path", "remote"}`.
+- [x] A path that is not absolute, does not exist, is not a directory, or is not directly inside the Projects folder (after resolving symlinks in both) is refused with 400 and a fixed message naming the rule; a folder name that yields an empty or invalid id is refused the same way.
+- [x] `postoffice admin add-repo` accepts `--path` without a repo id (`add-repo --path P`) and derives the id and, when `--remote` is not given, the remote the same way; `add-repo <repo_id> --path P` still works as before.
+- [x] A refusal returns 400 `{"error": <the CLI's message without the "postoffice: " prefix>}` and writes no audit row.
+- [x] `POST /api/admin/boxes/troy/deactivate` is refused with 400 `{"error": "The window can't deactivate troy. Use postoffice admin deactivate-box troy."}`.
+- [x] Missing CSRF header, wrong Origin or a non-JSON content type gets 403 `Refused.` and opens no connection; a body over 16384 bytes gets 413; no cookie gets 401.
+- [x] A malformed body (not an object, missing or non-string fields) gets 400 with a fixed message.
+- [x] Mail routes still use the read-only connection; an admin write while `postoffice serve` holds the store (same home) succeeds.
+- [x] After deactivating a repo from the window, the compose modal's `GET /api/repos` omits it; after deactivating a box, `/api/boxes` omits its column.
+- [x] `AGENTS.md` (Window) is updated: the window writes the store only for admin actions, through these routes.
 
 ## Test Plan
 
@@ -55,11 +55,11 @@ Automated, with the window app in-process on a temporary home and a temporary `H
 
 ## Tasks
 
-- [ ] Shared admin functions for add repo (with id and remote derivation from the path) and add box, in `src/postoffice/admin.py` (created by F05-S01).
-- [ ] An admin guard helper reusing `send_allowed` plus the body cap.
-- [ ] The routes, each opening and closing its own `db.connect`.
-- [ ] The `via=window` audit detail.
-- [ ] Tests and `AGENTS.md`.
+- [x] Shared admin functions for add repo (with id and remote derivation from the path) and add box, in `src/postoffice/admin.py` (created by F05-S01).
+- [x] An admin guard helper reusing `send_allowed` plus the body cap.
+- [x] The routes, each opening and closing its own `db.connect`.
+- [x] The `via=window` audit detail.
+- [x] Tests and `AGENTS.md`.
 
 ## Files Likely Touched
 
