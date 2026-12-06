@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-05
 priority: should-have
 ---
@@ -18,14 +18,14 @@ The window's admin POST routes (`/api/admin/boxes`, `/api/admin/repos`) accept a
 
 ## Acceptance Criteria
 
-- [ ] `POST /api/admin/boxes` and `POST /api/admin/repos` with a lone surrogate in any text field return 400 with a fixed `{"error"}` text, not 500.
-- [ ] No row is written to the store and no audit row is added for that request.
-- [ ] A test covers both routes and every text field that is stored.
+- [x] `POST /api/admin/boxes` and `POST /api/admin/repos` with a lone surrogate in any text field return 400 with a fixed `{"error"}` text, not 500.
+- [x] No row is written to the store and no audit row is added for that request.
+- [x] A test covers both routes and every text field that is stored.
 
 ## Tasks
 
-- [ ] In `admin_fields` (`src/postoffice/window.py`), reject any string value that cannot be encoded as UTF-8, with the same 400 path as other malformed bodies.
-- [ ] Add tests to `tests/test_window_admin.py`.
+- [x] In `admin_fields` (`src/postoffice/window.py`), reject any string value that cannot be encoded as UTF-8, with the same 400 path as other malformed bodies.
+- [x] Add tests to `tests/test_window_admin.py`.
 
 ## Technical Notes
 
