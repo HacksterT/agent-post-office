@@ -733,6 +733,13 @@ def create_app(
         caller = context.current_caller()
 
         def stored(conn: sqlite3.Connection) -> PutFileResult:
+            if door == "tunnel":
+                # Hold the write lock from the count to the audit row's
+                # commit, so concurrent tunnel uploads are counted one at a time.
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError:
+                    raise mail.MailError(mail.TUNNEL_UPLOAD_BUSY_TEXT) from None
             mail.check_put_limit(conn, caller)
             data = blobs.decode(content, encoding)
             blob_id = blobs.put(conn, home, caller, filename, media_type, data)
