@@ -376,7 +376,7 @@ def test_writes_change_the_rows_as_the_cli_does(client, projects):
     response = post(client, "/api/admin/boxes", {"box_id": "hermes", "name": "Hermes"})
     assert response.status_code == 200
     assert query("SELECT * FROM boxes WHERE box_id = 'hermes'") == [
-        ("hermes", "Hermes", None, "none", None, 1)
+        ("hermes", "Hermes", None, "none", None, 1, "internal")
     ]
     assert post(client, "/api/admin/boxes/hermes/deactivate").status_code == 200
     assert query("SELECT active FROM boxes WHERE box_id = 'hermes'") == [(0,)]
@@ -753,6 +753,7 @@ def test_admin_lists_include_inactive_rows(client, capsys):
     cli_run(capsys, "add-repo", "a-repo", "--path", "/tmp/a", "--description", "A")
     cli_run(capsys, "deactivate-repo", "b-repo")
     cli_run(capsys, "deactivate-box", "claude_desktop")
+    cli_run(capsys, "set-door", "claude_desktop", "tunnel")
     issue("troy")
     assert client.get("/api/admin/repos").json() == [
         {
@@ -776,20 +777,44 @@ def test_admin_lists_include_inactive_rows(client, capsys):
             "display_name": "Claude Code",
             "active": True,
             "live_credentials": 0,
+            "door": "internal",
         },
         {
             "box_id": "claude_desktop",
             "display_name": "Claude Desktop",
             "active": False,
             "live_credentials": 0,
+            "door": "tunnel",
         },
         {
             "box_id": "troy",
             "display_name": "Troy",
             "active": True,
             "live_credentials": 1,
+            "door": "internal",
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/admin/boxes/claude_desktop/door",
+        "/api/admin/boxes/claude_desktop/tunnel",
+        "/api/admin/boxes/claude_desktop/recipients",
+        "/api/admin/boxes/claude_desktop/allow-recipient",
+        "/api/admin/recipients",
+    ],
+)
+def test_no_admin_route_changes_a_door_or_recipients(client, path):
+    doors = query("SELECT box_id, door FROM boxes ORDER BY box_id")
+    for body in ({"door": "tunnel"}, {"recipient": "claude_code"}):
+        assert post(client, path, body).status_code in (404, 405)
+    body = {"box_id": "x", "name": "X", "door": "tunnel"}
+    assert post(client, "/api/admin/boxes", body).status_code == 200
+    assert query("SELECT door FROM boxes WHERE box_id = 'x'") == [("internal",)]
+    assert query("SELECT box_id, door FROM boxes WHERE box_id != 'x'") == doors
+    assert query("SELECT * FROM allowed_recipients") == []
 
 
 def test_admin_lists_open_only_the_read_only_uri(

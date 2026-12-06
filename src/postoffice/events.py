@@ -14,8 +14,9 @@ keys of `mail.Event`, never parts. After an event is written, the delivery's
 `notified_at` is set once, with a `notify` audit row, in one transaction. An
 idle stream writes a comment every HEARTBEAT_SECONDS. Before each event and
 each heartbeat the stream checks that the caller's credential is still
-unrevoked and its box active, and ends when it isn't, so push never outlives
-`postoffice admin revoke`. On disconnect the subscriber leaves the hub and
+unrevoked, its box active and its box's door still the listener's, and ends
+when it isn't, so push never outlives `postoffice admin revoke` or
+`postoffice admin set-door`. On disconnect the subscriber leaves the hub and
 the stream's store connection is closed.
 
 Two limits bound the memory a box can hold. Each subscriber's queue holds at
@@ -109,10 +110,10 @@ def encode(event: mail.Event) -> bytes:
 
 
 def live(home: Path, identity: context.Identity) -> bool:
-    """Return whether the stream's credential is still live and its box active."""
+    """Return whether the stream's credential is live, its box active and on its door."""
     conn = db.connect(home)
     try:
-        return auth.credential_live(conn, identity.token_hash)
+        return auth.credential_live(conn, identity.token_hash, identity.door)
     finally:
         conn.close()
 

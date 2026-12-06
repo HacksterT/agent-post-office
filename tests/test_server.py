@@ -213,7 +213,7 @@ class Throttled:
             await send({"type": "http.response.body", "body": b""})
 
         self.clock = FakeClock()
-        self.app = server.AuthMiddleware(ok, home, clock=self.clock)
+        self.app = server.AuthMiddleware(ok, home, "internal", clock=self.clock)
         self.tokens: set[str] = set()
 
     async def status(self, token: str) -> int:
@@ -646,7 +646,7 @@ async def test_sdk_404_on_a_session_drops_the_binding(postoffice_home):
         )
         await send({"type": "http.response.body", "body": b""})
 
-    app = server.AuthMiddleware(sdk, postoffice_home)
+    app = server.AuthMiddleware(sdk, postoffice_home, "internal")
     tokens = {box: issue(box) for box in ("claude_code", "troy")}
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:

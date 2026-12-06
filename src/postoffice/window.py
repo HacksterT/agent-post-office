@@ -660,6 +660,7 @@ def build_window_app(
                     "display_name": box.display_name,
                     "active": box.active,
                     "live_credentials": box.live_credentials,
+                    "door": box.door,
                 }
                 for box in rows
             ]

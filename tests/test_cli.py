@@ -293,3 +293,36 @@ def test_window_accepts_a_loopback_server(capsys, monkeypatch, argv, env, expect
     assert LINK.fullmatch(captured.out)
     assert started == [expected, "run"]
     assert audit_entries() == [(None, "window_open", None, "port=7312")]
+
+
+def test_serve_door_option():
+    parser = cli.build_parser()
+    assert parser.parse_args(["serve", "--door", "tunnel"]).door == "tunnel"
+    assert parser.parse_args(["serve"]).door == "internal"
+
+
+def test_serve_refuses_an_unknown_door(capsys):
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["serve", "--door", "other"])
+    assert exited.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "door"), [([], "internal"), (["--door", "tunnel"], "tunnel")]
+)
+def test_serve_passes_the_door_to_create_app(monkeypatch, postoffice_home, argv, door):
+    created = []
+    ran = []
+
+    def fake_create_app(home, **kwargs):
+        created.append((home, kwargs))
+        return "app"
+
+    monkeypatch.setattr("postoffice.cli.server.create_app", fake_create_app)
+    monkeypatch.setattr(
+        "postoffice.cli.uvicorn.run", lambda *args, **kwargs: ran.append((args, kwargs))
+    )
+    assert cli.main(["serve", "--port", "6101", *argv]) == 0
+    assert created == [(postoffice_home, {"door": door})]
+    assert ran == [(("app",), {"host": "127.0.0.1", "port": 6101})]

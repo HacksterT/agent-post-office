@@ -434,7 +434,7 @@ async def test_heartbeat(url, monkeypatch):
 @pytest.mark.anyio
 async def test_closed_stream_leaves_the_hub(postoffice_home):
     hub = events.Hub()
-    identity = context.Identity("claude_code", "repo-a", "0" * 64)
+    identity = context.Identity("claude_code", "repo-a", "0" * 64, "internal")
     stream = events.stream(postoffice_home, hub, identity)
     assert await anext(stream) == b": subscribed\n\n"
     [subscriber] = hub.subscribers
@@ -508,7 +508,7 @@ async def test_overflowed_stream_ends_and_replay_catches_up(
     monkeypatch.setattr(events, "QUEUE_MAX_EVENTS", 2)
     monkeypatch.setattr(events, "HEARTBEAT_SECONDS", 0.1)
     token = issue("claude_code")
-    identity = context.Identity("claude_code", None, auth.hash_token(token))
+    identity = context.Identity("claude_code", None, auth.hash_token(token), "internal")
     hub = events.Hub()
     stream = events.stream(postoffice_home, hub, identity)
     assert await anext(stream) == b": subscribed\n\n"
@@ -604,7 +604,7 @@ async def test_overflow_drop_frees_the_slot(postoffice_home, monkeypatch):
     monkeypatch.setattr(events, "MAX_STREAMS_PER_BOX", 1)
     monkeypatch.setattr(events, "QUEUE_MAX_EVENTS", 1)
     hub = events.Hub()
-    identity = context.Identity("claude_code", None, "0" * 64)
+    identity = context.Identity("claude_code", None, "0" * 64, "internal")
     first = events.response(postoffice_home, hub, identity)
     assert first.status_code == 200
     assert events.response(postoffice_home, hub, identity).status_code == 429
@@ -617,7 +617,7 @@ async def test_overflow_drop_frees_the_slot(postoffice_home, monkeypatch):
 @pytest.mark.anyio
 async def test_unstarted_response_frees_the_slot(postoffice_home):
     hub = events.Hub()
-    identity = context.Identity("claude_code", None, "0" * 64)
+    identity = context.Identity("claude_code", None, "0" * 64, "internal")
     response = events.response(postoffice_home, hub, identity)
     assert hub.streams("claude_code") == 1
 

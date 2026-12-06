@@ -64,11 +64,26 @@ against the data home:
 - `repos`: list registered repos, inactive ones included, with a last status column (`active` or `inactive`).
 - `deactivate-repo <repo_id>`: make a repo inactive.
 - `reactivate-repo <repo_id>`: make an inactive repo active again.
-- `boxes`: list every box, inactive ones included: id, display name, `active` or `inactive`, and its count of live (unrevoked) credentials.
+- `boxes`: list every box, inactive ones included: id, display name, `active` or `inactive`, its count of live (unrevoked) credentials and its door, as `id\tname\tstatus\tlive\tdoor`.
 - `deactivate-box <box_id>`: make a box inactive; for `troy` it also warns that the window can't send until it is reactivated.
 - `reactivate-box <box_id>`: make an inactive box active again.
+- `set-door <box_id> {internal,tunnel}`: move a box to a door (see Dev server); its credentials stay as they are. Audit row `admin_set_door` (`box=<b> door=<d>`).
+- `allow-recipient <box_id> <recipient>` and `disallow-recipient <box_id> <recipient>`: add a box to, or remove it from, the boxes `box_id` may write to while its door is `tunnel` (the `allowed_recipients` table). Audit rows `admin_allow_recipient` and `admin_disallow_recipient` (`box=<b> recipient=<r>`).
 - `set-pin`: set or change Troy's release PIN, typed at the terminal (see Release PIN).
 - `pin-status`: print `set` or `not set`, and `locked until <time>` while the PIN is locked.
+
+Every box has a door, `internal` (the default, and every box's after the
+schema version 6 upgrade) or `tunnel`, and a list of allowed recipients, empty
+until set. Only `set-door`, `allow-recipient` and `disallow-recipient` change
+either; no window route, control or MCP tool does, and neither cares whether
+the boxes are active or what the box's door is. Each refuses, printing
+`postoffice: <message>`, exiting 1 and writing nothing: an unknown box or
+recipient (`no such box: <id>`), `set-door troy tunnel` (`troy stays on the
+internal door: the window sends as troy through the local server`), the door a
+box already has (`box <box> already has door <door>`), a pair already listed
+(`<recipient> is already an allowed recipient of <box>`) and a disallow of a
+pair not listed (`<recipient> is not an allowed recipient of <box>`). A door
+other than `internal` or `tunnel` is a usage error (exit 2).
 
 An inactive repo keeps its row and its mail: deliveries already tagged with
 it are never changed, and `check_box` with `repo="*"` still lists them. Until
@@ -176,6 +191,38 @@ returns `{"ok": true}`. The server binds to loopback only: `--host` accepts
 Factory agents run it on the port they are assigned and stop only the process
 listening on that port.
 
+`--door internal|tunnel` (default `internal`) sets the one door a listener
+serves; run both doors on one home by giving each its own `--port`. A token
+works only on the listener whose door is its box's stored door, read from the
+store on every request in the same transaction as the token lookup. Any other
+live token gets the same 401 `{"error": "unauthorized"}` as an unknown token,
+before any tool or `/events` runs, and goes through the same `auth_fail`
+limits with detail `hash=<p8> door=<the box's door>` (then ` suppressed=<n>`).
+An open `/events` stream rechecks the door with its credential before each
+event and heartbeat, and ends once `set-door` moves its box to the other
+door. Each listener process pushes `/events` live only to its own streams,
+so mail sent through the other listener reaches a stream through replay when
+it reconnects.
+
+A box whose door is `tunnel` sends under layer 1 rules on top of every
+other check, which keep their messages and run first. A broken rule is a
+tool error with a fixed text, nothing is stored, delivered or audited as
+`send`, and a `send_rejected` row with detail `rule=<rule>` is written,
+coalesced per box, action and rule like the secret-pattern rows:
+
+- `recipient`: every addressed box must be on its allowed list; an empty list allows no one. `tunnel mail may go only to this box's allowed recipients`
+- `kind`: `note` or `task` only. `tunnel mail must be a note or a task`
+- `text_size`: the UTF-8 bytes of its text parts plus the compact JSON of its data parts, at most 32768. `tunnel mail carries at most 32768 bytes of text`
+- `file_type`: each file's part `mediaType` (when given) and its stored media type must be `text/<subtype>` or `application/json`. `tunnel mail files must be text/* or application/json`
+- `file_size`: each file at most 1048576 bytes. `tunnel mail files must be at most 1048576 bytes (1 MiB)`
+
+A tunnel box's letter that is its 21st or more in the hour, or 101st or more
+in the day, ending at its `created_at` (counting every message the box sent
+in that window, this one included) is still stored, delivered and pushed,
+and gets a `tunnel_over_limit` audit row (the box, the message id, detail
+`hour=<n> day=<n>`) in the send's transaction; `mail.over_limit` is the seam
+where a hold can go. Internal boxes get none of these rules or counts.
+
 `send` takes three kinds: `note` (the default), `task` and `admin`.
 `access_request` and `access_result` are reserved and can't be sent. Admin
 mail is about the machine or the post office, not a repo: it never carries
@@ -278,7 +325,7 @@ The admin API lists, adds, deactivates and reactivates repos and boxes with
 the same shared functions in `admin.py` as the CLI. `GET /api/admin/repos`
 lists every repo, inactive ones included (`repo_id`, `path`, `remote`,
 `description`, `active`), and `GET /api/admin/boxes` every box (`box_id`,
-`display_name`, `active`, `live_credentials`); both read on the read-only
+`display_name`, `active`, `live_credentials`, `door`); both read on the read-only
 connection and write no audit row. The writes are `POST /api/admin/repos`
 (`{path, description?}`, returning `{"repo_id", "path", "remote"}`),
 `POST /api/admin/repos/<repo_id>/deactivate` and `/reactivate`
@@ -359,8 +406,8 @@ sections on paper panels, each with a form, a message line and a table.
 Repos lists every repo (Id, Path, Description, Status), adds one by absolute
 path and optional description, showing the id and remote the server derived,
 and deactivates or reactivates each row. Boxes lists every box (Id, Name,
-Status, Live credentials), adds one by id and name, and deactivates or
-reactivates each row; the `troy` row has no Deactivate button. Tokens lists
+Status, Door, Live credentials), with the door read-only, adds one by id and
+name, and deactivates or reactivates each row; the `troy` row has no Deactivate button. Tokens lists
 every credential (Box, Label, Hash prefix, Created, Revoked, with `live` for
 an unrevoked one), issues a token for a chosen box to the Keychain and/or the
 token file (Keychain ticked by default; Token file unticked and disabled while
