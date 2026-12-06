@@ -214,7 +214,10 @@ envelope per delivery, and a letter modal, refreshing from /api/boxes,
 a "Reply" button in the letter modal open a compose modal (To, Repo, Kind
 of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
 /api/boxes and `GET /api/repos` (active registered repos by id). Choosing
-Admin clears and disables Repo. An admin letter shows an `Admin` stamp on
+Admin clears and disables Repo and shows the note `Admin letters carry no
+repo.` under it; switching back to Note or Task restores the repo chosen
+before for that letter only (or none if it is no longer listed), and every
+new letter, reply or send forgets it. An admin letter shows an `Admin` stamp on
 its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 (a task or admin letter stays so, anything else becomes a note).
 To is a group of checkboxes, one per active box, so one letter can go to

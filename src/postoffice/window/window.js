@@ -24,6 +24,7 @@
   let confirmOpener = null;
   let confirmSection = null;
   let confirmGo = false;
+  let repoBeforeAdmin = null;
 
   function asText(value) {
     if (value == null) return "";
@@ -829,12 +830,28 @@
     error.hidden = true;
   }
 
-  // Admin mail never carries a repo: choosing Admin empties and disables Repo.
+  // Admin mail never carries a repo: choosing Admin empties and disables Repo,
+  // and leaving Admin restores the repo chosen before if it is still listed.
   function syncRepoToKind() {
     const repo = document.getElementById("compose-repo");
     const isAdmin = document.getElementById("compose-kind").value === "admin";
+    if (isAdmin && !repo.disabled) {
+      repoBeforeAdmin = repo.value;
+    } else if (!isAdmin && repo.disabled) {
+      let restore = "";
+      for (let index = 0; index < repo.options.length; index += 1) {
+        if (repo.options[index].value === repoBeforeAdmin) {
+          restore = repoBeforeAdmin;
+        }
+      }
+      repo.value = restore;
+      repoBeforeAdmin = null;
+    }
     if (isAdmin) repo.value = "";
     repo.disabled = isAdmin;
+    const note = document.getElementById("compose-repo-note");
+    note.textContent = "Admin letters carry no repo.";
+    note.hidden = !isAdmin;
   }
 
   function resetCompose() {
@@ -846,6 +863,7 @@
     clearComposeError();
     clearToError();
     updateCount();
+    repoBeforeAdmin = null;
     syncRepoToKind();
   }
 
