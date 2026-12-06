@@ -308,9 +308,24 @@ window writes the store only for admin actions, through the `/api/admin/`
 routes below, each on its own `db.connect` transaction with the CLI's audit
 row plus ` via=window`.
 
-The page at / is a brass-and-wood counter: one column per active box, an
-envelope per delivery, and a letter modal, refreshing from /api/boxes,
-/api/mail and /api/messages/<id>. A "Write a letter" button on the plate and
+The page at / is a brass-and-wood counter: one column per active box and a
+letter modal, refreshing from /api/boxes, /api/mail and /api/messages/<id>.
+`/api/mail` returns every unacked delivery plus the acked ones from the last
+8 hours (`HANDLED_HOLD_HOURS`, cut off from `db.utc_now()` at each request),
+at most the 100 most recently acked per box (`HANDLED_CAP_PER_BOX`), both
+applied before the `since` filter. Each column shows its unacked letters as
+full envelopes, oldest first, and below them a handled drawer
+(`.handled-drawer`): a toggle button labelled `<n> handled · show` or
+`<n> handled · hide`, with `aria-expanded` and `aria-controls`, over a list
+of one-line receipt stubs, newest acked first. Each stub shows the sender,
+the summary and a `HANDLED <time>` postmark (the relative time of the ack,
+the absolute time as its title), and opens the same letter modal as an
+envelope. The drawer is collapsed on load, keeps the owner's open or closed
+choice in memory across refreshes, and is hidden when the column has no
+stubs; the door counts unacked letters only, and `No mail.` shows only when
+a column has neither envelopes nor stubs. When the 60-second full refresh
+finds a letter acked, its envelope collapses into a stub over 200 ms
+(`--drop-ms`), with no animation under `prefers-reduced-motion`. A "Write a letter" button on the plate and
 a "Reply" button in the letter modal open a compose modal (To, Repo, Kind
 of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
 /api/boxes and `GET /api/repos` (active registered repos by id). Choosing
@@ -331,6 +346,8 @@ without one, and `/api/messages/<id>` has `screening` as `{"status",
 flagged letter's envelope shows a `Flagged` mark and its rule ids, and its
 button's label adds `, flagged by the postmaster` and `: <rule ids>`; an
 unscreened one shows a quieter `Unscreened` mark and adds `, unscreened`.
+A stub shows no mark, repo tag, clip or stamp, but its label is `From
+<sender>: <summary>` with the same suffix, then `, handled <time>`.
 The letter modal then shows a `Postmaster` field (`Flagged: <rule ids>` or
 `Unscreened`) and a `Reason` field. No other status is shown. An envelope
 already on the counter picks up its mark on the 60-second full refresh.
@@ -540,6 +557,11 @@ the Keychain or the token file), makes no connection (no `/events` either)
 and every tool returns `postoffice: refusing the troy box: only the post
 office window sends as troy`, even with `POSTOFFICE_TOKEN` set: only the
 window sends as `troy`.
+When the server URL's host is not `127.0.0.1`, `::1` or `localhost` (or the
+URL cannot be parsed), the shim reads no token, makes no connection (no
+`/events` either), keeps running and every tool returns `postoffice:
+refusing to send the token to a server off this machine`; the troy refusal
+comes first.
 `get_file` gains `save_to` (a path relative to the repo top level, confined to
 the repo and outside any `.git` directory, at any depth, and refused, with or
 without `overwrite`, for agent and tool configuration files: `.mcp.json`,
@@ -606,6 +628,11 @@ the caller is and even with `POSTOFFICE_TOKEN` set: it reads no token, makes
 no git or network call, prints nothing on stdout and `postoffice hook:
 refusing the troy box: only the post office window sends as troy` on stderr,
 and exits 0.
+After that refusal, the input check and the silent return for another tool, a
+`$POSTOFFICE_URL` whose host is not `127.0.0.1`, `::1` or `localhost` (or
+that cannot be parsed) is refused before any git, Keychain or network call:
+it exits 0 with empty stdout and `postoffice hook:
+refusing to send the token to a server off this machine` on stderr.
 
 `postoffice setup claude-code` only prints the one-time user-scope wiring
 (the `issue-token` command, `claude mcp add`, the hook JSON for
@@ -715,13 +742,16 @@ refusal.
 
 The relay's only server request is `GET /events` (resolved against the
 configured URL without its userinfo) with the bearer token and no repo
-headers, so it follows only the box's untagged mail; a letter addressed
-`box@repo` is not pushed. It learns the token's box from that response's
-`X-Postoffice-Box` header. It makes no tool call, opens no MCP session and
-reads no `.env` or data home. A dropped, refused or unreachable stream
-reconnects with the shim's backoff (1 s doubling to 60 s, with jitter),
-through the same shared `shim.follow_events`, so the stream ignores
-proxy variables such as `HTTP_PROXY` and `ALL_PROXY` too. Events with a malformed
+headers, so it follows only the box's untagged mail. Only `claude_code`
+deliveries are ever tagged (`mail.REPO_ADDRESSED_BOXES`): a letter addressed
+`claude_code@repo` is not pushed, while one addressed `grok@repo` or
+`hermes@repo` is delivered untagged and pushed with its `repo_id`. It learns
+the token's box from that response's `X-Postoffice-Box` header. It makes no
+tool call, opens no MCP session and reads no `.env` or data home. A dropped,
+refused or unreachable stream reconnects with the shim's backoff (1 s
+doubling to 60 s, with jitter), through the same shared
+`shim.follow_events`, so the stream ignores proxy variables such as
+`HTTP_PROXY` and `ALL_PROXY` too. Events with a malformed
 `message_id`, `sender_box` or `kind`, and any `message_id` already seen in
 the process, are skipped.
 
@@ -977,11 +1007,15 @@ if the letter did not exist (`message not found`). The sender still sees its
 own letter. A released letter is visible as usual.
 
 A held send (see Dev server) is screened before delivery by
-`screener.screen_held`, in a worker thread from the app's held-screening
-limiter (`anyio.to_thread.run_sync` with `limiter=`, abandoned on cancel) on
-its own `db.connect` transaction, so the server
-keeps serving during the model call. It runs `postmaster.screen` with
-`replaceable=("certified",)`. A `clear` verdict leaves the row `clear`, and
+`screener.screen_held`, which `screener.screen_held_async` runs in a worker
+thread from the app's held-screening limiter (`anyio.to_thread.run_sync`
+with `limiter=`, abandoned on cancel) on its own `db.connect` transaction,
+so the server keeps serving during the model call. It runs
+`postmaster.screen` with `replaceable=("certified",)` and
+`without_reason=True`, so a held verdict is written only over a `certified`
+row with no reason, checked before the letter is read and again in the
+write; a row that has a reason is settled (`Refused`, nothing written). A
+`clear` verdict leaves the row `clear`, and
 the letter's events are published after the commit. A `flagged` or
 `unscreened` verdict puts the row back to `certified` (keeping its rules and
 reason) and, in the same transaction, writes one `postmaster_certified` audit
@@ -994,7 +1028,14 @@ the alert. A letter Troy releases or rejects during the call gets nothing
 more. Any other failure rolls back, then, only while the row is still
 `certified` with no reason, sets reason `screening failed` with
 `cause=unscreened rules=` and the alert in its own transaction; if that
-fails too the letter stays held with no reason. Each letter that becomes
+fails too the letter stays held with no reason. A held send cancelled
+while it waits for a slot or during the model call (a client that goes
+away) gets, in a shielded cleanup on the default thread limiter, the same
+treatment: only while its row is still `certified` with no reason, reason
+`screening failed` with `cause=unscreened rules=` and the certified alert,
+handed in after the commit; the cancellation then still reaches the caller,
+and the send returns no result. A screening that finishes after that cleanup
+writes nothing, since the row now has a reason. Each letter that becomes
 Certified gets exactly one `postmaster_certified` row and one certified
 alert row, and a Certified or rejected letter never sets `notified_at`.
 

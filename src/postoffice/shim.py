@@ -11,7 +11,10 @@ once. Without a token, or with the server down, the shim keeps running and
 each tool returns an error; the next call tries the server again. With
 `$POSTOFFICE_BOX` set to `troy` the shim reads no token, even with
 `$POSTOFFICE_TOKEN` set, connects to nothing and refuses every tool call,
-since only the post office window sends as troy.
+since only the post office window sends as troy. A server URL whose host is
+not `127.0.0.1`, `::1` or `localhost` is refused the same way: the shim
+reads no token, connects to nothing and every tool returns `postoffice:
+refusing to send the token to a server off this machine`.
 
 With a token, the shim also pushes mail headers into the Claude Code session
 as channel events. It declares the `claude/channel` capability and, from
@@ -36,7 +39,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import anyio
 import httpx
@@ -61,6 +64,8 @@ from mcp.types import (
 from postoffice import mail, server, token
 
 DEFAULT_URL = "http://127.0.0.1:7311/mcp"
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+OFF_MACHINE = "postoffice: refusing to send the token to a server off this machine"
 REPO_PATH_HEADER = "X-PostOffice-Repo-Path"
 REPO_REMOTE_HEADER = "X-PostOffice-Repo-Remote"
 INLINE_MAX_BYTES = mail.MESSAGE_MAX_BYTES
@@ -171,6 +176,15 @@ def git(*args: str, cwd: str | None = None) -> str | None:
     if result.returncode != 0:
         return None
     return result.stdout.strip() or None
+
+
+def loopback(url: str) -> bool:
+    """Return whether `url`'s host is a loopback host."""
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return False
+    return host in LOOPBACK_HOSTS
 
 
 def strip_userinfo(remote: str) -> str:
@@ -481,6 +495,7 @@ class Shim:
         headers: dict[str, str],
         tasks: TaskGroup,
     ) -> None:
+        self.off_machine = not loopback(url)
         url = strip_userinfo(url)
         self.url = url
         self.token = token_value
@@ -576,6 +591,8 @@ class Shim:
                     "postoffice: refusing the troy box: only the post office"
                     " window sends as troy"
                 )
+            if self.off_machine:
+                return error(OFF_MACHINE)
             return error(
                 "postoffice: no token (set POSTOFFICE_TOKEN, or run:"
                 f" postoffice admin issue-token {token.box_id()} --keychain)"
@@ -764,7 +781,8 @@ async def read_events(
 async def serve(url: str) -> None:
     top, headers = detect_repo()
     async with anyio.create_task_group() as tasks:
-        token_value = None if token.box_id() == "troy" else token.load_token()
+        refused = token.box_id() == "troy" or not loopback(url)
+        token_value = None if refused else token.load_token()
         shim = Shim(url, token_value, top, headers, tasks)
         # Claude Code channels (https://code.claude.com/docs/en/channels-reference)
         # need server-initiated notifications, which MCP 2026-07-28 removes

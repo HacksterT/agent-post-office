@@ -4,6 +4,7 @@
   const columnByBox = new Map();
   const rows = new Map();
   const buttons = new Map();
+  const collapsing = new Set();
   let newest = null;
   let busy = false;
   let fullWaiting = false;
@@ -208,15 +209,54 @@
       quiet.textContent = "Unscreened";
       button.append(quiet);
     }
-    if (row.acked_at != null) {
-      const mark = document.createElement("span");
-      mark.className = "handled-mark";
-      mark.textContent = "HANDLED";
-      button.append(mark);
-    }
   }
 
-  function createEnvelope(key, row, dropIn) {
+  // A stub is an acked letter's one-line receipt in its column's drawer.
+  function fillStub(button, row) {
+    button.className = "stub";
+    clearChildren(button);
+
+    const sender = document.createElement("span");
+    sender.className = "sender";
+    sender.textContent = asText(row.sender_box);
+
+    const summary = document.createElement("span");
+    summary.className = "summary";
+    summary.textContent = asText(row.summary);
+
+    const mark = document.createElement("span");
+    mark.className = "handled-mark";
+    mark.textContent = "HANDLED ";
+    const when = document.createElement("time");
+    when.className = "handled-when";
+    mark.append(when);
+
+    button.append(sender, summary, mark);
+    stampStub(button, row);
+  }
+
+  function stampStub(button, row) {
+    const rel = relativeLabel(row.acked_at);
+    const when = button.querySelector(".handled-when");
+    when.textContent = rel.text;
+    when.title = rel.title;
+    button.setAttribute(
+      "aria-label",
+      "From " +
+        asText(row.sender_box) +
+        ": " +
+        asText(row.summary) +
+        screeningLabel(screeningOf(row)) +
+        ", handled " +
+        rel.text,
+    );
+  }
+
+  function isStub(key) {
+    return buttons.get(key).classList.contains("stub");
+  }
+
+  function createLetter(key, row, dropIn) {
     const button = document.createElement("button");
     button.type = "button";
     button.addEventListener("click", function () {
@@ -225,17 +265,24 @@
     });
     rows.set(key, row);
     buttons.set(key, button);
-    fillEnvelope(button, row, dropIn);
+    if (row.acked_at != null) fillStub(button, row);
+    else fillEnvelope(button, row, dropIn);
     return button;
   }
 
+  function placeKey(boxId, key) {
+    if (isStub(key)) addStub(boxId, key);
+    else addKey(boxId, key);
+  }
+
+  // Envelopes run oldest first.
   function addKey(boxId, key) {
     const column = columnByBox.get(boxId);
     const id = rows.get(key).message_id;
     let index = 0;
     while (
       index < column.keys.length &&
-      rows.get(column.keys[index]).message_id >= id
+      rows.get(column.keys[index]).message_id <= id
     ) {
       index += 1;
     }
@@ -244,14 +291,69 @@
     column.list.insertBefore(buttons.get(key), before);
   }
 
+  function stubBefore(row, other) {
+    if (row.acked_at !== other.acked_at) return row.acked_at > other.acked_at;
+    return row.message_id > other.message_id;
+  }
+
+  // Stubs run newest acked first.
+  function addStub(boxId, key) {
+    const column = columnByBox.get(boxId);
+    const row = rows.get(key);
+    let index = 0;
+    while (
+      index < column.stubKeys.length &&
+      stubBefore(rows.get(column.stubKeys[index]), row)
+    ) {
+      index += 1;
+    }
+    column.stubKeys.splice(index, 0, key);
+    const before = column.stubList.children[index] || null;
+    column.stubList.insertBefore(buttons.get(key), before);
+  }
+
+  function dropFromColumn(column, key) {
+    let index = column.keys.indexOf(key);
+    if (index !== -1) column.keys.splice(index, 1);
+    index = column.stubKeys.indexOf(key);
+    if (index !== -1) column.stubKeys.splice(index, 1);
+  }
+
   function removeKey(key) {
     const row = rows.get(key);
-    const column = columnByBox.get(row.recipient_box);
-    const index = column.keys.indexOf(key);
-    if (index !== -1) column.keys.splice(index, 1);
+    dropFromColumn(columnByBox.get(row.recipient_box), key);
+    collapsing.delete(key);
     buttons.get(key).remove();
     buttons.delete(key);
     rows.delete(key);
+  }
+
+  // An envelope whose letter was acked collapses, then becomes a stub. With no
+  // animation (reduced motion) it moves at once; a collapse still running at
+  // the next full refresh is settled there.
+  function collapse(key) {
+    const button = buttons.get(key);
+    const row = rows.get(key);
+    collapsing.add(key);
+    button.className = "envelope " + stateName(row) + " envelope-collapse";
+    function done() {
+      if (collapsing.has(key) && buttons.get(key) === button) settle(key);
+    }
+    button.addEventListener("animationend", done, { once: true });
+    button.addEventListener("animationcancel", done, { once: true });
+    if (getComputedStyle(button).animationName === "none") settle(key);
+  }
+
+  function settle(key) {
+    collapsing.delete(key);
+    const button = buttons.get(key);
+    const row = rows.get(key);
+    const column = columnByBox.get(row.recipient_box);
+    dropFromColumn(column, key);
+    fillStub(button, row);
+    addStub(row.recipient_box, key);
+    if (opener === button && !column.open) opener = column.toggle;
+    syncColumn(row.recipient_box);
   }
 
   function syncColumn(boxId) {
@@ -261,7 +363,13 @@
       if (rows.get(column.keys[index]).acked_at == null) unacked += 1;
     }
     column.count.textContent = unacked + " unacked";
-    column.empty.hidden = column.keys.length !== 0;
+    const handled = column.stubKeys.length;
+    column.empty.hidden = column.keys.length + handled !== 0;
+    column.drawer.hidden = handled === 0;
+    column.toggle.textContent =
+      handled + " handled · " + (column.open ? "hide" : "show");
+    column.toggle.setAttribute("aria-expanded", column.open ? "true" : "false");
+    column.stubList.hidden = !column.open;
   }
 
   function syncColumns() {
@@ -270,6 +378,10 @@
 
   function refreshTimes() {
     for (const [key, button] of buttons) {
+      if (isStub(key)) {
+        stampStub(button, rows.get(key));
+        continue;
+      }
       const when = button.querySelector(".when");
       const rel = relativeLabel(rows.get(key).created_at);
       when.textContent = rel.text;
@@ -321,18 +433,45 @@
       const list = document.createElement("div");
       list.className = "envelopes";
 
-      column.append(door, empty, list);
+      const drawer = document.createElement("div");
+      drawer.className = "handled-drawer";
+      drawer.hidden = true;
+
+      const stubList = document.createElement("div");
+      stubList.className = "stubs";
+      stubList.id = "handled-" + (index + 1);
+      stubList.hidden = true;
+
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "handled-toggle";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-controls", stubList.id);
+
+      drawer.append(toggle, stubList);
+      column.append(door, empty, list, drawer);
       row.append(column);
-      columnByBox.set(box.box_id, {
+      const entry = {
         keys: [],
+        stubKeys: [],
         count: count,
         empty: empty,
         list: list,
+        drawer: drawer,
+        toggle: toggle,
+        stubList: stubList,
+        open: false,
+      };
+      toggle.addEventListener("click", function () {
+        entry.open = !entry.open;
+        syncColumn(box.box_id);
       });
+      columnByBox.set(box.box_id, entry);
     }
   }
 
   function reconcile(mailRows) {
+    for (const key of Array.from(collapsing)) settle(key);
     const incoming = new Map();
     for (let index = 0; index < mailRows.length; index += 1) {
       const row = mailRows[index];
@@ -343,12 +482,29 @@
       if (!incoming.has(key)) removeKey(key);
     }
     for (const [key, row] of incoming) {
-      if (buttons.has(key)) {
-        rows.set(key, row);
-        fillEnvelope(buttons.get(key), row, false);
-      } else {
-        createEnvelope(key, row, false);
+      if (!buttons.has(key)) {
+        createLetter(key, row, false);
+        placeKey(row.recipient_box, key);
+        continue;
+      }
+      const button = buttons.get(key);
+      const before = rows.get(key);
+      rows.set(key, row);
+      if (!isStub(key)) {
+        if (row.acked_at != null) collapse(key);
+        else fillEnvelope(button, row, false);
+        continue;
+      }
+      if (row.acked_at == null) {
+        dropFromColumn(columnByBox.get(row.recipient_box), key);
+        fillEnvelope(button, row, false);
         addKey(row.recipient_box, key);
+        continue;
+      }
+      fillStub(button, row);
+      if (row.acked_at !== before.acked_at) {
+        dropFromColumn(columnByBox.get(row.recipient_box), key);
+        addStub(row.recipient_box, key);
       }
     }
     newest = mailRows.length === 0 ? null : maxMessageId(mailRows);
@@ -374,8 +530,8 @@
     for (let index = 0; index < fresh.length; index += 1) {
       const row = fresh[index];
       const key = keyOf(row);
-      createEnvelope(key, row, true);
-      addKey(row.recipient_box, key);
+      createLetter(key, row, row.acked_at == null);
+      placeKey(row.recipient_box, key);
     }
     const top = maxMessageId(mailRows);
     if (top !== null && (newest === null || top > newest)) newest = top;

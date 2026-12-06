@@ -27,7 +27,6 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 import anyio
 import httpx
@@ -41,7 +40,8 @@ DEADLINE_SECONDS = 10.0
 # A held send is screened before `send` returns: the postmaster's 60-second
 # model call plus margin.
 SEND_DEADLINE_SECONDS = 75.0
-LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+LOOPBACK_HOSTS = shim.LOOPBACK_HOSTS
+loopback = shim.loopback
 TOOLS = {
     "whoami": "whoami",
     "boxes": "list_boxes",
@@ -59,15 +59,6 @@ class Failed(Exception):
 
 class Refused(Exception):
     """A local refusal; the message is printed as `{"error": <message>}`."""
-
-
-def loopback(url: str) -> bool:
-    """Return whether `url`'s host is a loopback host."""
-    try:
-        host = urlsplit(url).hostname
-    except ValueError:
-        return False
-    return host in LOOPBACK_HOSTS
 
 
 def read_body(path: str) -> str:

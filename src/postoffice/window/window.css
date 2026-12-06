@@ -328,17 +328,76 @@ body {
   font-style: italic;
 }
 
-.handled-mark {
+.handled-drawer {
+  margin: 0.35rem 0.5rem 0.5rem;
+}
+
+.handled-drawer[hidden],
+.stubs[hidden] {
+  display: none;
+}
+
+.handled-toggle {
   display: block;
-  width: fit-content;
-  margin-top: 0.35rem;
-  padding: 0.12rem 0.45rem;
-  border: 2px solid var(--ink);
-  border-radius: 50%;
+  width: 100%;
+  padding: 0.3rem 0.55rem;
+  text-align: left;
+  background: var(--brass);
+  color: var(--brass-ink);
+  border: 2px solid var(--brass-ink);
+  font-family: var(--font);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.stubs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding-top: 0.35rem;
+}
+
+.stub {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.15rem 0.4rem;
+  width: 100%;
+  padding: 0.3rem 0.45rem;
+  text-align: left;
   background: var(--paper);
   color: var(--ink);
-  letter-spacing: 0.12em;
-  font-size: 0.72rem;
+  border: 1px dashed var(--ink);
+  font-family: var(--font);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.stub .sender {
+  min-width: 0;
+  max-width: 100%;
+  margin-right: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stub .summary {
+  flex-basis: 100%;
+  order: 1;
+  margin: 0;
+}
+
+.handled-mark {
+  white-space: nowrap;
+  padding: 0 0.35rem;
+  border: 2px solid var(--ink);
+  border-radius: 0.7rem;
+  background: var(--paper);
+  color: var(--ink);
+  letter-spacing: 0.03em;
+  font-size: 0.8rem;
   font-weight: bold;
 }
 
@@ -358,6 +417,26 @@ body {
   animation-name: drop-in;
   animation-duration: var(--drop-ms);
   animation-timing-function: ease-out;
+}
+
+@keyframes collapse-to-stub {
+  from {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+
+  to {
+    opacity: 0.3;
+    transform: scaleY(0.25);
+  }
+}
+
+.envelope-collapse {
+  transform-origin: center bottom;
+  animation-name: collapse-to-stub;
+  animation-duration: var(--drop-ms);
+  animation-timing-function: ease-in;
+  animation-fill-mode: forwards;
 }
 
 [id="letter"]:not([open]) {
@@ -870,7 +949,8 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .envelope {
+  .envelope,
+  .envelope-collapse {
     animation: none;
     transition: none;
   }

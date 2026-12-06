@@ -36,8 +36,10 @@ from postoffice import alerts, auth, cli, db, events, relay, server, shim
 from tests.helpers import (
     POSTOFFICE,
     FakeClock,
+    add_repo,
     audit_entries,
     call,
+    git_init,
     issue,
     mcp_session,
     send,
@@ -626,12 +628,14 @@ def add_grok(capsys: pytest.CaptureFixture[str]) -> str:
     return issue("grok")
 
 
-async def send_to_grok(url: str, summary: str, body: str) -> dict[str, Any]:
+async def send_to_grok(
+    url: str, summary: str, body: str, to: str = "grok"
+) -> dict[str, Any]:
     async with mcp_session(url, issue("claude_code")) as (session, _):
         return await call(
             session,
             "send",
-            {"to": "grok", "summary": summary, "parts": [{"text": body}]},
+            {"to": to, "summary": summary, "parts": [{"text": body}]},
         )
 
 
@@ -685,6 +689,50 @@ async def test_end_to_end_one_send_one_post(url, tmp_path, webhook, capsys):
     assert AT.match(payload["at"])
     request_text = hit.body.decode() + json.dumps(hit.headers)
     for marker in ("MARKER-SUMMARY-7f3a", "MARKER-BODY-91c2"):
+        assert marker not in request_text
+    assert grok_token not in request_text
+    assert stdout_path.read_bytes() == b""
+    err = stderr_path.read_text()
+    assert err == "postoffice relay: connected\n"
+    assert_clean(err, grok_token, str(path), hook, url)
+
+
+@pytest.mark.anyio
+async def test_end_to_end_repo_addressed_send_one_post(url, tmp_path, webhook, capsys):
+    # Only claude_code gets repo-tagged deliveries: mail to grok@<repo> is
+    # delivered untagged, so the relay's one stream pushes it with its repo.
+    add_repo("demo", git_init(tmp_path / "demo"))
+    grok_token = add_grok(capsys)
+    hook = f"{webhook.base}/hook"
+    path = write_secret(tmp_path / "relay-secret.json", secret_json(hook))
+    env = {
+        **os.environ,
+        "POSTOFFICE_BOX": "grok",
+        "POSTOFFICE_TOKEN": grok_token,
+        "POSTOFFICE_URL": f"{url}/mcp",
+    }
+    stdout_path = tmp_path / "relay-stdout.log"
+    stderr_path = tmp_path / "relay-stderr.log"
+    argv = [POSTOFFICE, "relay", "--secret-file", str(path)]
+    with relay_process(argv, env, stdout_path, stderr_path) as process:
+        with anyio.fail_after(20):
+            while b"connected" not in stderr_path.read_bytes():
+                await anyio.sleep(0.05)
+        sent = await send_to_grok(
+            url, "MARKER-SUMMARY-5d1e", "MARKER-BODY-c04b", to="grok@demo"
+        )
+        [hit] = await wait_hits(webhook, "/hook", 1, 20)
+        await anyio.sleep(1)
+        assert process.poll() is None
+    assert sent["recipients"] == ["grok"]
+    assert len(webhook.paths("/hook")) == 1
+    payload = json.loads(hit.body)
+    assert set(payload) == PAYLOAD_KEYS
+    assert payload["message_id"] == sent["message_id"]
+    assert payload["repo_id"] == "demo"
+    assert payload["count"] == 1
+    request_text = hit.body.decode() + json.dumps(hit.headers)
+    for marker in ("MARKER-SUMMARY-5d1e", "MARKER-BODY-c04b"):
         assert marker not in request_text
     assert grok_token not in request_text
     assert stdout_path.read_bytes() == b""

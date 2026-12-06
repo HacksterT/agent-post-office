@@ -61,7 +61,6 @@ MESSAGE_KEYS = {
 
 @dataclass(frozen=True)
 class Seeded:
-    excluded: str
     acked: list[str]
     pending: str
     note: str
@@ -207,8 +206,7 @@ def seeded(conn: sqlite3.Connection, clock: None) -> Seeded:
             ],
         )
     return Seeded(
-        excluded=acked[0],
-        acked=acked[1:],
+        acked=acked,
         pending=pending["message_id"],
         note=note["message_id"],
         task=task["message_id"],
@@ -361,7 +359,7 @@ def test_boxes_lists_active_boxes_troy_first(authed: TestClient, conn) -> None:
 def test_mail_headers(authed: TestClient, seeded: Seeded) -> None:
     mail_items = authed.get("/api/mail").json()
     assert mail_items == newest_first(mail_items)
-    assert len(mail_items) == 28
+    assert len(mail_items) == 29
     for item in mail_items:
         assert set(item) == HEADER_KEYS
 
@@ -391,12 +389,73 @@ def test_mail_headers(authed: TestClient, seeded: Seeded) -> None:
     acked = [item for item in desktop if item["acked_at"] is not None]
     unacked = [item for item in desktop if item["acked_at"] is None]
     assert {item["message_id"] for item in acked} == set(seeded.acked)
-    assert len(acked) == 20
-    assert seeded.excluded not in {item["message_id"] for item in mail_items}
+    assert len(acked) == 21
     assert [item["message_id"] for item in unacked] == [seeded.pending]
     assert all(
         item["read_at"] is None and item["notified_at"] is None for item in unacked
     )
+
+
+def test_mail_keeps_acked_letters_for_8_hours(
+    authed: TestClient, conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-04T12:00:00.000Z")
+    letters = {
+        name: send(conn, "troy", to="claude_code", summary=name)["message_id"]
+        for name in ("recent", "boundary", "stale", "old_open")
+    }
+    with conn:
+        conn.executemany(
+            "UPDATE deliveries SET acked_at = ? WHERE message_id = ?",
+            [
+                ("2026-12-04T04:01:00.000Z", letters["recent"]),
+                ("2026-12-04T04:00:00.000Z", letters["boundary"]),
+                ("2026-12-04T03:59:00.000Z", letters["stale"]),
+            ],
+        )
+        conn.execute(
+            "UPDATE messages SET created_at = '2026-11-01T00:00:00.000Z'"
+            " WHERE message_id = ?",
+            (letters["old_open"],),
+        )
+
+    for params in ({}, {"since": "0" * 26}):
+        listed = {
+            item["message_id"]
+            for item in authed.get("/api/mail", params=params).json()
+            if item["recipient_box"] == "claude_code"
+        }
+        assert letters["recent"] in listed
+        assert letters["boundary"] in listed
+        assert letters["stale"] not in listed
+        assert letters["old_open"] in listed
+
+
+def test_mail_keeps_at_most_100_acked_per_box(
+    authed: TestClient, conn, seeded: Seeded
+) -> None:
+    sent = [
+        send(conn, "troy", to="claude_code", summary=f"handled {number}")["message_id"]
+        for number in range(101)
+    ]
+    for message_id in reversed(sent):
+        ack(conn, "claude_code", message_id)
+
+    mail_items = authed.get("/api/mail").json()
+    acked = [
+        item["message_id"]
+        for item in mail_items
+        if item["recipient_box"] == "claude_code" and item["acked_at"] is not None
+    ]
+    assert len(acked) == 100
+    assert set(acked) == set(sent[:-1])
+    desktop = [item for item in mail_items if item["recipient_box"] == "claude_desktop"]
+    assert {
+        item["message_id"] for item in desktop if item["acked_at"] is not None
+    } == set(seeded.acked)
+    assert [item["message_id"] for item in desktop if item["acked_at"] is None] == [
+        seeded.pending
+    ]
 
 
 def test_mail_and_message_carry_the_screening(
@@ -453,7 +512,7 @@ def test_since_filters_and_rejects_a_bad_id(authed: TestClient, seeded: Seeded) 
     assert newer == [item for item in full if item["message_id"] > earlier]
     assert newer
     assert authed.get("/api/mail", params={"since": full[0]["message_id"]}).json() == []
-    assert authed.get("/api/mail", params={"since": seeded.excluded}).json() == full
+    assert authed.get("/api/mail", params={"since": "0" * 26}).json() == full
     bad = authed.get("/api/mail", params={"since": "not-a-ulid"})
     assert bad.status_code == 400
     assert bad.json() == {"error": "since must be a message id"}
