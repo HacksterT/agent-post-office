@@ -44,9 +44,11 @@ CERTIFIED_LINE = "Open the post office window and enter your PIN to release it."
 
 
 class Command:
-    """A stub alert command that appends `{"argv", "stdin"}` to a log per run.
+    """A stub alert command that appends `{"argv", "stdin", "token"}` to a log per run.
 
-    `tail` is Python run after the record, such as a sleep or an exit code.
+    `token` records whether `POSTOFFICE_TOKEN` was in its environment, never
+    its value. `tail` is Python run after the record, such as a sleep or an
+    exit code.
     """
 
     def __init__(self, directory: Path, tail: str = "") -> None:
@@ -54,10 +56,10 @@ class Command:
         self.path = directory / "alert-command"
         self.path.write_text(
             f"#!{sys.executable}\n"
-            "import json, sys, time\n"
+            "import json, os, sys, time\n"
             f"with open({str(self.log)!r}, 'a') as log:\n"
-            "    log.write(json.dumps({'argv': sys.argv, 'stdin': sys.stdin.read()})"
-            " + '\\n')\n" + tail
+            "    log.write(json.dumps({'argv': sys.argv, 'stdin': sys.stdin.read(),"
+            " 'token': 'POSTOFFICE_TOKEN' in os.environ}) + '\\n')\n" + tail
         )
         self.path.chmod(0o755)
 
@@ -546,6 +548,34 @@ def test_the_script_sends_one_flagged_message(bot_api, env_file):
             (
                 "Post office: flagged 20261205T000000Z-abc from claude_code to"
                 " claude_desktop@repo-a,troy kind task repo none rules none"
+            ),
+        ),
+        (
+            {
+                "event": "wake_dropped",
+                "recipients": ["grok"],
+                "kind": "note",
+                "repo": None,
+                "rules": [],
+            },
+            (
+                "Post office: wake dropped 20261205T000000Z-abc from claude_code to"
+                " grok kind note repo none rules none"
+            ),
+        ),
+        (
+            {
+                "event": "wake_dropped",
+                "recipients": ["grok"],
+                "kind": "note",
+                "repo": None,
+                "rules": [],
+                "count": 3,
+            },
+            (
+                "Post office: wake dropped 20261205T000000Z-abc from claude_code to"
+                " grok kind note repo none rules none\n"
+                "3 alerts since the last message; this is the latest."
             ),
         ),
     ],

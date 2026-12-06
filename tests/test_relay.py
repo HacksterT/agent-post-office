@@ -32,16 +32,18 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from postoffice import auth, cli, db, events, relay, server, shim
+from postoffice import alerts, auth, cli, db, events, relay, server, shim
 from tests.helpers import (
     POSTOFFICE,
     FakeClock,
+    audit_entries,
     call,
     issue,
     mcp_session,
     send,
     serve,
 )
+from tests.test_alerts import Command
 
 KEY = "made-up-webhook-key-0123456789"
 TOKEN = "made-up-relay-token-0123456789"
@@ -160,7 +162,12 @@ def security_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     log = tmp_path / "security.log"
     monkeypatch.setenv("SECURITY_LOG", str(log))
     monkeypatch.setenv("PATH", f"{fake_bin}{os.pathsep}{os.environ['PATH']}")
-    for name in ("POSTOFFICE_TOKEN", "POSTOFFICE_BOX", "POSTOFFICE_URL"):
+    for name in (
+        "POSTOFFICE_TOKEN",
+        "POSTOFFICE_BOX",
+        "POSTOFFICE_URL",
+        alerts.COMMAND_VAR,
+    ):
         monkeypatch.delenv(name, raising=False)
     return log
 
@@ -692,6 +699,7 @@ async def test_failing_webhook_is_retried_twice_then_dropped(
 ):
     monkeypatch.setattr(relay, "RETRY_DELAYS_SECONDS", (0.05, 0.1))
     webhook.status = 500
+    stub = Command(tmp_path)
     grok_token = add_grok(capsys)
     monkeypatch.setenv("POSTOFFICE_BOX", "grok")
     monkeypatch.setenv("POSTOFFICE_TOKEN", grok_token)
@@ -728,6 +736,304 @@ async def test_failing_webhook_is_retried_twice_then_dropped(
     finally:
         conn.close()
     assert acked_at is None
+    assert stub.runs() == []
+
+
+# The dropped-wake alert
+
+DROPPED = [
+    "postoffice relay: connected",
+    "postoffice relay: webhook failed (HTTP 500)",
+    "postoffice relay: webhook failed (HTTP 500)",
+    "postoffice relay: webhook failed (HTTP 500)",
+    "postoffice relay: webhook event dropped",
+]
+
+
+def start_grok(
+    url: str,
+    tmp_path: Path,
+    webhook: FakeWebhook,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[str, Path, str, dict[str, str], relay.Webhook]:
+    """Add the grok box and run the start-up checks with its token in the environment.
+
+    Returns the token, the secret file's path, the events URL, the headers and
+    the webhook.
+    """
+    grok_token = add_grok(capsys)
+    monkeypatch.setenv("POSTOFFICE_BOX", "grok")
+    monkeypatch.setenv("POSTOFFICE_TOKEN", grok_token)
+    monkeypatch.setenv("POSTOFFICE_URL", f"{url}/mcp")
+    hook = f"{webhook.base}/hook"
+    path = write_secret(tmp_path / "relay-secret.json", secret_json(hook))
+    events_url, headers, target = relay.start(None, str(path))
+    return grok_token, path, events_url, headers, target
+
+
+async def wait_runs(stub: Command, count: int, seconds: float = 10) -> None:
+    with anyio.fail_after(seconds):
+        while len(stub.runs()) < count:
+            await anyio.sleep(0.02)
+
+
+@pytest.mark.anyio
+async def test_dropped_wake_runs_the_alert_command_once(
+    url, tmp_path, webhook, capsys, monkeypatch
+):
+    monkeypatch.setattr(relay, "RETRY_DELAYS_SECONDS", (0.05, 0.1))
+    monkeypatch.setattr(alerts, "WINDOW_SECONDS", 0.5)
+    monkeypatch.setattr(alerts, "DISPATCH_INTERVAL_SECONDS", 0.05)
+    webhook.status = 500
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    grok_token, path, events_url, headers, target = start_grok(
+        url, tmp_path, webhook, capsys, monkeypatch
+    )
+    stderr = Stderr(capsys)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(relay.Relay(target, "grok").run, events_url, headers)
+        await stderr.wait_for("connected")
+        sent = await send_to_grok(url, "hello", "body")
+        await stderr.wait_for("webhook event dropped")
+        await wait_runs(stub, 1)
+        # Past the retry delays and the alert window.
+        await anyio.sleep(1.2)
+        tasks.cancel_scope.cancel()
+    hits = webhook.paths("/hook")
+    assert len(hits) == 3
+    assert {json.loads(hit.body)["message_id"] for hit in hits} == {sent["message_id"]}
+    [line] = stub.lines()
+    assert list(line) == [
+        "event",
+        "message_id",
+        "sender",
+        "recipients",
+        "kind",
+        "repo",
+        "rules",
+        "count",
+    ]
+    assert line == {
+        "event": "wake_dropped",
+        "message_id": sent["message_id"],
+        "sender": "claude_code",
+        "recipients": ["grok"],
+        "kind": "note",
+        "repo": None,
+        "rules": [],
+        "count": 1,
+    }
+    assert [run["token"] for run in stub.runs()] == [False]
+    stderr.read()
+    assert stderr.err.splitlines() == DROPPED
+    assert stderr.out == ""
+    hook = f"{webhook.base}/hook"
+    assert_clean(stderr.err, grok_token, str(path), hook, url)
+    assert_clean(stub.log.read_text(), grok_token, str(path), hook, url)
+    assert [row for row in audit_entries() if row[1].startswith("postmaster")] == []
+
+
+def stub_stream(webhook: FakeWebhook, count: int) -> None:
+    """Make the fake `/events` stream `count` letters to grok."""
+    blocks = []
+    for n in range(1, count + 1):
+        data = {
+            "message_id": f"01JMSG{n}",
+            "thread_id": f"01JTHREAD{n}",
+            "sender_box": "claude_code",
+            "kind": "task",
+            "repo_id": None,
+            "summary": "SECRET-SUMMARY",
+            "response_expected": True,
+        }
+        blocks.append(f"data: {json.dumps(data)}\n\n".encode())
+    webhook.events = blocks
+    webhook.box = "grok"
+
+
+@pytest.mark.anyio
+async def test_a_wake_that_succeeds_raises_no_alert(
+    tmp_path, webhook, capsys, monkeypatch
+):
+    monkeypatch.setattr(alerts, "DISPATCH_INTERVAL_SECONDS", 0.05)
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    stub_stream(webhook, 1)
+    stderr = Stderr(capsys)
+    hook = relay.Webhook(f"{webhook.base}/hook", KEY, "bearer")
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(
+            relay.Relay(hook, "grok").run,
+            f"{webhook.base}/events",
+            {"Authorization": f"Bearer {TOKEN}"},
+        )
+        await wait_hits(webhook, "/hook", 1)
+        await anyio.sleep(0.5)
+        tasks.cancel_scope.cancel()
+    assert stub.runs() == []
+    stderr.read()
+    assert stderr.err == "postoffice relay: connected\n"
+
+
+@pytest.mark.anyio
+async def test_drops_in_one_window_collapse_to_one_more_run(
+    tmp_path, webhook, capsys, monkeypatch
+):
+    """Three drops: one run at once, one naming the latest when the window ends."""
+    monkeypatch.setattr(relay, "WINDOW_SECONDS", 0)
+    monkeypatch.setattr(relay, "RETRY_DELAYS_SECONDS", (0.01, 0.01))
+    monkeypatch.setattr(alerts, "WINDOW_SECONDS", 1.5)
+    monkeypatch.setattr(alerts, "DISPATCH_INTERVAL_SECONDS", 0.05)
+    webhook.status = 500
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    stub_stream(webhook, 3)
+    stderr = Stderr(capsys)
+    hook = relay.Webhook(f"{webhook.base}/hook", KEY, "bearer")
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(
+            relay.Relay(hook, "grok").run,
+            f"{webhook.base}/events",
+            {"Authorization": f"Bearer {TOKEN}"},
+        )
+        with anyio.fail_after(10):
+            while stderr.read().count("webhook event dropped") < 3:
+                await anyio.sleep(0.02)
+        await wait_runs(stub, 1)
+        await anyio.sleep(0.3)
+        assert len(stub.runs()) == 1
+        await wait_runs(stub, 2)
+        # The next window ends with nothing held: no third run.
+        await anyio.sleep(2)
+        tasks.cancel_scope.cancel()
+    first, summary = stub.lines()
+    assert first == {
+        "event": "wake_dropped",
+        "message_id": "01JMSG1",
+        "sender": "claude_code",
+        "recipients": ["grok"],
+        "kind": "task",
+        "repo": None,
+        "rules": [],
+        "count": 1,
+    }
+    assert summary == {**first, "message_id": "01JMSG3", "count": 2}
+    assert len(webhook.paths("/hook")) == 9
+    stderr.read()
+    assert stderr.err.splitlines() == ["postoffice relay: connected", *DROPPED[1:] * 3]
+    assert "SECRET-SUMMARY" not in stub.log.read_text()
+
+
+@pytest.mark.parametrize("case", ["exit", "relative"])
+@pytest.mark.anyio
+async def test_a_failed_alert_prints_one_line_and_relaying_goes_on(
+    case, url, tmp_path, webhook, capsys, monkeypatch
+):
+    monkeypatch.setattr(relay, "WINDOW_SECONDS", 0)
+    monkeypatch.setattr(relay, "RETRY_DELAYS_SECONDS", (0.05, 0.1))
+    monkeypatch.setattr(alerts, "DISPATCH_INTERVAL_SECONDS", 0.05)
+    webhook.status = 500
+    stub = Command(tmp_path, "sys.stdout.write('zebra'); sys.exit(3)\n")
+    monkeypatch.chdir(tmp_path)
+    command = str(stub.path) if case == "exit" else stub.path.name
+    monkeypatch.setenv(alerts.COMMAND_VAR, command)
+    grok_token, path, events_url, headers, target = start_grok(
+        url, tmp_path, webhook, capsys, monkeypatch
+    )
+    stderr = Stderr(capsys)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(relay.Relay(target, "grok").run, events_url, headers)
+        await stderr.wait_for("connected")
+        await send_to_grok(url, "first", "body")
+        await stderr.wait_for("alert failed")
+        webhook.status = 200
+        later = await send_to_grok(url, "later", "body")
+        [*_, hit] = await wait_hits(webhook, "/hook", 4)
+        await anyio.sleep(0.3)
+        tasks.cancel_scope.cancel()
+    assert json.loads(hit.body)["message_id"] == later["message_id"]
+    assert len(stub.runs()) == (1 if case == "exit" else 0)
+    stderr.read()
+    assert stderr.err.splitlines() == [*DROPPED, "postoffice relay: alert failed"]
+    assert "zebra" not in stderr.err
+    hook = f"{webhook.base}/hook"
+    assert_clean(stderr.err, grok_token, str(path), hook, url)
+    assert [row for row in audit_entries() if row[1].startswith("postmaster")] == []
+
+
+@pytest.mark.parametrize("case", ["exit", "relative", "missing", "timeout"])
+def test_the_relay_alerter_never_opens_a_store(case, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(alerts, "COMMAND_TIMEOUT_SECONDS", 0.3)
+    tail = "time.sleep(30)\n" if case == "timeout" else "sys.exit(3)\n"
+    stub = Command(tmp_path, tail)
+    monkeypatch.chdir(tmp_path)
+    command = {
+        "exit": str(stub.path),
+        "relative": stub.path.name,
+        "missing": str(tmp_path / "missing"),
+        "timeout": str(stub.path),
+    }[case]
+    monkeypatch.setenv(alerts.COMMAND_VAR, command)
+    opened: list[Any] = []
+    monkeypatch.setattr(db, "connect", lambda *args, **kwargs: opened.append(args))
+    target = relay.Relay(
+        relay.Webhook("https://example.invalid/hook", KEY, "bearer"), "grok"
+    )
+    target.wake_dropped(relay.Post(event(1), ["m"], 1))
+    target.alerter.dispatch()
+    assert opened == []
+    assert target.alerter.home is None
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", "postoffice relay: alert failed\n")
+
+
+def test_without_a_command_a_drop_hands_in_nothing(tmp_path, capsys):
+    target = relay.Relay(
+        relay.Webhook("https://example.invalid/hook", KEY, "bearer"), "grok"
+    )
+    target.wake_dropped(relay.Post(event(1), ["m"], 1))
+    assert target.alerter.due == []
+    assert target.alerter.window_end is None
+    target.alerter.dispatch()
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("", "")
+
+
+@pytest.mark.anyio
+async def test_a_slow_alert_command_never_delays_the_next_wake(
+    url, tmp_path, webhook, capsys, monkeypatch
+):
+    monkeypatch.setattr(relay, "WINDOW_SECONDS", 0)
+    monkeypatch.setattr(relay, "RETRY_DELAYS_SECONDS", (0.05, 0.1))
+    monkeypatch.setattr(alerts, "DISPATCH_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(alerts, "COMMAND_TIMEOUT_SECONDS", 4)
+    webhook.status = 500
+    stub = Command(tmp_path, "time.sleep(30)\n")
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    _, _, events_url, headers, target = start_grok(
+        url, tmp_path, webhook, capsys, monkeypatch
+    )
+    stderr = Stderr(capsys)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(relay.Relay(target, "grok").run, events_url, headers)
+        await stderr.wait_for("connected")
+        await send_to_grok(url, "first", "body")
+        await stderr.wait_for("webhook event dropped")
+        # The command is running and sleeping.
+        await wait_runs(stub, 1)
+        webhook.status = 200
+        started = time.monotonic()
+        later = await send_to_grok(url, "later", "body")
+        [*_, hit] = await wait_hits(webhook, "/hook", 4)
+        assert time.monotonic() - started < 2
+        assert "alert failed" not in stderr.read()
+        await stderr.wait_for("alert failed")
+        tasks.cancel_scope.cancel()
+    assert json.loads(hit.body)["message_id"] == later["message_id"]
+    stderr.read()
+    assert stderr.err.splitlines() == [*DROPPED, "postoffice relay: alert failed"]
 
 
 def relay_until_exit(

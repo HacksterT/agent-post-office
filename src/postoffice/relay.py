@@ -24,10 +24,15 @@ The first new letter with no window open is POSTed at once and opens a
 `WINDOW_SECONDS` window; letters inside it are held, and when it ends the
 latest held one is POSTed with the number held as `count`. A failed POST is
 retried after each of `RETRY_DELAYS_SECONDS`, then dropped; the letter stays
-in the box. Stderr gets one fixed line per state change and never the
-webhook URL, the key, the secret file path, the token or the server URL;
-stdout stays empty. The relay reads no `.env` and no data home, makes no
-tool call, and once started exits only on a refused stream.
+in the box. A dropped wake hands one `wake_dropped` alert (headers only) to
+the relay's own `alerts.Alerter`, which runs `$POSTOFFICE_ALERT_COMMAND`
+in a worker thread under the server alerter's rules and 5-minute collapse,
+without `POSTOFFICE_TOKEN` in its environment; a failed run prints one
+fixed line and writes no store. Nothing more is done for the letter.
+Stderr gets one fixed line per state change and never the webhook URL, the
+key, the secret file path, the token or the server URL; stdout stays
+empty. The relay reads no `.env` and no data home, makes no tool call, and
+once started exits only on a refused stream.
 """
 
 import argparse
@@ -50,7 +55,7 @@ import anyio
 import httpx
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 
-from postoffice import client, db, ids, shim, token
+from postoffice import alerts, client, db, ids, shim, token
 
 PREFIX = "postoffice relay: "
 WINDOW_SECONDS = 60
@@ -324,21 +329,25 @@ async def attempt(webhook: Webhook, body: bytes) -> int | None:
         return None
 
 
-async def deliver(webhook: Webhook, box: str, post: Post) -> None:
-    """POST one due letter, retrying after each of RETRY_DELAYS_SECONDS, then drop it."""
+async def deliver(webhook: Webhook, box: str, post: Post) -> bool:
+    """POST one due letter, retrying after each of RETRY_DELAYS_SECONDS, then drop it.
+
+    Returns whether an attempt succeeded.
+    """
     body = json.dumps(payload(box, post)).encode()
     for delay in (0, *RETRY_DELAYS_SECONDS):
         if delay:
             await anyio.sleep(delay)
         status = await attempt(webhook, body)
         if status is not None and 200 <= status < 300:
-            return
+            return True
         say(
             "webhook failed (no answer)"
             if status is None
             else f"webhook failed (HTTP {status})"
         )
     say("webhook event dropped")
+    return False
 
 
 class Relay:
@@ -355,6 +364,12 @@ class Relay:
         self.outbox, self.inbox = anyio.create_memory_object_stream[Post](math.inf)
         # The fixed text of the stream refusal that ended the relay, if any.
         self.refusal: str | None = None
+        # Its own alerter: no store, and the box token never reaches the command.
+        self.alerter = alerts.Alerter(
+            None,
+            on_failed=lambda alert, detail: say("alert failed"),
+            withheld_env=("POSTOFFICE_TOKEN",),
+        )
 
     def accept(self, headers: httpx.Headers) -> bool:
         """Return whether a 200 stream's box may be relayed, noting the refusal if not."""
@@ -385,17 +400,36 @@ class Relay:
     async def send_all(self) -> None:
         """POST due letters one at a time, in the order they became due."""
         async for post in self.inbox:
-            await deliver(self.webhook, self.box, post)
+            if not await deliver(self.webhook, self.box, post):
+                self.wake_dropped(post)
+
+    def wake_dropped(self, post: Post) -> None:
+        """Hand the alerter one `wake_dropped` alert naming the post's latest letter."""
+        if not os.environ.get(alerts.COMMAND_VAR):
+            return
+        event = post.event
+        self.alerter.hand_in(
+            alerts.Alert(
+                "wake_dropped",
+                event.message_id,
+                event.sender_box,
+                [self.box],
+                event.kind,
+                event.repo_id,
+                [],
+            )
+        )
 
     async def run(self, events_url: str, headers: dict[str, str]) -> str | None:
         """Follow `/events` and relay its letters until a stream is refused.
 
         Returns the refusal's fixed text once `accept` refuses a stream, after
-        cancelling the POST and tick tasks.
+        cancelling the POST, tick and alerter tasks.
         """
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(self.send_all)
             tasks.start_soon(self.tick)
+            tasks.start_soon(self.alerter.dispatch_forever)
             await shim.follow_events(
                 events_url,
                 headers,
