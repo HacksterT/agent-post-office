@@ -24,7 +24,7 @@ Boxes already have an `active` column, and an inactive box's tokens get 401 and 
 
 | ID | Title | Priority | Status |
 | --- | --- | --- | --- |
-| F05-S01 | Deactivate and reactivate repos | Must-Have | open |
+| F05-S01 | Deactivate and reactivate repos | Must-Have | completed |
 | F05-S02 | Deactivate and reactivate boxes from the CLI | Must-Have | open |
 | F05-S03 | Window admin API for repos and boxes | Must-Have | open |
 | F05-S04 | Window admin API for tokens | Must-Have | open |
