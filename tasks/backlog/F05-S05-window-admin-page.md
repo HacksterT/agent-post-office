@@ -22,7 +22,7 @@ The window's static page is `src/postoffice/window/index.html`, `window.css` and
 ## Scope
 
 - An "Admin" button on the plate opening the admin view (a separate route such as `/admin` serving the same assets, or a view toggle; builder's choice, but the URL must not carry the launch key).
-- Repos: table (id, path, description, status); add form (id, absolute path, optional remote and description); Deactivate or Reactivate per row.
+- Repos: table (id, path, description, status); add form with one required field, the absolute path (placeholder `/Users/<you>/Projects/<repo>`), and an optional description; the page shows the id and remote the server derived; Deactivate or Reactivate per row.
 - Boxes: table (id, name, status, live credentials); add form (id, name); Deactivate or Reactivate per row, with no Deactivate on `troy`.
 - Tokens: table (box, label, hash prefix, created, revoked); issue form (box from the box list, label, Keychain and Token file checkboxes, Token file disabled for `troy`); Revoke per live row.
 - Confirmation before Deactivate box and Revoke, naming the box or prefix.
