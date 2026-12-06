@@ -214,6 +214,10 @@ def test_window_js_shows_admin_mail():
         " : asText(message.kind))"
     ) in letter
     assert ".admin-stamp {" in _read("window.css")
+    assert (
+        'addField(fields, "Repo", message.repo_id == null ? "none"'
+        " : asText(message.repo_id))"
+    ) in letter
     lines = _function_body(javascript, "toLines")
     assert (
         'delivery.recipient_repo == null ? "none" : asText(delivery.recipient_repo)'

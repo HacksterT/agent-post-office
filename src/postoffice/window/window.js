@@ -524,7 +524,7 @@
     fields.className = "letter-fields";
     addField(fields, "From", asText(message.sender_box));
     addFieldNode(fields, "To", toLines(message.deliveries));
-    addField(fields, "Repo", asText(message.repo_id));
+    addField(fields, "Repo", message.repo_id == null ? "none" : asText(message.repo_id));
     addField(fields, "Kind", message.kind === "admin" ? "Admin" : asText(message.kind));
     addField(fields, "Task state", asText(message.task_state));
     addField(fields, "Thread", asText(message.thread_id));
