@@ -9,20 +9,28 @@ session value and the CSRF value live in memory only, so a new launch
 invalidates them. Each read request reads the store through its own `mode=ro`
 connection, so viewing never changes it.
 
-The window never writes the store. `POST /api/send` (CSRF value, exact
-`Origin` and a JSON body required, else 403 `Refused.`; a body over
-SEND_BODY_MAX_BYTES gets 413) calls the post office server's own `send` tool
-over MCP with troy's Keychain token, so the server stamps, scans, audits and
-pushes the message as for any agent.
+`POST /api/send` (CSRF value, exact `Origin` and a JSON body required, else
+403 `Refused.`; a body over SEND_BODY_MAX_BYTES gets 413) calls the post
+office server's own `send` tool over MCP with troy's Keychain token, so the
+server stamps, scans, audits and pushes the message as for any agent.
+
+The window writes the store only for admin actions, the `POST` routes under
+`/api/admin/`. Each passes the same guard as `/api/send` and a body cap of
+ADMIN_BODY_MAX_BYTES before its body is parsed or the store is opened, then
+opens its own `db.connect`, makes the change with the CLI's shared function
+in `admin` and writes the CLI's audit row plus ` via=window` in one
+transaction. A refusal rolls back and writes no row.
 """
 
 import hmac
 import json
+import os
 import secrets
 import sqlite3
+from collections.abc import Awaitable, Callable
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import anyio
 import anyio.to_thread
@@ -44,8 +52,10 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import ids, mail, shim, token
+from postoffice import admin, audit, db, ids, mail, shim, token
 from postoffice.server import header_values
+
+T = TypeVar("T")
 
 STATIC_DIR = Path(__file__).parent / "window"
 COOKIE = "po_window"
@@ -68,6 +78,11 @@ NOT_OBJECT = "The request body must be a JSON object."
 SEND_BODY_MAX_BYTES = 512 * 1024
 SEND_TOO_LARGE = f"The request body is over {SEND_BODY_MAX_BYTES} bytes."
 SEND_FIELDS = ("to", "kind", "summary", "text")
+ADMIN_BODY_MAX_BYTES = 16384
+ADMIN_TOO_LARGE = f"The request body is over {ADMIN_BODY_MAX_BYTES} bytes."
+TROY_STAYS = (
+    "The window can't deactivate troy. Use postoffice admin deactivate-box troy."
+)
 OPTIONAL_SEND_FIELDS = ("repo", "in_reply_to")
 SECURITY_HEADERS = {
     "content-security-policy": (
@@ -227,8 +242,8 @@ def send_allowed(request: Request, csrf: str) -> bool:
     return types[0].partition(";")[0].strip().lower() == "application/json"
 
 
-async def send_body(request: Request) -> bytes | None:
-    """Return a send's body, or None once it is over SEND_BODY_MAX_BYTES.
+async def send_body(request: Request, limit: int) -> bytes | None:
+    """Return a request's body, or None once it is over `limit` bytes.
 
     A Content-Length over the cap is refused unread, and the bytes read are
     counted too, so a missing or understated header cannot pass the cap.
@@ -237,16 +252,54 @@ async def send_body(request: Request) -> bytes | None:
         declared = int(request.headers.get("content-length", ""))
     except ValueError:
         declared = 0
-    if declared > SEND_BODY_MAX_BYTES:
+    if declared > limit:
         return None
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
-        if size > SEND_BODY_MAX_BYTES:
+        if size > limit:
             return None
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+async def admin_fields(request: Request, csrf: str) -> dict[str, Any] | Response:
+    """Return an admin POST's JSON object body, or the response refusing it.
+
+    The guard (403) runs before the body is read and the cap (413) before it
+    is parsed; neither opens the store.
+    """
+    if not send_allowed(request, csrf):
+        return PlainTextResponse(REFUSED, 403)
+    body = await send_body(request, ADMIN_BODY_MAX_BYTES)
+    if body is None:
+        return JSONResponse({"error": ADMIN_TOO_LARGE}, 413)
+    try:
+        fields = json.loads(body)
+    except ValueError:
+        return JSONResponse({"error": NOT_OBJECT}, 400)
+    if not isinstance(fields, dict):
+        return JSONResponse({"error": NOT_OBJECT}, 400)
+    return fields
+
+
+def repo_path_refusal(path: str) -> str | None:
+    """The window's rule a repo path breaks, or None for a folder in ~/Projects.
+
+    Symlinks are resolved in both the path and ~/Projects before the parent
+    is compared.
+    """
+    if not os.path.isabs(path):
+        return "repo path must be absolute"
+    if not os.path.exists(path):
+        return "repo path does not exist"
+    if not os.path.isdir(path):
+        return "repo path is not a directory"
+    projects = os.path.realpath(Path.home() / "Projects")
+    if os.path.dirname(os.path.realpath(path)) != projects:
+        return "repo path must be a folder directly inside ~/Projects"
+    return None
 
 
 def send_arguments(body: bytes) -> dict[str, Any] | str:
@@ -401,7 +454,7 @@ def build_window_app(
     async def send(request: Request) -> Response:
         if not send_allowed(request, csrf):
             return PlainTextResponse(REFUSED, 403)
-        body = await send_body(request)
+        body = await send_body(request, SEND_BODY_MAX_BYTES)
         if body is None:
             return JSONResponse({"error": SEND_TOO_LARGE}, 413)
         arguments = send_arguments(body)
@@ -464,6 +517,138 @@ def build_window_app(
             ]
         return JSONResponse(found)
 
+    def admin_write(
+        change: Callable[[sqlite3.Connection], T], action: str, detail: str
+    ) -> T:
+        """Make `change` and its audit row in one transaction on a new connection.
+
+        Runs in a worker thread. An `admin.Refused` rolls back and propagates.
+        """
+        conn = db.connect(home)
+        try:
+            with conn:
+                result = change(conn)
+                audit.record(conn, None, action, detail=f"{detail} via=window")
+            return result
+        finally:
+            conn.close()
+
+    async def admin_result(run: Callable[[], dict[str, Any]]) -> Response:
+        """Run `run` off the event loop; a refusal gives 400 with its text."""
+        try:
+            result = await anyio.to_thread.run_sync(run)
+        except admin.Refused as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        return JSONResponse(result)
+
+    def admin_repos(request: Request) -> Response:
+        with closing(read_only(home)) as conn:
+            rows = admin.list_repos(conn)
+        return JSONResponse(
+            [
+                {
+                    "repo_id": repo.repo_id,
+                    "path": repo.path,
+                    "remote": repo.remote,
+                    "description": repo.description,
+                    "active": repo.active,
+                }
+                for repo in rows
+            ]
+        )
+
+    async def admin_add_repo(request: Request) -> Response:
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        path = fields.get("path")
+        if not isinstance(path, str):
+            return JSONResponse({"error": "path must be a string."}, 400)
+        description = fields.get("description")
+        if not isinstance(description, str | None):
+            return JSONResponse({"error": "description must be a string or null."}, 400)
+
+        def run() -> dict[str, Any]:
+            # The path rules run before git is called or the store is opened.
+            refusal = repo_path_refusal(path)
+            if refusal is not None:
+                raise admin.Refused(refusal)
+            repo_id = admin.derive_repo_id(os.path.basename(os.path.normpath(path)))
+            remote = admin.origin_remote(path)
+            stored = admin_write(
+                lambda conn: admin.add_repo(conn, repo_id, path, remote, description),
+                "admin_add_repo",
+                f"repo={repo_id}",
+            )
+            return {"repo_id": repo_id, "path": stored, "remote": remote}
+
+        return await admin_result(run)
+
+    def admin_boxes(request: Request) -> Response:
+        with closing(read_only(home)) as conn:
+            rows = admin.list_boxes(conn)
+        return JSONResponse(
+            [
+                {
+                    "box_id": box.box_id,
+                    "display_name": box.display_name,
+                    "active": box.active,
+                    "live_credentials": box.live_credentials,
+                }
+                for box in rows
+            ]
+        )
+
+    async def admin_add_box(request: Request) -> Response:
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        for name in ("box_id", "name"):
+            if not isinstance(fields.get(name), str):
+                return JSONResponse({"error": f"{name} must be a string."}, 400)
+        box_id: str = fields["box_id"]
+        display_name: str = fields["name"]
+
+        def run() -> dict[str, Any]:
+            admin_write(
+                lambda conn: admin.add_box(conn, box_id, display_name),
+                "admin_add_box",
+                f"box={box_id}",
+            )
+            return {"box_id": box_id, "display_name": display_name, "active": True}
+
+        return await admin_result(run)
+
+    def toggle(
+        key: str,
+        change: Callable[[sqlite3.Connection, str], None],
+        action: str,
+        active: bool,
+    ) -> Callable[[Request], Awaitable[Response]]:
+        """A route that sets the repo or box named by path param `key` to `active`.
+
+        Its JSON object body is required and its fields are ignored.
+        """
+        name = key.removesuffix("_id")
+
+        async def route(request: Request) -> Response:
+            fields = await admin_fields(request, csrf)
+            if isinstance(fields, Response):
+                return fields
+            target: str = request.path_params[key]
+            if key == "box_id" and target == SENDER and not active:
+                return JSONResponse({"error": TROY_STAYS}, 400)
+
+            def run() -> dict[str, Any]:
+                admin_write(
+                    lambda conn: change(conn, target), action, f"{name}={target}"
+                )
+                return {key: target, "active": active}
+
+            return await admin_result(run)
+
+        return route
+
     app = Starlette(
         routes=[
             Route("/", index, methods=["GET"]),
@@ -473,6 +658,32 @@ def build_window_app(
             Route("/api/send", send, methods=["POST"]),
             Route("/api/mail", mail_headers, methods=["GET"]),
             Route("/api/messages/{message_id}", message, methods=["GET"]),
+            Route("/api/admin/repos", admin_repos, methods=["GET"]),
+            Route("/api/admin/repos", admin_add_repo, methods=["POST"]),
+            Route(
+                "/api/admin/repos/{repo_id}/deactivate",
+                toggle(
+                    "repo_id", admin.deactivate_repo, "admin_deactivate_repo", False
+                ),
+                methods=["POST"],
+            ),
+            Route(
+                "/api/admin/repos/{repo_id}/reactivate",
+                toggle("repo_id", admin.reactivate_repo, "admin_reactivate_repo", True),
+                methods=["POST"],
+            ),
+            Route("/api/admin/boxes", admin_boxes, methods=["GET"]),
+            Route("/api/admin/boxes", admin_add_box, methods=["POST"]),
+            Route(
+                "/api/admin/boxes/{box_id}/deactivate",
+                toggle("box_id", admin.deactivate_box, "admin_deactivate_box", False),
+                methods=["POST"],
+            ),
+            Route(
+                "/api/admin/boxes/{box_id}/reactivate",
+                toggle("box_id", admin.reactivate_box, "admin_reactivate_box", True),
+                methods=["POST"],
+            ),
             Mount("/static", StaticFiles(directory=STATIC_DIR)),
         ]
     )
