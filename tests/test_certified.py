@@ -649,6 +649,249 @@ async def test_held_screening_runs_at_most_its_limit_at_once(doors, model, rules
     }
 
 
+# --- held sends cancelled before their verdict -----------------------------------
+
+
+def stored_hold() -> str:
+    """A duet letter to claude_code with its hold row, as a held send leaves it."""
+    run_admin("add-box", "duet", "--name", "Duet")
+    run_admin("set-door", "duet", "tunnel")
+    run_admin("allow-recipient", "duet", "claude_code")
+    conn = db.connect()
+    try:
+        with conn:
+            message_id = mail.send(
+                conn, "duet", to="claude_code", summary="s", parts=[{"text": "x"}]
+            )["message_id"]
+            assert screener.held(conn, message_id)
+            assert screener.hold(conn, message_id, False) is None
+    finally:
+        conn.close()
+    return message_id
+
+
+def assert_hidden(message_id: str) -> None:
+    """Assert claude_code neither lists nor reads the letter, and it is not pushed."""
+    conn = db.connect()
+    try:
+        listed = mail.check_box(conn, "claude_code", None, repo="*")
+        assert message_id not in [header["message_id"] for header in listed]
+        with pytest.raises(mail.MailError, match="message not found"):
+            mail.read(conn, "claude_code", message_id)
+    finally:
+        conn.close()
+    assert notified(message_id) == [None]
+
+
+def assert_cleaned_up(message_id: str) -> None:
+    assert screening(message_id) == ("certified", [], screener.SCREEN_FAILED, None)
+    assert certified_rows(message_id) == ["cause=unscreened rules="]
+    assert alert_rows(message_id) == ["event=certified rules="]
+    assert_hidden(message_id)
+
+
+async def cancel_held(
+    home: Path,
+    message_id: str,
+    limiter: anyio.CapacityLimiter,
+    ready: Any,
+) -> list[Any]:
+    """Run `screen_held_async`, cancel it once `ready()` is true, and return
+    what the code after the awaited call saw (nothing when it was cancelled).
+    """
+    reached: list[Any] = []
+    scope = anyio.CancelScope()
+
+    async def held_send() -> None:
+        with scope:
+            result = await screener.screen_held_async(home, message_id, limiter)
+            reached.append(result)
+
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as group:
+            group.start_soon(held_send)
+            while not await ready():
+                await anyio.sleep(0.02)
+            scope.cancel()
+    assert scope.cancelled_caught
+    return reached
+
+
+async def waiting_for_a_slot(limiter: anyio.CapacityLimiter) -> Any:
+    """Hold every token of `limiter`; return a check that a task waits on it."""
+    await limiter.acquire()
+
+    async def waiting() -> bool:
+        return limiter.statistics().tasks_waiting == 1
+
+    return waiting
+
+
+@pytest.mark.anyio
+async def test_a_held_send_cancelled_waiting_for_a_slot_is_certified(
+    postoffice_home, model, rules
+):
+    message_id = stored_hold()
+    limiter = anyio.CapacityLimiter(1)
+    waiting = await waiting_for_a_slot(limiter)
+    reached = await cancel_held(postoffice_home, message_id, limiter, waiting)
+    limiter.release()
+    assert reached == []
+    assert model.requests == []
+    assert_cleaned_up(message_id)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("late", ["clear", "flag"])
+async def test_a_held_send_cancelled_mid_screening_is_certified_and_stays_so(
+    postoffice_home, model, rules, monkeypatch, late
+):
+    message_id = stored_hold()
+    model.gate = threading.Event()
+    returned = threading.Event()
+    screen_held = screener.screen_held
+
+    def recorded(home: Path, held: str) -> Any:
+        try:
+            return screen_held(home, held)
+        finally:
+            returned.set()
+
+    monkeypatch.setattr(screener, "screen_held", recorded)
+
+    async def asked() -> bool:
+        return bool(model.requests)
+
+    reached = await cancel_held(
+        postoffice_home, message_id, anyio.CapacityLimiter(1), asked
+    )
+    assert reached == []
+    assert_cleaned_up(message_id)
+    model.answer(verdict(late, ["R1"] if late == "flag" else [], REASON))
+    model.gate.set()
+    with anyio.fail_after(10):
+        while not returned.is_set():
+            await anyio.sleep(0.02)
+    assert len(model.requests) == 1
+    assert entries("postmaster_screen", message_id) == []
+    assert_cleaned_up(message_id)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", ["released", "rejected"])
+async def test_a_letter_decided_while_waiting_gets_nothing_from_the_cleanup(
+    postoffice_home, state
+):
+    message_id = stored_hold()
+    limiter = anyio.CapacityLimiter(1)
+    waiting = await waiting_for_a_slot(limiter)
+
+    async def decided() -> bool:
+        if not await waiting():
+            return False
+        await anyio.to_thread.run_sync(decide, message_id, state)
+        return True
+
+    reached = await cancel_held(postoffice_home, message_id, limiter, decided)
+    limiter.release()
+    assert reached == []
+    assert screening(message_id)[0] == state
+    assert screening(message_id)[2] is None
+    assert certified_rows(message_id) == alert_rows(message_id) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("settled", ["clear", "certified"])
+async def test_a_screened_letter_gets_nothing_from_the_cleanup(
+    postoffice_home, settled
+):
+    message_id = stored_hold()
+    conn = db.connect()
+    try:
+        with conn:
+            if settled == "clear":
+                conn.execute(
+                    "UPDATE screenings SET status = 'clear', reason = 'Fine.'"
+                    " WHERE message_id = ?",
+                    (message_id,),
+                )
+            else:
+                conn.execute(
+                    "UPDATE screenings SET rules = '[\"R1\"]', reason = ?"
+                    " WHERE message_id = ?",
+                    (REASON, message_id),
+                )
+                screener.certify(conn, message_id, "flagged", ["R1"])
+    finally:
+        conn.close()
+    before = screening(message_id)
+    certified_before = certified_rows(message_id)
+    alerts_before = alert_rows(message_id)
+    limiter = anyio.CapacityLimiter(1)
+    waiting = await waiting_for_a_slot(limiter)
+    assert await cancel_held(postoffice_home, message_id, limiter, waiting) == []
+    limiter.release()
+    assert screening(message_id) == before
+    assert certified_rows(message_id) == certified_before
+    assert alert_rows(message_id) == alerts_before
+    assert len(certified_before) == (settled == "certified")
+
+
+@pytest.mark.anyio
+async def test_the_cleanup_hands_its_alert_in_after_the_commit(
+    postoffice_home, monkeypatch
+):
+    message_id = stored_hold()
+    seen: list[Any] = []
+
+    def recorder(alert: alerts.Alert) -> None:
+        seen.append((alert.event, screening(message_id), certified_rows(message_id)))
+
+    monkeypatch.setattr(alerts, "hand_in", recorder)
+    limiter = anyio.CapacityLimiter(1)
+    waiting = await waiting_for_a_slot(limiter)
+    assert await cancel_held(postoffice_home, message_id, limiter, waiting) == []
+    limiter.release()
+    assert seen == [
+        (
+            "certified",
+            ("certified", [], screener.SCREEN_FAILED, None),
+            ["cause=unscreened rules="],
+        )
+    ]
+
+
+def test_a_held_screening_over_a_row_with_a_reason_is_settled(
+    postoffice_home, model, rules
+):
+    message_id = stored_hold()
+    conn = db.connect()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE screenings SET reason = ? WHERE message_id = ?",
+                (screener.SCREEN_FAILED, message_id),
+            )
+        with pytest.raises(postmaster.Refused, match=postmaster.SETTLED), conn:
+            postmaster.screen(
+                conn,
+                message_id,
+                replaceable=screener.HELD_REPLACEABLE,
+                without_reason=True,
+            )
+    finally:
+        conn.close()
+    assert model.requests == []
+    assert screening(message_id) == ("certified", [], screener.SCREEN_FAILED, None)
+    assert entries("postmaster_screen", message_id) == []
+    # screen_held, as the abandoned thread runs it, writes nothing either.
+    assert screener.screen_held(postoffice_home, message_id) is None
+    assert model.requests == []
+    assert screening(message_id) == ("certified", [], screener.SCREEN_FAILED, None)
+    assert certified_rows(message_id) == alert_rows(message_id) == []
+    assert entries("postmaster_screen", message_id) == []
+
+
 # --- release and reject: admin ---------------------------------------------------
 
 
