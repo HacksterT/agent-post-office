@@ -1074,8 +1074,10 @@ def test_deactivate_troy_warns_that_the_window_cannot_send(capsys):
     assert (code, err) == (0, "")
     assert out.splitlines() == [
         "deactivated box troy",
-        "warning: the post office window can't send as troy until you run"
-        " postoffice admin reactivate-box troy",
+        (
+            "warning: the post office window can't send as troy until you run"
+            " postoffice admin reactivate-box troy"
+        ),
     ]
     assert box_active("troy") == [(0,)]
 
