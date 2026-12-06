@@ -30,8 +30,9 @@ Boxes already have an `active` column, and an inactive box's tokens get 401 and 
 | F05-S04 | Window admin API for tokens | Must-Have | completed |
 | F05-S05 | Admin page in the window | Must-Have | completed |
 | F05-S06 | An `admin` kind for mail that isn't about a repo | Should-Have | open |
+| F05-S07 | Write one letter to several boxes from the window | Should-Have | open |
 
-S01 and S02 are independent. S03 needs S01 and S02. S04 needs S03 (it reuses its guard and write path). S05 needs S03 and S04. S06 is independent but runs after S05 (both touch `window.js`). Each story file is the building agent's whole prompt.
+S01 and S02 are independent. S03 needs S01 and S02. S04 needs S03 (it reuses its guard and write path). S05 needs S03 and S04. S06 is independent but runs after S05 (both touch `window.js`). S07 runs after S06 for the same reason. Each story file is the building agent's whole prompt.
 
 ## Non-Goals
 
