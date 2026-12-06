@@ -151,6 +151,22 @@ def test_index_html_has_the_admin_page():
         assert f'<label for="{control}">' in html, control
 
 
+def test_admin_boxes_table_shows_the_door_read_only():
+    html = _read("index.html")
+    headers = re.findall(
+        r'<th scope="col">([^<]+)</th>', html[html.index('id="boxes-title"') :]
+    )
+    assert headers[:5] == ["Id", "Name", "Status", "Door", "Live credentials"]
+    row = _function_body(_read("window.js"), "boxRow")
+    status = row.index("addCell(row, statusWord(active));")
+    door = row.index("addCell(row, asText(box.door));")
+    assert status < door < row.index("addCell(row, asText(box.live_credentials));")
+    assert "innerHTML" not in row
+    javascript = _read("window.js")
+    assert "/door" not in javascript
+    assert "allowed_recipients" not in javascript
+
+
 def test_window_js_handles_repo_required():
     javascript = _read("window.js")
     assert "Array.isArray(answer.repos)" in javascript

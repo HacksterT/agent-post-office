@@ -151,6 +151,61 @@ def reactivate_box(conn: sqlite3.Connection, box_id: str) -> None:
     conn.execute("UPDATE boxes SET active = 1 WHERE box_id = ?", (box_id,))
 
 
+def _box_door(conn: sqlite3.Connection, box_id: str) -> str:
+    """Return the door of `box_id`; refuse an id with no row."""
+    door = auth.box_door(conn, box_id)
+    if door is None:
+        raise Refused(f"no such box: {box_id}")
+    return door
+
+
+def set_door(conn: sqlite3.Connection, box_id: str, door: str) -> None:
+    """Move a box to the `internal` or `tunnel` door. Its credentials stay."""
+    current = _box_door(conn, box_id)
+    if door not in auth.DOORS:
+        raise Refused("door must be internal or tunnel")
+    # The window sends as troy through the internal listener.
+    if box_id == "troy" and door == "tunnel":
+        raise Refused(
+            "troy stays on the internal door: the window sends as troy through"
+            " the local server"
+        )
+    if current == door:
+        raise Refused(f"box {box_id} already has door {door}")
+    conn.execute("UPDATE boxes SET door = ? WHERE box_id = ?", (door, box_id))
+
+
+def _recipient_listed(conn: sqlite3.Connection, box_id: str, recipient: str) -> bool:
+    """Return whether the pair is listed; refuse an unknown box or recipient."""
+    _box_door(conn, box_id)
+    _box_door(conn, recipient)
+    row = conn.execute(
+        "SELECT 1 FROM allowed_recipients WHERE box_id = ? AND recipient_box = ?",
+        (box_id, recipient),
+    ).fetchone()
+    return row is not None
+
+
+def allow_recipient(conn: sqlite3.Connection, box_id: str, recipient: str) -> None:
+    """Add `recipient` to the boxes `box_id` may write to on the tunnel door."""
+    if _recipient_listed(conn, box_id, recipient):
+        raise Refused(f"{recipient} is already an allowed recipient of {box_id}")
+    conn.execute(
+        "INSERT INTO allowed_recipients (box_id, recipient_box) VALUES (?, ?)",
+        (box_id, recipient),
+    )
+
+
+def disallow_recipient(conn: sqlite3.Connection, box_id: str, recipient: str) -> None:
+    """Remove `recipient` from the boxes `box_id` may write to on the tunnel door."""
+    if not _recipient_listed(conn, box_id, recipient):
+        raise Refused(f"{recipient} is not an allowed recipient of {box_id}")
+    conn.execute(
+        "DELETE FROM allowed_recipients WHERE box_id = ? AND recipient_box = ?",
+        (box_id, recipient),
+    )
+
+
 @dataclass(frozen=True)
 class RepoInfo:
     repo_id: str
@@ -174,17 +229,18 @@ class BoxInfo:
     display_name: str
     active: bool
     live_credentials: int
+    door: str
 
 
 def list_boxes(conn: sqlite3.Connection) -> list[BoxInfo]:
-    """Every box, inactive ones included, by id, with its unrevoked credentials."""
+    """Every box, inactive ones included, by id, with its credentials and door."""
     rows = conn.execute(
-        "SELECT b.box_id, b.display_name, b.active, COUNT(c.token_hash)"
+        "SELECT b.box_id, b.display_name, b.active, COUNT(c.token_hash), b.door"
         " FROM boxes b LEFT JOIN credentials c"
         " ON c.box_id = b.box_id AND c.revoked_at IS NULL"
         " GROUP BY b.box_id ORDER BY b.box_id"
     ).fetchall()
-    return [BoxInfo(row[0], row[1], bool(row[2]), row[3]) for row in rows]
+    return [BoxInfo(row[0], row[1], bool(row[2]), row[3], row[4]) for row in rows]
 
 
 @dataclass(frozen=True)

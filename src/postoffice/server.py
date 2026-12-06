@@ -6,9 +6,15 @@ an MCP session another box opened is refused there too. Tools are thin: they
 read the caller from `context`, call `mail`, write one audit row and commit.
 A send, ack or put_file rejected for a secret pattern writes a
 `<tool>_rejected` row instead, coalesced per box, action and pattern (see
-record_rejection in create_app). After a send commits, its deliveries'
+record_rejection in create_app), and a send a tunnel box makes against a
+layer 1 rule likewise, per rule. After a send commits, its deliveries'
 headers are published to the app's `events.Hub`, which pushes them to the
 matching `/events` streams.
+
+Each app listens on one door, `internal` or `tunnel`: a token works only on
+the listener whose door its box's stored door names. Each app keeps its own
+hub, so a send through one listener is pushed live only to that listener's
+streams; the other's streams get it by replay when they reconnect.
 """
 
 import sqlite3
@@ -204,6 +210,12 @@ class AuthMiddleware:
     were before that request. A restart drops any pending count. A valid token
     binds the caller and current repo to the request's scope.
 
+    The middleware holds the listener's door. A live token whose box's stored
+    door, read in the same transaction as the token lookup, is the other one
+    is a failed authentication like an unknown token: the same 401, and an
+    `auth_fail` row under the same limits whose detail adds `door=<the box's
+    door>` after the hash prefix.
+
     Each MCP session is bound, in memory, to the box whose request opened it.
     An authenticated request carrying the `mcp-session-id` of a session bound
     to another box gets 403 and never reaches the SDK; any valid token of the
@@ -212,10 +224,15 @@ class AuthMiddleware:
     """
 
     def __init__(
-        self, app: ASGIApp, home: Path, clock: Callable[[], float] = time.monotonic
+        self,
+        app: ASGIApp,
+        home: Path,
+        door: str,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.app = app
         self.home = home
+        self.door = door
         self.clock = clock
         self.session_owners: dict[bytes, str] = {}
         # Hash prefix -> (clock time of its last auth_fail row, failures
@@ -290,16 +307,17 @@ class AuthMiddleware:
         try:
             with conn:
                 box_id = auth.resolve_caller(conn, token)
-                if box_id is None:
+                door = None if box_id is None else auth.box_door(conn, box_id)
+                if box_id is None or door != self.door:
                     prefix = auth.hash_token(token)[: auth.MIN_PREFIX_LEN]
-                    self.record_auth_fail(conn, prefix)
+                    self.record_auth_fail(conn, prefix, door)
                     return None
                 repo_id = mail.resolve_repo(
                     conn,
                     header_text(scope, REPO_PATH_HEADER),
                     header_text(scope, REPO_REMOTE_HEADER),
                 )
-            return context.Identity(box_id, repo_id, auth.hash_token(token))
+            return context.Identity(box_id, repo_id, auth.hash_token(token), self.door)
         except BaseException:
             # The transaction rolled back, so drop what record_auth_fail counted.
             (
@@ -312,8 +330,13 @@ class AuthMiddleware:
         finally:
             conn.close()
 
-    def record_auth_fail(self, conn: sqlite3.Connection, prefix: str) -> None:
+    def record_auth_fail(
+        self, conn: sqlite3.Connection, prefix: str, door: str | None = None
+    ) -> None:
         """Write an `auth_fail` row for `prefix`, or count it if one is recent.
+
+        `door` is the box's door when a live token came to the other
+        listener; the row's detail then names it after the prefix.
 
         A failure that would write a row once AUTH_FAIL_MAX_ROWS rows have been
         written in the current global window is counted instead. The first
@@ -344,13 +367,14 @@ class AuthMiddleware:
         if self.auth_fail_rows >= AUTH_FAIL_MAX_ROWS:
             self.auth_fail_over_cap += 1
             return
+        detail = f"hash={prefix}"
+        if door is not None:
+            detail += f" door={door}"
         if tracked is not None:
             del self.auth_fails[prefix]
-            detail = f"hash={prefix}"
             if suppressed:
                 detail += f" suppressed={suppressed}"
         else:
-            detail = f"hash={prefix}"
             while len(self.auth_fails) >= AUTH_FAIL_MAX_PREFIXES:
                 del self.auth_fails[next(iter(self.auth_fails))]
         audit.record(conn, None, "auth_fail", detail=detail)
@@ -358,11 +382,19 @@ class AuthMiddleware:
         self.auth_fails[prefix] = (now, 0)
 
 
-def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIApp:
+def create_app(
+    home: Path,
+    clock: Callable[[], float] = time.monotonic,
+    *,
+    door: str = "internal",
+) -> ASGIApp:
     """Return the post office ASGI app, backed by the store in `home`.
 
-    `clock` times the coalescing of rejection audit rows.
+    `clock` times the coalescing of rejection audit rows. `door` is the
+    listener's door: only tokens of boxes on that door are served.
     """
+    if door not in auth.DOORS:
+        raise ValueError(f"door must be one of {', '.join(auth.DOORS)}")
     server = PostOfficeMCP(
         "postoffice",
         instructions=INSTRUCTIONS,
@@ -403,14 +435,15 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         finally:
             conn.close()
 
-    # (box, action, pattern) -> (clock time of its last rejection row,
-    # rejections suppressed since).
+    # (box, action, reason) -> (clock time of its last rejection row,
+    # rejections suppressed since). The reason is `pattern=<p>` or `rule=<r>`.
     rejections: dict[tuple[str, str, str], tuple[float, int]] = {}
 
-    def record_rejection(action: str, pattern: str) -> None:
-        """Commit an `action` audit row (a rejection) naming the secret pattern.
+    def record_rejection(action: str, key: str, value: str) -> None:
+        """Commit an `action` audit row (a rejection) with detail `<key>=<value>`.
 
-        The first rejection for a box, action and pattern writes a row.
+        `key` is `pattern` for a secret pattern and `rule` for a tunnel rule.
+        The first rejection for a box, action and reason writes a row.
         Repeats within REJECTION_WINDOW_SECONDS of that row write nothing and
         are counted in memory; the next row for the group after the window
         carries the count as `suppressed=<n>`. The group's entry is reset
@@ -418,14 +451,14 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         rejection to be written.
         """
         caller = context.current_caller()
-        key = (caller, action, pattern)
+        detail = f"{key}={value}"
+        group = (caller, action, detail)
         now = clock()
-        detail = f"pattern={pattern}"
-        tracked = rejections.get(key)
+        tracked = rejections.get(group)
         if tracked is not None:
             last_written, suppressed = tracked
             if now - last_written < REJECTION_WINDOW_SECONDS:
-                rejections[key] = (last_written, suppressed + 1)
+                rejections[group] = (last_written, suppressed + 1)
                 return
             if suppressed:
                 detail += f" suppressed={suppressed}"
@@ -435,7 +468,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
                 audit.record(conn, caller, action, detail=detail)
         finally:
             conn.close()
-        rejections[key] = (now, 0)
+        rejections[group] = (now, 0)
 
     @server.tool(annotations=READ_ONLY)
     def whoami() -> WhoAmI:
@@ -485,7 +518,9 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
         Reply with `in_reply_to` to stay in its thread. A task's `task_id` is
         its message id; replies inherit it and may set `task_state`. Content
         matching a secret pattern is rejected. At most 64 KB of summary plus
-        parts.
+        parts. A box on the tunnel door may write only to its allowed
+        recipients, only notes and tasks, at most 32 KiB of text, and files
+        only of `text/*` or `application/json` up to 1 MiB each.
         """
         caller = context.current_caller()
         published: list[mail.DeliveryEvent] = []
@@ -505,13 +540,26 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
                 response_expected=response_expected,
                 task_state=task_state,
             )
-            published.extend(mail.message_events(conn, result["message_id"]))
+            message_id = result["message_id"]
+            counts = mail.over_limit(conn, caller, message_id)
+            if counts is not None:
+                audit.record(
+                    conn,
+                    caller,
+                    "tunnel_over_limit",
+                    message_id=message_id,
+                    detail=f"hour={counts[0]} day={counts[1]}",
+                )
+            published.extend(mail.message_events(conn, message_id))
             return result
 
         try:
             result = call("send", deliver, message_id=lambda sent: sent["message_id"])
         except mail.SecretFound as found:
-            record_rejection("send_rejected", found.pattern)
+            record_rejection("send_rejected", "pattern", found.pattern)
+            raise
+        except mail.TunnelRefused as refused:
+            record_rejection("send_rejected", "rule", refused.rule)
             raise
         # Only after the commit: a stream never sees a send that rolled back.
         hub.publish(published)
@@ -582,7 +630,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
                 detail=note,
             )
         except mail.SecretFound as found:
-            record_rejection("ack_rejected", found.pattern)
+            record_rejection("ack_rejected", "pattern", found.pattern)
             raise
 
     @server.tool(annotations=READ_ONLY)
@@ -633,7 +681,7 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
                 "put_file", stored, detail=lambda result: f"blob={result['blob_id']}"
             )
         except mail.SecretFound as found:
-            record_rejection("put_file_rejected", found.pattern)
+            record_rejection("put_file_rejected", "pattern", found.pattern)
             raise
 
     @server.tool(annotations=READ_ONLY)
@@ -667,4 +715,4 @@ def create_app(home: Path, clock: Callable[[], float] = time.monotonic) -> ASGIA
 
         return call("get_file", fetched, detail=f"blob={blob_id}")
 
-    return AuthMiddleware(server.streamable_http_app(), home)
+    return AuthMiddleware(server.streamable_http_app(), home, door)

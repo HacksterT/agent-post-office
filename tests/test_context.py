@@ -3,7 +3,7 @@ from postoffice import context
 
 def test_identity_repr_leaves_out_the_token_hash():
     token_hash = "ab" * 32
-    identity = context.Identity("claude_code", "repo-a", token_hash)
+    identity = context.Identity("claude_code", "repo-a", token_hash, "internal")
     for shown in (repr(identity), str(identity)):
         assert token_hash not in shown
         assert token_hash[:8] not in shown

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from postoffice import config
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Boxes present in every new store (Phase 1).
 SEED_SQL = """
@@ -27,6 +27,9 @@ INSERT OR IGNORE INTO blob_uploads (blob_id, box_id, filename, media_type, creat
 
 # Version 3: repos gain the active flag; every existing repo stays active.
 REPOS_ACTIVE_SQL = "ALTER TABLE repos ADD COLUMN active INTEGER NOT NULL DEFAULT 1"
+
+# Version 5: boxes gain the door; every existing box is internal.
+BOXES_DOOR_SQL = "ALTER TABLE boxes ADD COLUMN door TEXT NOT NULL DEFAULT 'internal'"
 
 
 def utc_now() -> str:
@@ -61,8 +64,10 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     already has one; that check runs under the BEGIN IMMEDIATE write lock, so
     two processes upgrading the same store both succeed. A store below
     version 4 gains the screenings table from the schema itself, its other
-    rows unchanged. All of these run in the same transaction that sets
-    user_version.
+    rows unchanged. A store below version 5 gets the boxes.door column, every
+    box internal, unless it already has one, checked under the same lock as
+    repos.active, and the empty allowed_recipients table from the schema. All
+    of these run in the same transaction that sets user_version.
     """
     home = Path(home) if home is not None else config.data_home()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -85,6 +90,8 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         conn.executescript(f"BEGIN IMMEDIATE;\n{schema}\n{seed}\n{uploads}\n")
         if version < 3 and not _has_column(conn, "repos", "active"):
             conn.execute(REPOS_ACTIVE_SQL)
+        if version < 5 and not _has_column(conn, "boxes", "door"):
+            conn.execute(BOXES_DOOR_SQL)
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         conn.commit()
         _chmod_journal(path)

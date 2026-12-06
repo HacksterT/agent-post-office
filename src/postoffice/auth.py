@@ -15,6 +15,8 @@ from postoffice import db, ids
 TOKEN_PREFIX = "po_"
 MIN_PREFIX_LEN = 8
 HEX_PATTERN = re.compile(r"[0-9a-f]+")
+# A box's door is the one listener (`postoffice serve --door`) its tokens work on.
+DOORS = ("internal", "tunnel")
 
 
 class AuthError(Exception):
@@ -83,16 +85,24 @@ def revoke(conn: sqlite3.Connection, token_hash_prefix: str) -> tuple[str, str]:
     return box_id, token_hash[:MIN_PREFIX_LEN]
 
 
-def credential_live(conn: sqlite3.Connection, token_hash: str) -> bool:
-    """Return whether the credential with this hash is unrevoked and its box active.
+def box_door(conn: sqlite3.Connection, box_id: str) -> str | None:
+    """Return the stored door of `box_id`, or None for an unknown box."""
+    row = conn.execute("SELECT door FROM boxes WHERE box_id = ?", (box_id,)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def credential_live(conn: sqlite3.Connection, token_hash: str, door: str) -> bool:
+    """Return whether the credential is unrevoked and its box active and on `door`.
 
     For a long-lived request authenticated once: `/events` asks again before
-    each event and heartbeat, so a revoke or deactivation cuts it off.
+    each event and heartbeat, so a revoke, a deactivation or a move of the box
+    to the other door cuts it off. `door` is the listener's.
     """
     row = conn.execute(
         "SELECT 1 FROM credentials c JOIN boxes b ON b.box_id = c.box_id"
-        " WHERE c.token_hash = ? AND c.revoked_at IS NULL AND b.active = 1",
-        (token_hash,),
+        " WHERE c.token_hash = ? AND c.revoked_at IS NULL AND b.active = 1"
+        " AND b.door = ?",
+        (token_hash, door),
     ).fetchone()
     return row is not None
 
