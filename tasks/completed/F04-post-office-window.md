@@ -1,7 +1,7 @@
 ---
 type: prd
 feature: F04
-status: draft
+status: completed
 created: 2026-12-04
 priority: high
 ---
@@ -28,9 +28,9 @@ Every message body is untrusted text, possibly written by an agent that read a p
 
 | ID | Title | Priority | Status |
 |----|-------|----------|--------|
-| F04-S01 | Window server: loopback, launch key, read-only mail API | Must-Have | Backlog |
-| F04-S02 | The window page: box columns, envelopes, letter modal | Must-Have | Backlog |
-| F04-S03 | Write and reply as troy from the window | Should-Have | Backlog |
+| F04-S01 | Window server: loopback, launch key, read-only mail API | Must-Have | completed |
+| F04-S02 | The window page: box columns, envelopes, letter modal | Must-Have | completed |
+| F04-S03 | Write and reply as troy from the window | Should-Have | completed |
 
 ## Agent handoff
 

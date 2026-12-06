@@ -141,6 +141,14 @@ the tokens; no code reads it. Each new box gets its own
 admin tokens` lists credentials by hash prefix, and `postoffice admin revoke
 <hash-prefix>` revokes one.
 
+Issuing a new token never revokes the old one. When you issue `troy` a new
+Keychain token while an earlier troy credential is still live, the command
+says so: find the old one with `postoffice admin tokens` and revoke it. The
+Keychain write has 30 seconds to finish; if it takes longer (a locked
+Keychain waiting on a prompt, for example) the new credential is revoked and
+the command says the Keychain write failed, so unlock the Keychain and run it
+again.
+
 A box whose agent runs headless, in a shell that can't use the login
 Keychain (`security` fails there with `Device not configured`), gets a token
 file instead:
@@ -161,14 +169,29 @@ tokens` and `postoffice admin revoke <hash-prefix>`.
 ### Register repos
 
 Register every repo that Claude Code should receive mail in. The shell
-expands `~` to an absolute path, which is what `add-repo` needs:
+expands `~` to an absolute path, which is what `add-repo` needs. Give only
+the path, and the id comes from the folder name (lowercased) and the remote
+from the folder's `origin`:
 
 ```bash
-postoffice admin add-repo <repo_id> --path ~/Projects/<repo>
+postoffice admin add-repo --path ~/Projects/<repo>
 postoffice admin repos
 ```
 
-`repos` lists each registered repo with its path.
+Give an id first (`add-repo <repo_id> --path ...`) only when you want a
+different one. `repos` lists every repo with its path and a status column.
+A repo you stop using is deactivated, never removed, so its mail stays:
+`postoffice admin deactivate-repo <repo_id>`, and `reactivate-repo` to bring
+it back. Boxes work the same way with `deactivate-box` and `reactivate-box`.
+
+### Or do all of this from the window
+
+Everything in this section except the `.env` record can also be done from
+the window's Admin page (section 6): add, deactivate and reactivate repos
+and boxes, and issue, list and revoke tokens. A token issued there goes only
+to the Keychain and/or the token file and is never shown. Use the CLI for
+the first `troy` token, since the window needs it to send, and for
+`--env-file`, which the window doesn't offer.
 
 ## 4. Wire Claude Code
 
@@ -353,7 +376,39 @@ session. `window-stop.sh` stops the window and leaves the server running.
 The window logs to `~/PostOffice/window.log`. To start and stop the window
 by double-click, put a `.command` file that calls the script on your Desktop.
 
-## 7. Troubleshooting
+**Writing letters.** "Write a letter" on the plate opens the compose form:
+To (tick one box or several; each gets its own copy), Repo, Kind, Summary
+and Body. Kind is `note`, `task` or `admin`. Use `admin` for mail about the
+post office itself or anything not tied to a repo: it takes no repo, so the
+Repo list is disabled while it is chosen, and every session of the box sees
+it. "Reply" in a letter ticks only the sender.
+
+**Admin page.** The Admin button on the plate opens `/admin`, with three
+sections: Repos (add by path, deactivate, reactivate), Boxes (add,
+deactivate, reactivate; `troy` can't be deactivated here) and Tokens (issue
+to the Keychain and/or the token file, list, revoke). Deactivating a box and
+revoking a token ask you to confirm first. "Back to the counter" returns to
+the mail, with any change applied.
+
+## 7. Teach each agent the postoffice skill
+
+The server tells every agent what its tools do, but each agent also needs
+to know when to check its mail and how to treat what it finds. That is the
+`postoffice` skill, kept with your other agent skills and installed by hand
+per agent, with the agent's own box id filled in. Its install notes list
+each agent, its box and where the skill goes. Install it for one agent at a
+time and retire that agent's old file-based mail skill in the same step, so
+no agent is left with two ways to get mail.
+
+The trigger word is **postoffice**: "check the postoffice", "send this to
+hermes through the postoffice". "post office" and "agent mail" work too.
+"email" never does: it means an agent's own external email account (GrokBot
+has one), which you ask about separately ("check your email").
+
+After installing it, start a new session and say "check the postoffice". The
+first line of the answer names the skill version and the agent's box.
+
+## 8. Troubleshooting
 
 **Check the shim with `whoami`.** In a Claude Code session, ask Claude to
 call the postoffice `whoami` tool. It returns your box and the repo of the
