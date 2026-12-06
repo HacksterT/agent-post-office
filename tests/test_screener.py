@@ -17,7 +17,7 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from postoffice import db, mail, postmaster, server, window
+from postoffice import db, mail, postmaster, screener, server, window
 from tests import test_postmaster
 from tests.helpers import audit_entries, call, free_port, issue, mcp_session, serve
 from tests.helpers import send as send_direct
@@ -265,15 +265,24 @@ async def test_agents_see_nothing_of_the_screening(url, model, rules, monkeypatc
         assert text not in dumped
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "error", [RuntimeError("boom"), postmaster.Refused(postmaster.SETTLED)]
-)
-async def test_one_bad_letter_does_not_stop_the_worker(
-    model, rules, monkeypatch, postoffice_home, error
-):
-    bad = queue_letter(to="claude_code", summary="bad")
-    good = queue_letter(to="claude_code", summary="good")
+SETTLED_DETAIL = "status=unscreened rules= latency_ms=0 rules_sha256=none"
+
+
+def full_screening(message_id: str) -> Any:
+    """Return every screenings column of the letter's row."""
+    conn = db.connect()
+    try:
+        return conn.execute(
+            "SELECT * FROM screenings WHERE message_id = ?", (message_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+
+
+def fail_screening(
+    monkeypatch: pytest.MonkeyPatch, bad: str, error: Exception
+) -> list[str]:
+    """Make `postmaster.screen` raise `error` for `bad`; return the ids called."""
     original = postmaster.screen
     calls: list[str] = []
 
@@ -284,16 +293,112 @@ async def test_one_bad_letter_does_not_stop_the_worker(
         return original(conn, message_id, home)
 
     monkeypatch.setattr(postmaster, "screen", screen)
+    return calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error", [RuntimeError("boom"), postmaster.Refused(postmaster.SETTLED)]
+)
+async def test_one_bad_letter_does_not_stop_the_worker(
+    model, rules, monkeypatch, postoffice_home, error
+):
+    bad = queue_letter(to="claude_code", summary="bad")
+    good = queue_letter(to="claude_code", summary="good")
+    calls = fail_screening(monkeypatch, bad, error)
     with serve(server.create_app(postoffice_home)) as base:
         assert (await wait_screened(good))[0] == "clear"
-        assert screening(bad) == ("queued", None, None)
+        assert await wait_screened(bad) == (
+            "unscreened",
+            "[]",
+            screener.SCREEN_FAILED,
+        )
         async with httpx.AsyncClient() as client:
             health = await client.get(f"{base}/healthz")
         assert health.json() == {"ok": True}
-        # A later send wakes the worker, which skips the bad letter this run.
+        # A later send wakes the worker, which never selects the settled letter.
         later = await send_as(base, "troy", {"to": "claude_code", "summary": "later"})
         await wait_screened(later)
     assert calls == [bad, good, later]
+    row = full_screening(bad)
+    assert row[:6] == (bad, "unscreened", "[]", "screening failed", None, None)
+    assert row[6] is not None
+    assert entries("postmaster_screen", bad) == [
+        (None, "postmaster_screen", bad, SETTLED_DETAIL)
+    ]
+    assert entries("postmaster_alert", bad) == []
+    assert all("boom" not in str(item) for item in audit_entries())
+    assert "boom" not in str(row)
+
+
+@pytest.mark.anyio
+async def test_a_settled_letter_is_not_screened_after_a_restart(
+    model, rules, monkeypatch, postoffice_home
+):
+    bad = queue_letter(to="claude_code", summary="bad")
+    calls = fail_screening(monkeypatch, bad, RuntimeError("boom"))
+    with serve(server.create_app(postoffice_home)):
+        assert (await wait_screened(bad))[0] == "unscreened"
+    assert calls == [bad]
+    later = queue_letter(to="claude_code", summary="after the restart")
+    with serve(server.create_app(postoffice_home)):
+        assert (await wait_screened(later))[0] == "clear"
+    assert calls == [bad, later]
+    assert screening(bad) == ("unscreened", "[]", screener.SCREEN_FAILED)
+    assert len(entries("postmaster_screen", bad)) == 1
+
+
+@pytest.mark.anyio
+async def test_a_row_settled_elsewhere_is_left_alone(
+    model, rules, monkeypatch, postoffice_home
+):
+    bad = queue_letter(to="claude_code", summary="certified meanwhile")
+    good = queue_letter(to="claude_code", summary="good")
+    original = postmaster.screen
+
+    def screen(conn: Any, message_id: str, home: Path | None = None) -> Any:
+        if message_id == bad:
+            other = db.connect()
+            try:
+                with other:
+                    other.execute(
+                        "UPDATE screenings SET status = 'certified'"
+                        " WHERE message_id = ?",
+                        (message_id,),
+                    )
+            finally:
+                other.close()
+            raise postmaster.Refused(postmaster.SETTLED)
+        return original(conn, message_id, home)
+
+    monkeypatch.setattr(postmaster, "screen", screen)
+    with serve(server.create_app(postoffice_home)):
+        assert (await wait_screened(good))[0] == "clear"
+    assert screening(bad) == ("certified", None, None)
+    assert entries("postmaster_screen", bad) == []
+    assert entries("postmaster_alert", bad) == []
+
+
+@pytest.mark.anyio
+async def test_a_failed_settle_falls_back_to_skipping(
+    model, rules, monkeypatch, postoffice_home
+):
+    bad = queue_letter(to="claude_code", summary="bad")
+    good = queue_letter(to="claude_code", summary="good")
+    calls = fail_screening(monkeypatch, bad, RuntimeError("boom"))
+    settles: list[str] = []
+
+    def settle_failed(conn: Any, message_id: str) -> None:
+        settles.append(message_id)
+        raise RuntimeError("settle failed")
+
+    monkeypatch.setattr(screener, "settle_failed", settle_failed)
+    with serve(server.create_app(postoffice_home)) as base:
+        assert (await wait_screened(good))[0] == "clear"
+        later = await send_as(base, "troy", {"to": "claude_code", "summary": "later"})
+        await wait_screened(later)
+    assert calls == [bad, good, later]
+    assert settles == [bad]
     assert screening(bad) == ("queued", None, None)
     assert entries("postmaster_screen", bad) == []
 

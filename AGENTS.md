@@ -631,9 +631,16 @@ box, the message id and detail `rules=<ids>`, never the reason or any
 content. An `unscreened` verdict is final: the worker never selects it
 again and nothing retries it. While the postmaster is off the worker
 screens nothing and leaves queued rows queued. A letter whose screening
-raises (a `Refused` or any other error) is rolled back and skipped until the
-server restarts; nothing ends the worker or the server, and it logs and
-prints nothing. Agents never see a screening: `check_box`, `read`,
+raises (a `Refused` or any other error) is rolled back, then settled in its
+own transaction as `unscreened` with rules `[]`, the fixed reason
+`screening failed` (never the error's text), no model or rules hash, and one
+`postmaster_screen` audit row with no box and detail `status=unscreened
+rules= latency_ms=0 rules_sha256=none`; it gets no `postmaster_alert` and,
+like any `unscreened` letter, is never selected again. A row that is no
+longer `queued` by then is left alone with no audit row. Only when that
+settle write fails is the letter rolled back and skipped until the server
+restarts, staying `queued`. Nothing ends the worker or the server, and it
+logs and prints nothing. Agents never see a screening: `check_box`, `read`,
 `get_thread`, `get_file`, `whoami`, `/events` and the SessionStart hook are
 unchanged.
 
