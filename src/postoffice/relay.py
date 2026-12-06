@@ -5,20 +5,25 @@ GrokBot (a routine webhook with a bearer key) and Hermes (a gateway route
 signed with HMAC). It follows the server's `GET /events` stream as one box,
 through the shim's `follow_events` and its backoff, and POSTs one
 header-only JSON event per new letter to the webhook named in the secret
-file. It sends no repo headers, so it follows only the box's untagged mail.
+file. It follows the box's untagged mail on one stream with no repo headers
+and, for each `--repo` folder, that repo's tagged mail on one more stream
+carrying the shim's repo headers for the folder. All streams share one
+dedup and one collapse window.
 
 Start-up refuses, each with one fixed line on stderr and exit 2: the `troy`
 box; a `--server` other than the configured URL; a configured URL off this
-machine; an unusable secret file; a secret file with the wrong shape or a
-refused webhook URL; and no token. Nothing is read or connected past the
-first refusal.
+machine; a `--repo` that is not absolute, a `--repo` folder named twice, or
+more than `MAX_REPOS` of them; an unusable secret file; a secret file with
+the wrong shape or a refused webhook URL; and no token. Nothing is read or
+connected past the first refusal.
 
 The first new letter with no window open is POSTed at once and opens a
 `WINDOW_SECONDS` window; letters inside it are held, and when it ends the
 latest held one is POSTed with the number held as `count`. A failed POST is
 retried after each of `RETRY_DELAYS_SECONDS`, then dropped; the letter stays
-in the box. Stderr gets one fixed line per state change and never the
-webhook URL, the key, the secret file path, the token or the server URL;
+in the box. Stderr gets one fixed line per state change (`connected` once
+every stream is open, `stream lost` when one of them drops) and never a repo
+path, the webhook URL, the key, the secret file path, the token or the server URL;
 stdout stays empty. The relay reads no `.env` and no data home, makes no
 tool call, and never exits on its own once started.
 """
@@ -51,6 +56,8 @@ MESSAGE_IDS_MAX = 50
 WEBHOOK_TIMEOUT_SECONDS = 10
 RETRY_DELAYS_SECONDS = (5, 20)
 SECRET_FILE_MAX_BYTES = 4096
+# The server's 16 streams per box, less the relay's own untagged stream.
+MAX_REPOS = 15
 # How often held letters are checked for a window that has ended.
 TICK_SECONDS = 0.5
 AUTH_SCHEMES = ("bearer", "hmac-v2")
@@ -330,6 +337,28 @@ async def deliver(webhook: Webhook, box: str, post: Post) -> None:
     say("webhook event dropped")
 
 
+class Streams:
+    """Counts open streams so stderr gets one line per change of the whole relay.
+
+    `connected` is printed when every stream is open, and `stream lost` when
+    one that opened ends while every stream was open.
+    """
+
+    def __init__(self, total: int):
+        self.total = total
+        self.open = 0
+
+    def opened(self) -> None:
+        self.open += 1
+        if self.open == self.total:
+            say("connected")
+
+    def ended(self) -> None:
+        if self.open == self.total:
+            say("stream lost")
+        self.open -= 1
+
+
 class Relay:
     """One relay's state: the collapse window and the queue of due POSTs."""
 
@@ -365,24 +394,31 @@ class Relay:
         async for post in self.inbox:
             await deliver(self.webhook, self.box, post)
 
-    async def run(self, events_url: str, headers: dict[str, str]) -> None:
-        """Follow `/events` and relay its letters, until cancelled."""
+    async def run(self, events_url: str, header_sets: list[dict[str, str]]) -> None:
+        """Follow one `/events` stream per header set and relay letters, until cancelled."""
+        streams = Streams(len(header_sets))
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(self.send_all)
             tasks.start_soon(self.tick)
-            await shim.follow_events(
-                events_url,
-                headers,
-                self.on_data,
-                on_open=lambda: say("connected"),
-                on_end=lambda: say("stream lost"),
-            )
+            for headers in header_sets:
+                tasks.start_soon(
+                    shim.follow_events,
+                    events_url,
+                    headers,
+                    self.on_data,
+                    streams.opened,
+                    streams.ended,
+                )
 
 
-def start(server: str | None, secret_file: str) -> tuple[str, dict[str, str], Webhook]:
-    """Run the start-up checks in order; return the events URL, headers and webhook.
+def start(
+    server: str | None, secret_file: str, repos: list[str]
+) -> tuple[str, list[dict[str, str]], Webhook]:
+    """Run the start-up checks in order; return the events URL, header sets and webhook.
 
-    Raises Failed with the fixed text of the first check that fails.
+    The first header set has no repo headers; each `--repo` path in `repos`
+    adds one with the shim's repo headers for that folder. Raises Failed
+    with the fixed text of the first check that fails.
     """
     # The relay never relays troy's mail.
     if token.box_id() == "troy":
@@ -392,6 +428,15 @@ def start(server: str | None, secret_file: str) -> tuple[str, dict[str, str], We
         raise Failed("refusing --server: it is not the configured server URL")
     if not client.loopback(url):
         raise Failed("refusing to send the token to a server off this machine")
+    if not all(os.path.isabs(path) for path in repos):
+        raise Failed("--repo must be an absolute path")
+    if len({os.path.normpath(path) for path in repos}) < len(repos):
+        raise Failed("--repo names the same folder twice")
+    if len(repos) > MAX_REPOS:
+        raise Failed(
+            f"at most {MAX_REPOS} --repo folders: the server allows"
+            f" {MAX_REPOS + 1} streams per box"
+        )
     webhook = parse_secret(read_secret_file(secret_file))
     token_value = token.load_token()
     if token_value is None:
@@ -400,7 +445,11 @@ def start(server: str | None, secret_file: str) -> tuple[str, dict[str, str], We
             f" postoffice admin issue-token {token.box_id()} --keychain)"
         )
     events_url = urljoin(shim.strip_userinfo(url), "events")
-    return events_url, {"Authorization": f"Bearer {token_value}"}, webhook
+    bearer = {"Authorization": f"Bearer {token_value}"}
+    header_sets = [bearer]
+    for path in repos:
+        header_sets.append({**bearer, **shim.detect_repo(path)[1]})
+    return events_url, header_sets, webhook
 
 
 def main(args: argparse.Namespace) -> int:
@@ -409,10 +458,12 @@ def main(args: argparse.Namespace) -> int:
     # reach stderr.
     logging.disable(logging.CRITICAL)
     try:
-        events_url, headers, webhook = start(args.server, args.secret_file)
+        events_url, header_sets, webhook = start(
+            args.server, args.secret_file, args.repo
+        )
     except Failed as failure:
         say(str(failure))
         return 2
     relay = Relay(webhook, token.box_id())
-    anyio.run(relay.run, events_url, headers)
+    anyio.run(relay.run, events_url, header_sets)
     return 0
