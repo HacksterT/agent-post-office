@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-05
 priority: nice-to-have
 ---
@@ -18,13 +18,13 @@ priority: nice-to-have
 
 ## Acceptance Criteria
 
-- [ ] A letter whose `task_state` is null has no `Task state` label in the letter modal.
-- [ ] A letter with a `task_state` still shows it.
+- [x] A letter whose `task_state` is null has no `Task state` label in the letter modal.
+- [x] A letter with a `task_state` still shows it.
 
 ## Tasks
 
-- [ ] Make the `Task state` `addField` call conditional on a non-null `task_state`.
-- [ ] Add or update a window static test for both cases.
+- [x] Make the `Task state` `addField` call conditional on a non-null `task_state`.
+- [x] Add or update a window static test for both cases.
 
 ## Technical Notes
 
