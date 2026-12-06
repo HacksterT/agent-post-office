@@ -155,6 +155,40 @@ nothing is sent, and each alert is still in the audit log as a
 `postmaster_alert` row. A command that fails or runs past 10 seconds leaves
 a `postmaster_alert_failed` row.
 
+### Set your release PIN
+
+Certified letters will wait for your 4-digit release PIN. Set it yourself in
+Terminal; the command refuses to run without a terminal, so an agent can't
+type it for you, and nothing echoes while you type:
+
+```bash
+postoffice admin set-pin
+```
+
+It asks for the new PIN twice. To change it later, run the same command: it
+asks for the current PIN first. Check it with:
+
+```bash
+postoffice admin pin-status
+```
+
+which prints `set` or `not set`, and `locked until <time>` while it is
+locked. Five wrong PINs in a row lock PIN entry for 15 minutes and raise a
+PIN locked alert. Only the server sends alerts, so a lockout at `set-pin`
+is recorded in the audit log as a `postmaster_alert` row but does not reach
+Telegram. Only a salted hash of the PIN is stored.
+
+If you forget it, stop the server, delete the stored hash, then set a new
+one:
+
+```bash
+launchctl bootout gui/$(id -u)/postoffice
+sqlite3 ~/PostOffice/postoffice.db "DELETE FROM settings WHERE key = 'pin_hash'"
+postoffice admin set-pin
+```
+
+Then start the server again with `launchctl bootstrap` as above.
+
 ## 3. Boxes, tokens and repos
 
 ### Which agents can connect today
