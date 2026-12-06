@@ -301,6 +301,30 @@ the Keychain and/or `~/.config/postoffice/<box>.token`: it never appears in
 a response, the page, an audit row or a log, and `--env-file` stays
 CLI-only.
 
+The plate's Admin button opens the admin page at `/admin` (the same
+`index.html`, served behind the same session cookie; the launch key admits
+only at `/?key=`), and its "Back to the counter" button reloads `/`, so the
+columns and the compose Repo list show any deactivation. The page has three
+sections on paper panels, each with a form, a message line and a table.
+Repos lists every repo (Id, Path, Description, Status), adds one by absolute
+path and optional description, showing the id and remote the server derived,
+and deactivates or reactivates each row. Boxes lists every box (Id, Name,
+Status, Live credentials), adds one by id and name, and deactivates or
+reactivates each row; the `troy` row has no Deactivate button. Tokens lists
+every credential (Box, Label, Hash prefix, Created, Revoked, with `live` for
+an unrevoked one), issues a token for a chosen box to the Keychain and/or the
+token file (Keychain ticked by default; Token file unticked and disabled while
+`troy` is chosen), and revokes each live row. Inactive and revoked rows carry
+their own style besides the status word. Deactivate box and Revoke first open
+an in-page confirm dialog naming the box or the hash prefix; Cancel or Escape
+sends nothing. Every write goes through one helper that posts JSON with
+`X-Window-CSRF`, then reloads the section's table (and the boxes table after
+a token action). Errors and warnings from the API appear as text in the
+section's message line, never in `alert()`, `confirm()` or `prompt()`. The
+token list is fetched only when the page loads and after an issue or revoke,
+never on a timer, because each fetch writes an `admin_tokens` audit row. The
+page never shows a token: the API never returns one.
+
 ## Shim
 
 `postoffice shim [--server URL]` is the stdio MCP server a local agent
