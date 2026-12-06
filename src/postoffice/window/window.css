@@ -451,6 +451,7 @@ body {
 }
 
 [id="compose-reply"],
+[id="compose-repo-note"],
 [id="compose-to-error"],
 [id="compose-error"],
 [id="compose-actions"] {
@@ -493,6 +494,12 @@ body {
 
 [id="compose-count"] {
   flex-shrink: 0;
+  font-size: 0.85rem;
+}
+
+[id="compose-repo-note"] {
+  color: var(--ink);
+  font-family: var(--font);
   font-size: 0.85rem;
 }
 

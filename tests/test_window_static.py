@@ -248,6 +248,71 @@ def test_window_js_admin_kind_empties_and_disables_repo():
     assert prefill.index("syncRepoToKind()") > kind_set
 
 
+def test_window_js_restores_the_repo_after_admin_kind():
+    javascript = _read("window.js")
+    assert javascript.count("let repoBeforeAdmin = null;") == 1
+    sync = _function_body(javascript, "syncRepoToKind")
+    enter = sync.index("if (isAdmin && !repo.disabled) {")
+    leave = sync.index("} else if (!isAdmin && repo.disabled) {")
+    assert enter < sync.index("repoBeforeAdmin = repo.value;") < leave
+    restore = sync[leave : sync.index('if (isAdmin) repo.value = "";')]
+    assert 'let restore = "";' in restore
+    assert "repo.options[index].value === repoBeforeAdmin" in restore
+    assert "restore = repoBeforeAdmin;" in restore
+    assert "repo.value = restore;" in restore
+    assert restore.index("repo.value = restore;") < restore.index(
+        "repoBeforeAdmin = null;"
+    )
+    assert "addOption" not in sync
+    assert "chooseOption" not in sync
+
+
+def test_window_js_reset_forgets_the_repo_before_admin():
+    reset = _function_body(_read("window.js"), "resetCompose").rstrip()
+    assert reset.endswith("syncRepoToKind();")
+    assert reset.index("repoBeforeAdmin = null;") < reset.index("syncRepoToKind();")
+
+
+def test_index_html_has_the_repo_note():
+    html = _read("index.html")
+    assert (
+        '<select id="compose-repo" aria-describedby="compose-repo-note"></select>\n'
+        '<p id="compose-repo-note" hidden></p>\n'
+    ) in html
+    assert html.count('id="compose-repo-note"') == 1
+    assert "style=" not in html
+    assert re.search(r"<script(?![^>]*\ssrc=)[^>]*>", html) is None
+
+
+def test_window_js_shows_the_repo_note_only_for_admin():
+    sync = _function_body(_read("window.js"), "syncRepoToKind")
+    assert 'const note = document.getElementById("compose-repo-note");' in sync
+    assert 'note.textContent = "Admin letters carry no repo.";' in sync
+    assert "note.hidden = !isAdmin;" in sync
+
+
+def test_window_css_styles_the_repo_note():
+    css = _read("window.css")
+    start = css.index('[id="compose-reply"],')
+    rows = css[start : css.index("}", start)]
+    assert '[id="compose-repo-note"],' in rows
+    assert "grid-column: 1 / -1;" in rows
+    start = css.index('[id="compose-repo-note"] {')
+    rule = css[start : css.index("}", start)]
+    assert "color: var(--ink);" in rule
+    assert "font-family: var(--font);" in rule
+    assert "font-size: 0.85rem;" in rule
+    assert "--stamp-red" not in rule
+    assert "border" not in rule
+
+
+def test_window_js_sends_only_the_selected_repo():
+    send = _function_body(_read("window.js"), "sendLetter")
+    assert 'const repo = document.getElementById("compose-repo").value;' in send
+    assert 'repo: repo === "" ? null : repo,' in send
+    assert "repoBeforeAdmin" not in send
+
+
 def test_window_js_reply_keeps_task_and_admin():
     reply = _function_body(_read("window.js"), "replyFrom")
     assert (
