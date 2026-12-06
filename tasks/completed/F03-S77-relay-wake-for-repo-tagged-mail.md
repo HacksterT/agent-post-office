@@ -22,11 +22,11 @@ priority: should-have
 
 ## Tasks
 
-- [x] Choose how the relay follows tagged mail (for example an optional repeatable `--repo` option or a stream per registered repo, without changing `/events`), implement it, and add tests and the AGENTS.md Relay and setup.md text.
+- [ ] Choose how the relay follows tagged mail (for example an optional repeatable `--repo` option or a stream per registered repo, without changing `/events`), implement it, and add tests and the AGENTS.md Relay and setup.md text.
 
 ## Resolution
 
-Already met before this story; closed with no relay or server change. Only `claude_code` gets repo-tagged deliveries (`mail.REPO_ADDRESSED_BOXES`), so a letter to `grok@<repo>` or `hermes@<repo>` is delivered untagged and today's relay already pushes it, with `repo_id` set from the message. Factory job 101-f03-s77-relay-wakes (#272) built a `--repo` option first, found the premise false, and on Troy's call replaced it with `test_end_to_end_repo_addressed_send_one_post` in `tests/test_relay.py` (the untagged case stays covered by `test_end_to_end_one_send_one_post`) and corrected the AGENTS.md Relay and `docs/setup.md` wording. A relay for `claude_code` would still miss repo-tagged mail; nobody runs one.
+Already met: only `claude_code` gets repo-tagged deliveries (`mail.REPO_ADDRESSED_BOXES`), so a letter to `grok@<repo>` or `hermes@<repo>` is delivered untagged and the relay pushes it with `repo_id` set, as `test_end_to_end_repo_addressed_send_one_post` in `tests/test_relay.py` shows, and the task above was not needed.
 
 ## Technical Notes
 
