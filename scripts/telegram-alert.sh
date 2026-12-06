@@ -18,7 +18,6 @@ set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ENV_FILE="${POSTOFFICE_ALERT_ENV_FILE:-$REPO/.env}"
-API_BASE="${TELEGRAM_API_BASE:-https://api.telegram.org}"
 
 fail() {
     echo "telegram-alert: $1" >&2
@@ -37,7 +36,39 @@ env_value() {
     printf '%s' "$value"
 }
 
+# True for any https:// base, or an http:// base whose authority is exactly
+# 127.0.0.1, localhost or [::1] with an optional :<digits> port. Userinfo and
+# look-alike hosts leave something other than a port after the host.
+base_allowed() {
+    local authority host port
+    case "$1" in
+        https://*) return 0 ;;
+        http://*) ;;
+        *) return 1 ;;
+    esac
+    authority="${1#http://}"
+    authority="${authority%%[/?#]*}"
+    case "$authority" in
+        *@*) return 1 ;;
+        "[::1]"*) host="[::1]" ;;
+        127.0.0.1*) host="127.0.0.1" ;;
+        localhost*) host="localhost" ;;
+        *) return 1 ;;
+    esac
+    port="${authority:${#host}}"
+    case "$port" in
+        "") return 0 ;;
+        : | :*[!0-9]*) return 1 ;;
+        :*) return 0 ;;
+    esac
+    return 1
+}
+
 LINE="$(head -n 1)"
+
+# Checked before the env file is read, so a refused base never sees the token.
+API_BASE="${TELEGRAM_API_BASE:-https://api.telegram.org}"
+base_allowed "$API_BASE" || fail "refusing TELEGRAM_API_BASE: it must be https://, or http:// to 127.0.0.1, ::1 or localhost"
 
 [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ] || fail "cannot read the env file"
 TOKEN="$(env_value TELEGRAM_BOT_TOKEN)"
