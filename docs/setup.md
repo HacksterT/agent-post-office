@@ -760,6 +760,8 @@ prints the key or leaves it on disk, and a restart ends any open browser
 session. `window-stop.sh` stops the window and leaves the server running.
 The window logs to `~/PostOffice/window.log`. To start and stop the window
 by double-click, put a `.command` file that calls the script on your Desktop.
+`postoffice glance` prints the in-line, flagged and to-sign counts as one
+JSON line without opening the window.
 
 **Writing letters.** "Write a letter" on the plate opens the compose form:
 To (tick one box or several; each gets its own copy), Repo, Kind, Summary

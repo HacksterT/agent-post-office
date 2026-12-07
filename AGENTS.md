@@ -649,6 +649,21 @@ token list is fetched only when the page loads and after an issue or revoke,
 never on a timer, because each fetch writes an `admin_tokens` audit row. The
 page never shows a token: the API never returns one.
 
+## Glance
+
+`postoffice glance` (`src/postoffice/glance.py`) prints what waits on Troy
+as one JSON line, `{"in_line": <n>, "flagged": <n>, "to_sign": <n>}`, and
+exits 0; it takes no options. `in_line` is troy's unacked letters on the
+counter, `flagged` the flagged letters on the counter with no review mark,
+once each however many boxes they went to, and `to_sign` the Certified
+letters as `admin.list_certified` lists them. It shares the window's query
+(`window.counter_rows`, which runs `MAIL_SQL` as `/api/mail` does), so its
+counts match the window's. It opens the store only through the window's
+`mode=ro` helper and writes nothing: no audit row, no mode change. It needs
+no token, Keychain item or server, and prints no mail content. With no
+`postoffice.db` in the data home it prints `postoffice: no post office store
+at <home>` on stderr, nothing on stdout, exits 1 and creates nothing.
+
 ## Shim
 
 `postoffice shim [--server URL]` is the stdio MCP server a local agent
