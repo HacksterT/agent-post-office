@@ -2,12 +2,13 @@
 
 The counter's state is one `settings` row, `counter_open_until`, holding the
 time it closes in `db.utc_now()` format. It is open only while that time is
-later than now: nothing runs when it passes, so an expired row may stay until
-the next open or close. While it is open `screener.held` holds no letter, and
-the `send` tool still Certifies an over-limit tunnel letter at once. Opening
-takes the release PIN through `pin.verify`, so wrong PINs count toward the
-same lockout as releases; closing needs no PIN, since it only makes the post
-office stricter. Agents never see the counter.
+later than now, and a value that is not a timestamp with a UTC offset reads as
+closed: nothing runs when it passes, so an expired or unreadable row may stay
+until the next open or close. While it is open `screener.held` holds no
+letter, and the `send` tool still Certifies an over-limit tunnel letter at
+once. Opening takes the release PIN through `pin.verify`, so wrong PINs count
+toward the same lockout as releases; closing needs no PIN, since it only makes
+the post office stricter. Agents never see the counter.
 """
 
 import sqlite3
@@ -24,12 +25,18 @@ def open_until(
 ) -> str | None:
     """Return the time the counter closes while it is open, else None.
 
-    Only reads, in the caller's transaction.
+    A stored value that can't be read as a time to compare with now (not a
+    timestamp, or one without a UTC offset) reads as closed. Only reads, in
+    the caller's transaction, and never repairs the row.
     """
     until = pin._get(conn, COUNTER_KEY)
-    if until is None or not pin._later(until, (clock or pin.now)()):
+    if until is None:
         return None
-    return until
+    try:
+        is_open = pin._later(until, (clock or pin.now)())
+    except (ValueError, TypeError):
+        return None
+    return until if is_open else None
 
 
 def open_counter(

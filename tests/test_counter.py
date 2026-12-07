@@ -2,7 +2,8 @@
 
 Module tests inject the clock; the CLI tests use the real one, a patched
 `getpass.getpass` and a patched terminal check, so no test reads the real
-terminal. The server's side is in test_certified and test_doors.
+terminal. The server's side is in test_certified and test_doors, apart from
+one held send with an unreadable counter value.
 """
 
 import getpass
@@ -16,8 +17,13 @@ from typing import Any
 import pytest
 
 from postoffice import admin, cli, counter, db, pin
-from tests.helpers import audit_entries
+from tests.helpers import audit_entries, call, execute, issue, mcp_session
+from tests.test_certified import alert_rows, certified_rows, listed_to, screening
+from tests.test_doors import doors
 from tests.test_pin import Prompts
+
+# The fixture used here, from its own module.
+__all__ = ["doors"]
 
 T0 = datetime(2026, 12, 6, 14, 0, tzinfo=UTC)
 T0_PLUS_60 = "2026-12-06T15:00:00.000Z"
@@ -25,6 +31,8 @@ T0_PLUS_70 = "2026-12-06T15:10:00.000Z"
 RIGHT = "4826"
 WRONG = "7391"
 STAMP = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z"
+# Values `open_until` can't compare with now: not a time, and no UTC offset.
+MALFORMED = ["not a time", "", "2026-12-06T15:00:00.000"]
 
 
 def at(delta: timedelta = timedelta()) -> Callable[[], datetime]:
@@ -53,6 +61,12 @@ def store_pin(conn: sqlite3.Connection) -> None:
 
 def open_at(conn: sqlite3.Connection, delta: timedelta = timedelta()) -> str:
     return counter.open_counter(conn, RIGHT, clock=at(delta))
+
+
+def store_value(value: str) -> None:
+    execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)", (counter.COUNTER_KEY, value)
+    )
 
 
 # --- the module ---------------------------------------------------------------
@@ -158,6 +172,34 @@ def test_open_until_expires(conn, delta, expected):
 def test_open_until_with_no_row(conn):
     assert counter.open_until(conn, clock=at()) is None
     assert counter.open_until(conn) is None
+
+
+@pytest.mark.parametrize("value", MALFORMED)
+def test_an_unreadable_value_reads_as_closed(conn, value):
+    store_value(value)
+    before = audit_entries()
+    assert counter.open_until(conn, clock=at()) is None
+    assert counter.open_until(conn) is None
+    # Nothing repairs the row.
+    assert stored() == value
+    assert audit_entries() == before
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", MALFORMED)
+async def test_an_unreadable_value_holds_tunnel_mail(doors, value):
+    store_value(value)
+    async with mcp_session(doors.internal, issue("claude_code")) as (session, _):
+        sent = await call(
+            session, "send", {"to": "duet", "summary": "s", "parts": [{"text": "x"}]}
+        )
+    message_id = sent["message_id"]
+    assert sent["certified"] is True
+    assert screening(message_id) == ("certified", [], "postmaster off", None)
+    assert certified_rows(message_id) == ["cause=unscreened rules="]
+    assert alert_rows(message_id) == ["event=certified rules="]
+    assert not listed_to(message_id, "duet")
+    assert stored() == value
 
 
 @pytest.mark.parametrize(("via", "detail"), [(None, ""), ("window", "via=window")])
@@ -340,3 +382,20 @@ def test_cli_counter_status(capsys, conn):
     before = audit_entries()
     assert run(capsys, "counter-status") == (0, "closed\n", "")
     assert audit_entries() == before
+
+
+@pytest.mark.parametrize("value", MALFORMED)
+def test_cli_counter_status_with_an_unreadable_value(capsys, value):
+    store_value(value)
+    before = audit_entries()
+    assert run(capsys, "counter-status") == (0, "closed\n", "")
+    assert audit_entries() == before
+
+
+@pytest.mark.parametrize("value", MALFORMED)
+def test_cli_close_counter_with_an_unreadable_value(capsys, value):
+    store_value(value)
+    before = audit_entries()
+    assert run(capsys, "close-counter") == (0, "counter was not open\n", "")
+    assert audit_entries() == before
+    assert stored() == value
