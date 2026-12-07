@@ -1040,7 +1040,10 @@ PIN stores now plus 60 minutes (`OPEN_MINUTES`) as `counter_open_until` in
 transaction; opening again moves the time and writes a new row.
 `counter.open_until` returns that time only while it is later than now, so
 the counter closes by itself with nothing run at expiry, and an expired row
-may stay until the next open or close. `counter.close_counter` needs no PIN,
+may stay until the next open or close. A `counter_open_until` value that is
+not a timestamp with a UTC offset reads as a closed counter, so tunnel mail is
+held, and nothing repairs it until the next open or close.
+`counter.close_counter` needs no PIN,
 since closing only makes the post office stricter: on an open counter it
 deletes the row and writes `counter_close` (no box, empty detail); on a
 closed or expired one it writes nothing.
@@ -1380,7 +1383,10 @@ the window's wood, brass and sign font. Run it with `swift run desk-tile` in
 each with its count (`99+` over 99) and a red light when above 0, or `All
 clear` when all three are 0, `No post office` when glance exits 1 with
 `postoffice: no post office store at`, and `Can't read the post office` for
-any other failure (earlier counts are never shown after one). Nothing else:
+any other failure (earlier counts are never shown after one). A watcher
+that fails to start shows `Can't read the post office` whatever glance
+reports, until a later start attempt at launch or on wake finds the data
+home missing or starts the watcher. Nothing else:
 no mail content, buttons, menus or dialogs. The tile is one accessibility
 element labelled `Post office` whose value is the shown state as text (the
 three rows as `In line 3, Flagged 0, To sign 1`, or the status text),
