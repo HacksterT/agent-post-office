@@ -4,7 +4,7 @@ import Testing
 @testable import DeskTileCore
 
 /// A shell script named `postoffice` in a new temporary folder.
-private struct Stub {
+struct Stub {
     let folder = FileManager.default.temporaryDirectory
         .appendingPathComponent("desk-tile-\(UUID().uuidString)")
     let path: String

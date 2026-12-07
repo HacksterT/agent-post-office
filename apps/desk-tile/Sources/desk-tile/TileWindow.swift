@@ -17,7 +17,8 @@ final class TileWindow: NSPanel {
         // Just above the desktop icons, beneath every normal window.
         level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        isMovableByWindowBackground = true
+        // TileView drags the window, so it can tell a click from a drag.
+        isMovableByWindowBackground = false
     }
 
     override var canBecomeKey: Bool { false }

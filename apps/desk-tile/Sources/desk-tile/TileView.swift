@@ -19,8 +19,11 @@ func signFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
     return NSFont(descriptor: condensed, size: size) ?? system
 }
 
-/// Draws the tile: wood with a brass edge, then the rows or one status text.
-/// Before the first glance answer `state` is nil and only the empty tile shows.
+/// Draws the tile: wood with a brass edge, then the rows or one status text,
+/// and the window footer when there is one. Before the first glance answer
+/// `state` is nil and only the empty tile (and any footer) shows. A press that
+/// stays within the click slop calls `onClick`; one that goes further drags
+/// the window.
 final class TileView: NSView {
     static let cornerRadius: CGFloat = 18
     static let edge: CGFloat = 3
@@ -29,7 +32,43 @@ final class TileView: NSView {
         didSet { needsDisplay = true }
     }
 
-    override var mouseDownCanMoveWindow: Bool { true }
+    var footer: String? {
+        didSet { needsDisplay = true }
+    }
+
+    var onClick: (() -> Void)?
+
+    private var press: ClickGesture?
+    private var pressOrigin = NSPoint.zero
+
+    // The view moves the window itself, so a press can be told from a drag.
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        press = ClickGesture(down: NSEvent.mouseLocation)
+        pressOrigin = window?.frame.origin ?? .zero
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard var press, let window else { return }
+        let mouse = NSEvent.mouseLocation
+        press.moved(to: mouse)
+        self.press = press
+        guard !press.isClick else { return }
+        window.setFrameOrigin(
+            NSPoint(
+                x: pressOrigin.x + mouse.x - press.down.x,
+                y: pressOrigin.y + mouse.y - press.down.y))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard var press else { return }
+        self.press = nil
+        press.moved(to: NSEvent.mouseLocation)
+        if press.isClick { onClick?() }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let inset = Self.edge / 2
@@ -42,12 +81,31 @@ final class TileView: NSView {
         tile.lineWidth = Self.edge
         tile.stroke()
 
+        if let footer { drawFooter(footer) }
         guard let state else { return }
         if case .rows(let rows) = state {
             drawRows(rows)
         } else if let status = state.status {
             drawStatus(status)
         }
+    }
+
+    /// One centred line inside the brass edge, below the lowest row.
+    private func drawFooter(_ footer: String) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byTruncatingTail
+        let text = NSAttributedString(
+            string: footer,
+            attributes: [
+                .font: signFont(size: 13, weight: .regular),
+                .foregroundColor: Palette.brass,
+                .paragraphStyle: style,
+            ])
+        let height = text.size().height
+        text.draw(
+            with: NSRect(x: 12, y: 9, width: bounds.width - 24, height: height),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
     private func drawRows(_ rows: [DisplayRow]) {
