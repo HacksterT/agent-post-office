@@ -1040,7 +1040,10 @@ PIN stores now plus 60 minutes (`OPEN_MINUTES`) as `counter_open_until` in
 transaction; opening again moves the time and writes a new row.
 `counter.open_until` returns that time only while it is later than now, so
 the counter closes by itself with nothing run at expiry, and an expired row
-may stay until the next open or close. `counter.close_counter` needs no PIN,
+may stay until the next open or close. A `counter_open_until` value that is
+not a timestamp with a UTC offset reads as a closed counter, so tunnel mail is
+held, and nothing repairs it until the next open or close.
+`counter.close_counter` needs no PIN,
 since closing only makes the post office stricter: on an open counter it
 deletes the row and writes `counter_close` (no box, empty detail); on a
 closed or expired one it writes nothing.
