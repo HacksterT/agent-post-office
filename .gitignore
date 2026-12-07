@@ -22,3 +22,7 @@ __pycache__/
 
 # Node
 node_modules/
+
+# Swift (the desk tile)
+apps/desk-tile/.build/
+apps/desk-tile/.swiftpm/
