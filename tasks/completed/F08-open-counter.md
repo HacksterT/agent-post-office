@@ -1,7 +1,7 @@
 ---
 type: prd
 feature: F08
-status: draft
+status: completed
 created: 2026-12-06
 priority: high
 ---
@@ -32,8 +32,8 @@ prompt.
 
 | ID | Title | Priority | Status |
 |----|-------|----------|--------|
-| F08-S01 | Open counter in the store, the server and the CLI | Must-Have | Backlog |
-| F08-S02 | Open counter toggle in the window | Must-Have | Backlog |
+| F08-S01 | Open counter in the store, the server and the CLI | Must-Have | completed |
+| F08-S02 | Open counter toggle in the window | Must-Have | completed |
 
 Two stories, not three to six: the feature is one toggle, split only so the server rule and the
 window can be reviewed apart. S02 depends on S01.
