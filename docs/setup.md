@@ -788,9 +788,10 @@ needs `~/.local/bin/postoffice` (section 1) and the Command Line Tools
 <checkout>/scripts/install-desk-tile.sh
 ```
 
-The script builds the tile, puts it in `~/Applications/Desk Tile.app` and
-loads the LaunchAgent `~/Library/LaunchAgents/postoffice-desk-tile.plist`,
-which starts it at login and restarts it if it exits. Its log is
+The script builds the tile, puts it in `~/Applications` as the app `Desk
+Tile` and loads the LaunchAgent
+`~/Library/LaunchAgents/postoffice-desk-tile.plist`, which starts it at login
+and restarts it if it exits. Its log is
 `~/Library/Logs/postoffice-desk-tile.log`. Run the script again after
 pulling changes: it replaces the app and the agent cleanly.
 
@@ -815,7 +816,7 @@ To remove it:
 ```bash
 launchctl bootout gui/$(id -u)/postoffice-desk-tile
 rm ~/Library/LaunchAgents/postoffice-desk-tile.plist
-rm -r ~/Applications/"Desk Tile.app"
+rm -r ~/Applications/"Desk Tile".app
 rm ~/Library/Logs/postoffice-desk-tile.log
 defaults delete postoffice.desk-tile   # optional: forgets its place
 ```
