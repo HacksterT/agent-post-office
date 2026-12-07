@@ -356,15 +356,17 @@ a mask); the columns and idle row sit above them. The focus ring is
 `--paper` on wood (the column row and everything in a column) and ink
 (`--brass-ink`) on paper and brass.
 The plate (`position: sticky`, top 0) holds the title, "Write a letter", the
-Certified pill and "Back office", and under them the attention strip
+Certified pill and "Back office", then a row with the open counter control
+(see below), and under them the attention strip
 (`<nav id="attention" aria-label="Needs attention">`): only what is waiting,
 two items to a column (`grid-auto-flow: column`, two rows), each a button
 with a red `--stamp-red` light, a name and a count that scrolls to and
-focuses its column. Its items are `To sign` (Certified letters), `Flagged`
-(flagged letters not yet reviewed, see below), then each box with letters in
-line by its display name, busiest first; with none it shows `Nothing needs
-you.`. It updates with the columns, the Certified list and the flagged list,
-and is hidden on `/admin`.
+focuses its column. Its items are `Counter open` (while the counter is open,
+with no count; it focuses `Close counter`), `To sign` (Certified letters),
+`Flagged` (flagged letters not yet reviewed, see below), then each box with
+letters in line by its display name, busiest first; with none it shows
+`Nothing needs you.`. It updates with the columns, the Certified list, the
+flagged list and the counter, and is hidden on `/admin`.
 Each box column's header is a sign on brass: the box's display name as an
 `h2`, followed by its box id in parentheses in the smaller serif (`.door-id`),
 then `<n> in line` (its unacked letters) or `No one in line`; under it sits a
@@ -582,8 +584,43 @@ letter <message_id>`. `POST /api/admin/certified/<message_id>/reject` takes
 a JSON object body (`{}`), ignores its fields and returns 200
 `{"message_id", "status": "rejected"}` (`postmaster_reject` detail
 `decided_by=troy via=window`), or 400 `no Certified letter <message_id>`.
-The PIN travels only in the release body and never appears in a response,
-an audit row, an exception text or a log line.
+The PIN travels only in the release and counter open bodies and never
+appears in a response, an audit row, an exception text or a log line.
+
+The counter routes use `counter.py` (see Release PIN). `GET /api/counter`
+reads on the read-only connection, writes no audit row and returns
+`{"open_until": <time>}` while the counter is open, `{"open_until": null}`
+when it is closed or expired. `POST /api/admin/counter/open` takes `{pin}`
+and checks it like a release: after the admin guard, a missing or non-string
+`pin` gives 400 `{"error": "pin must be a string."}` without touching the
+store or the PIN count; otherwise it runs `counter.open_counter` off the
+event loop on its own `db.connect` and returns 200 `{"open_until": <time>}`,
+writing `counter_open` with detail `until=<time> via=window`. Its refusals
+are 400 `{"error"}`: `Wrong PIN.`, `The PIN is locked until <time>.` (the
+fifth wrong PIN included) or `pin.NOT_SET`. `POST /api/admin/counter/close`
+takes a JSON object body (`{}`), ignores its fields, asks for no PIN and
+runs `counter.close_counter` in one `db.connect` transaction: 200
+`{"closed": true}` with a `counter_close` row (detail `via=window`) when the
+counter was open, `{"closed": false}` and no row when it was closed or
+expired.
+
+The counter control has its own row on the plate, between the title row and
+the attention strip, open or closed. It shows `Open counter` while the
+counter is closed. While it is open it shows instead a
+`--stamp-red` pill with `--paper` text, `Open until <local time> · <n> min
+left` (minutes rounded up, at least 1; the absolute time as its title), in a
+`role="status"` live region, and a `Close counter` button. The control reads
+`GET /api/counter` on load, on every 5-second tick and after every open or
+close; a failed read other than 401 leaves it as it was. `Open counter`
+opens an in-page dialog headed `Open the counter for 60 minutes`, with the
+line `Tunnel mail will be delivered before the postmaster reads it.`, the
+same 4-digit PIN field and signature line as the release dialog, a message
+line and Open and Cancel. The field is cleared whenever the dialog closes and
+after every answer; a refusal shows the API's text in the dialog's message
+line, and success closes it and shows the pill at once. Cancel or Escape
+sends nothing. `Close counter` posts at once, with no confirm dialog. Both
+post through the admin helper with `X-Window-CSRF`. The control is hidden on
+`/admin`, which makes no counter request.
 
 The counter's plate shows `Certified <n>` as a green pill only when there
 are Certified letters (nothing at 0), inside a `role="status"` live region.
@@ -1031,10 +1068,12 @@ two functions write `released` or `rejected`. A forgotten PIN is recovered by de
 (`docs/setup.md`) and running `set-pin` again.
 
 The PIN also opens the counter (`src/postoffice/counter.py`), with
-`postoffice admin open-counter`. `counter.open_counter` refuses like a
-release: `pin.NOT_SET` with no PIN, then `pin.verify`, so a wrong PIN is
-counted and committed toward the same lockout (`admin.WrongPin`, or
-`admin.PinLocked`, the fifth wrong PIN included) and opens nothing. A right
+`postoffice admin open-counter` or from the window (`POST
+/api/admin/counter/open`, rows with ` via=window`, see Window).
+`counter.open_counter` refuses like a release: `pin.NOT_SET` with no PIN,
+then `pin.verify`, so a wrong PIN is counted and committed toward the same
+lockout (`admin.WrongPin`, or `admin.PinLocked`, the fifth wrong PIN
+included) and opens nothing. A right
 PIN stores now plus 60 minutes (`OPEN_MINUTES`) as `counter_open_until` in
 `settings` and writes `counter_open` (no box, detail `until=<time>`) in one
 transaction; opening again moves the time and writes a new row.
@@ -1387,7 +1426,10 @@ any other failure (earlier counts are never shown after one). A watcher
 that fails to start shows `Can't read the post office` whatever glance
 reports, until a later start attempt at launch or on wake finds the data
 home missing or starts the watcher. Nothing else:
-no mail content, buttons, menus or dialogs. The counts come only from
+no mail content, buttons, menus or dialogs. The tile is one accessibility
+element labelled `Post office` whose value is the shown state as text (the
+three rows as `In line 3, Flagged 0, To sign 1`, or the status text),
+updated with each change, so VoiceOver reads it. The counts come only from
 `postoffice glance`: the binary is `$POSTOFFICE_BIN`, else
 `~/.local/bin/postoffice`, run with the one argument `glance`, its own
 environment, no shell and a 10-second limit, off the main thread. The data

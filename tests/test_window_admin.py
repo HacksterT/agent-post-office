@@ -43,6 +43,8 @@ WRITE_ROUTES = [
     "/api/admin/certified/01JZ0000000000000000000000/release",
     "/api/admin/certified/01JZ0000000000000000000000/reject",
     "/api/admin/screenings/01JZ0000000000000000000000/review",
+    "/api/admin/counter/open",
+    "/api/admin/counter/close",
     "/api/ack",
 ]
 
@@ -544,7 +546,7 @@ def bodies(route: str) -> dict[str, Any]:
         return {"box_id": "hermes", "name": "Hermes"}
     if route == "/api/admin/tokens":
         return {"box_id": "claude_code", "keychain": True, "token_file": True}
-    if route.endswith("/release"):
+    if route.endswith("/release") or route == "/api/admin/counter/open":
         return {"pin": "4826"}
     if route.endswith("/review"):
         return {"mark": "agree"}
@@ -690,6 +692,10 @@ MALFORMED = [
         "pin must be a string.",
     ),
     ("/api/admin/certified/01JZ0000000000000000000000/reject", b"", NOT_OBJECT),
+    ("/api/admin/counter/open", b"[]", NOT_OBJECT),
+    ("/api/admin/counter/open", b"{}", "pin must be a string."),
+    ("/api/admin/counter/open", b'{"pin": 4826}', "pin must be a string."),
+    ("/api/admin/counter/close", b"", NOT_OBJECT),
 ]
 
 

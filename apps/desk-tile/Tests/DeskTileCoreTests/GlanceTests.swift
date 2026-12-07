@@ -116,4 +116,22 @@ private func parse(_ text: String) -> Counts? {
         }
         #expect(rows.map(\.count) == ["99+", "99", "0"])
     }
+
+    @Test func accessibilityTextReadsTheRowsInOrder() {
+        let state = DisplayState(.counts(Counts(inLine: 3, flagged: 0, toSign: 1)))
+        #expect(state.accessibilityText == "In line 3, Flagged 0, To sign 1")
+    }
+
+    @Test func accessibilityTextCapsCountsAsDrawn() {
+        let state = DisplayState(.counts(Counts(inLine: 100, flagged: 99, toSign: 0)))
+        #expect(state.accessibilityText == "In line 99+, Flagged 99, To sign 0")
+    }
+
+    @Test func accessibilityTextIsTheStatusOtherwise() {
+        #expect(
+            DisplayState(.counts(Counts(inLine: 0, flagged: 0, toSign: 0))).accessibilityText
+                == "All clear")
+        #expect(DisplayState(.noStore).accessibilityText == "No post office")
+        #expect(DisplayState(.failure).accessibilityText == "Can't read the post office")
+    }
 }
