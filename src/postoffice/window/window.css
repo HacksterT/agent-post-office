@@ -270,7 +270,17 @@ body {
 
 .envelope {
   position: relative;
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.25rem 3.75rem;
+  grid-template-areas:
+    "repo    postmark stamp"
+    "repo    state    state"
+    "sender  sender   sender"
+    "summary summary  summary"
+    "clip    flag     flag"
+    "quiet   rules    rules";
+  column-gap: 0.4rem;
+  align-items: start;
   width: calc(100% - 1rem);
   margin: 0.45rem 0.5rem;
   padding: 1.15rem 0.55rem 0.55rem;
@@ -303,79 +313,128 @@ body {
 }
 
 .sender {
-  display: inline-block;
-  margin-right: 0.45rem;
+  grid-area: sender;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-weight: bold;
 }
 
 .summary {
-  display: block;
+  grid-area: summary;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   max-width: 100%;
-  white-space: nowrap;
+  white-space: normal;
   overflow: hidden;
+  overflow-wrap: anywhere;
   text-overflow: ellipsis;
-  margin: 0.15rem 0 0.25rem;
-}
-
-.when,
-.repo-tag,
-.clip,
-.task-stamp,
-.admin-stamp,
-.task-state,
-.flag-mark,
-.flag-rules,
-.unscreened-mark {
-  display: inline-block;
-  margin-right: 0.35rem;
+  margin: 0.2rem 0 0.1rem;
 }
 
 .repo-tag {
-  padding: 0 0.3rem;
-  border: 1px solid var(--ink);
-  background: var(--paper);
+  grid-area: repo;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--ink);
+  font-variant: small-caps;
+  font-size: 0.8rem;
+  letter-spacing: 0.04em;
+}
+
+.task-stamp,
+.admin-stamp {
+  justify-self: end;
+  padding: 0.3rem;
+  background: var(--stamp-red);
+  color: var(--paper);
+  font-size: 0.75rem;
+  font-weight: bold;
+  line-height: 1.2;
+  -webkit-mask:
+    linear-gradient(var(--ink), var(--ink)) content-box,
+    radial-gradient(circle, transparent 0.1rem, var(--ink) 0.11rem) -0.25rem
+      -0.25rem / 0.5rem 0.5rem round;
+  mask:
+    linear-gradient(var(--ink), var(--ink)) content-box,
+    radial-gradient(circle, transparent 0.1rem, var(--ink) 0.11rem) -0.25rem
+      -0.25rem / 0.5rem 0.5rem round;
 }
 
 .task-stamp {
-  background: var(--paper);
-  color: var(--stamp-red);
-  font-weight: bold;
+  grid-area: stamp;
   letter-spacing: 0.14em;
 }
 
-.task-state {
-  color: var(--ink);
-}
-
 .admin-stamp {
-  padding: 0 0.3rem;
-  border: 1px solid var(--stamp-red);
-  background: var(--paper);
-  color: var(--stamp-red);
-  font-weight: bold;
+  grid-area: stamp;
   letter-spacing: 0.08em;
 }
 
+.task-state {
+  grid-area: state;
+  justify-self: end;
+  margin-top: 0.15rem;
+  color: var(--ink);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.when {
+  grid-area: postmark;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+  color: var(--ink);
+  font-size: 0.7rem;
+  line-height: 1.1;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.clip {
+  grid-area: clip;
+  align-self: center;
+  margin-top: 0.35rem;
+}
+
 .flag-mark {
+  grid-area: flag;
+  justify-self: end;
+  margin: 0.45rem 0.15rem 0.35rem 0;
   padding: 0 0.3rem;
   border: 2px solid var(--stamp-red);
   background: var(--paper);
   color: var(--stamp-red);
   font-weight: bold;
   letter-spacing: 0.08em;
+  transform: rotate(-6deg);
 }
 
 .flag-rules {
+  grid-area: rules;
+  justify-self: end;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--stamp-red);
+  font-size: 0.8rem;
   font-weight: bold;
+  text-align: right;
 }
 
 .unscreened-mark {
+  grid-area: quiet;
+  justify-self: start;
+  margin-top: 0.35rem;
   padding: 0 0.3rem;
   border: 1px dashed var(--brass);
   background: var(--paper);
   color: var(--ink);
+  font-size: 0.85rem;
   font-style: italic;
 }
 
@@ -437,6 +496,7 @@ body {
 .stub .summary {
   flex-basis: 100%;
   order: 1;
+  -webkit-line-clamp: 1;
   margin: 0;
 }
 
