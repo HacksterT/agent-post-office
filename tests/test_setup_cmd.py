@@ -67,6 +67,7 @@ def test_help_lists_hook_and_setup(tmp_path):
     finished = run(tmp_path, "--help")
     assert finished.returncode == 0
     assert (
-        "{admin,serve,window,shim,hook,setup,mail,postmaster,relay}" in finished.stdout
+        "{admin,serve,window,glance,shim,hook,setup,mail,postmaster,relay}"
+        in finished.stdout
     )
     assert "hook " in finished.stdout and "setup " in finished.stdout

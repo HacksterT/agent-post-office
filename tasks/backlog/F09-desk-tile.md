@@ -32,7 +32,7 @@ link on a click. Each story file is the agent's whole prompt.
 | ID | Title | Priority | Status |
 |----|-------|----------|--------|
 | F09-S01 | `postoffice glance`: the counts as one JSON line | Must-Have | Backlog |
-| F09-S02 | The desk tile app shows the counts | Must-Have | Backlog |
+| F09-S02 | The desk tile app shows the counts | Must-Have | completed |
 | F09-S03 | The tile runs the window and opens it on a click | Must-Have | Backlog |
 
 ## Agent handoff
