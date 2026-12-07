@@ -1,7 +1,7 @@
 ---
 type: prd
 feature: F07
-status: draft
+status: completed
 created: 2026-12-06
 priority: medium
 ---
