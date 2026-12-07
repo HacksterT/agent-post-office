@@ -138,6 +138,13 @@ body {
   gap: 0.4rem 0.75rem;
 }
 
+/* While open the counter takes its own row above the strip, so the title row
+   keeps its buttons where they are. */
+[id="counter"].counter-is-open {
+  flex-basis: 100%;
+  order: 1;
+}
+
 [id="counter-status"] {
   margin: 0;
   font-size: 1rem;
@@ -342,6 +349,7 @@ body {
 /* What needs Troy: a strip under the plate, two names to a column. */
 [id="attention"] {
   flex-basis: 100%;
+  order: 2;
   display: flex;
   align-items: center;
   min-height: 2rem;

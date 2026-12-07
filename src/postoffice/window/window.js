@@ -2103,6 +2103,7 @@
       pill.title = "";
     }
     pill.hidden = !open;
+    document.getElementById("counter").classList.toggle("counter-is-open", open);
     document.getElementById("counter-open").hidden = open;
     document.getElementById("counter-close").hidden = !open;
     syncAttention();
