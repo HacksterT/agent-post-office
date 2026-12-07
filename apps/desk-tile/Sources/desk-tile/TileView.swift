@@ -31,12 +31,15 @@ final class TileView: NSView {
     var state: DisplayState? {
         didSet {
             needsDisplay = true
-            setAccessibilityValue(state?.accessibilityText)
+            setAccessibilityValue(DisplayState.accessibilityValue(state: state, footer: footer))
         }
     }
 
     var footer: String? {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            setAccessibilityValue(DisplayState.accessibilityValue(state: state, footer: footer))
+        }
     }
 
     var onClick: (() -> Void)?
@@ -73,12 +76,18 @@ final class TileView: NSView {
         if press.isClick { onClick?() }
     }
 
-    // VoiceOver reads the tile as one element: a fixed label, the state as its value.
+    // VoiceOver reads the tile as one button: a fixed label, the state and footer
+    // as its value. A press does what a click does.
     override func isAccessibilityElement() -> Bool { true }
 
-    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
 
     override func accessibilityLabel() -> String? { "Post office" }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let inset = Self.edge / 2
