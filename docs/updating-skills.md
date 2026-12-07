@@ -2,18 +2,18 @@
 
 ## Versions
 
-Template version: **0.7.0** (2026-12-06). An agent's version is the one its skill prints when it
+Template version: **0.8.0** (2026-12-06). An agent's version is the one its skill prints when it
 checks its box (`postoffice v<version> as <box>`), as the agent last reported it.
 
 | Agent | Box | Skill | Installed | Agent reports | Waiting on |
 | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude_code` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
-| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | `postoffice-cloud` | not uploaded (account has 0.6.0) | connector works; version not yet | Troy uploads the zip |
-| Hermes | `hermes` | `postoffice` | 0.7.0 | can't confirm from a webhook wake | Hermes's next chat session |
-| GrokBot | `grok` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
-| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
-| Repo Boy | `repo_boy` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
-| Sysops Boy | `sysops_boy` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
+| Claude Code | `claude_code` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
+| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | `postoffice-cloud` | 0.8.0 (Troy's hand edit) | connector works; version not yet | its next check |
+| Hermes | `hermes` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
+| GrokBot | `grok` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
+| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
+| Repo Boy | `repo_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
+| Sysops Boy | `sysops_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
 | Grok Build | `grok_build` | `postoffice` | not installed | - | a decision to install it |
 
 Whoever runs the update below keeps this table current: **Installed** when a copy is installed,
@@ -31,7 +31,7 @@ an installed copy**: change the template and regenerate, or the next run overwri
 | --- | --- | --- |
 | `claude_code` | `~/.claude/skills/postoffice/` | `instantiate.py --install` |
 | `hermes` | `~/.hermes/skills/communication/post_office/` | `instantiate.py --install` |
-| `claude_ai` | the claude.ai account's skills (`postoffice-cloud`) | Troy uploads `~/Desktop/postoffice-cloud-skill.zip` |
+| `claude_ai` | the claude.ai account's skills (`postoffice-cloud`) | Troy uploads `skills/postoffice-cloud.zip` from this repository |
 | `grok`, `cortivus_boy`, `repo_boy`, `sysops_boy` | their instance file, read directly | regenerating is the install |
 | `grok_build` | not installed | - |
 
