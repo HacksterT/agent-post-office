@@ -9,7 +9,7 @@ checks its box (`postoffice v<version> as <box>`), as the agent last reported it
 | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude_code` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
 | Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | `postoffice-cloud` | 0.8.0 (Troy's hand edit) | connector works; version not yet | its next check |
-| Hermes | `hermes` | `postoffice` | 0.8.0 | can't confirm from a webhook wake | Hermes's next chat session |
+| Hermes | `hermes` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
 | GrokBot | `grok` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
 | Cortivus Boy | `cortivus_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
 | Repo Boy | `repo_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
