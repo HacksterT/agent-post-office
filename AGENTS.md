@@ -212,6 +212,18 @@ door. Each listener process pushes `/events` live only to its own streams,
 so mail sent through the other listener reaches a stream through replay when
 it reconnects.
 
+Every listener keeps the MCP SDK's DNS-rebinding guard on: `/mcp` answers a
+`Host` other than `127.0.0.1`, `localhost` or `[::1]` (any port) with 421,
+and an `Origin`, when sent, other than `http://` to those with 403.
+`--public-host NAME`, accepted only with `--door tunnel` (otherwise
+`postoffice: --public-host is only for --door tunnel`, exit 1, before the
+app is built), adds the one host name a Cloudflare tunnel forwards to that
+listener, so a cloud connector's requests pass the guard. NAME is
+lowercased and must be a plain DNS name with a dot and a letter-led last
+label: no scheme, port, path, wildcard or IP address (an argparse error,
+exit 2). It is compared with the `Host` header exactly, and it belongs in
+the owner's LaunchAgent, never in the repository.
+
 A box whose door is `tunnel` sends under layer 1 rules on top of every
 other check, which keep their messages and run first. A broken rule is a
 tool error with a fixed text, nothing is stored, delivered or audited as

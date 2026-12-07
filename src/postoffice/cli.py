@@ -492,12 +492,35 @@ def loopback_server(url: str) -> bool:
     return False
 
 
+PUBLIC_HOST = re.compile(
+    r"(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]"
+)
+
+
+def public_host_name(value: str) -> str:
+    """Return `value` lowercased when it is a plain DNS name with a dot.
+
+    No scheme, port, path, wildcard or IP address: the Host header the tunnel
+    forwards is compared with it exactly.
+    """
+    name = value.lower()
+    if not PUBLIC_HOST.fullmatch(name):
+        raise argparse.ArgumentTypeError(
+            "must be a host name such as post.example.com, with no scheme or port"
+        )
+    return name
+
+
 def serve(args: argparse.Namespace) -> int:
     """Run the MCP server with uvicorn, on a loopback host only."""
     host: str = args.host
     if not loopback_only(host):
         return 1
-    app = server.create_app(config.data_home(), door=args.door)
+    public_host: str | None = args.public_host
+    if public_host is not None and args.door != "tunnel":
+        print("postoffice: --public-host is only for --door tunnel", file=sys.stderr)
+        return 1
+    app = server.create_app(config.data_home(), door=args.door, public_host=public_host)
     uvicorn.run(app, host=host, port=args.port)
     return 0
 
@@ -904,6 +927,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="internal",
         help="the door this listener serves: only tokens of boxes on it work"
         " (default internal)",
+    )
+    cmd.add_argument(
+        "--public-host",
+        type=public_host_name,
+        default=None,
+        metavar="NAME",
+        help="with --door tunnel: the host name the tunnel forwards, accepted"
+        " as a Host header beside the loopback ones",
     )
 
     cmd = groups.add_parser(

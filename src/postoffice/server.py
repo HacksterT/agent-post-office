@@ -40,6 +40,7 @@ import anyio
 import pydantic_core
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -50,6 +51,11 @@ from postoffice import alerts, audit, auth, blobs, context, db, events, mail
 
 HEALTH_PATH = "/healthz"
 MCP_PATH = "/mcp"
+# The MCP SDK's DNS-rebinding guard: the Host values a listener accepts, and
+# the Origin values it accepts when a request carries one. A tunnel listener
+# adds its one public host name (`postoffice serve --public-host`).
+LOOPBACK_HOSTS = ("127.0.0.1:*", "localhost:*", "[::1]:*")
+LOOPBACK_ORIGINS = ("http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*")
 SESSION_ID_HEADER = b"mcp-session-id"
 BOX_HEADER = events.BOX_HEADER.lower().encode()
 REPO_PATH_HEADER = b"x-postoffice-repo-path"
@@ -424,15 +430,21 @@ def create_app(
     clock: Callable[[], float] = time.monotonic,
     *,
     door: str = "internal",
+    public_host: str | None = None,
 ) -> ASGIApp:
     """Return the post office ASGI app, backed by the store in `home`.
 
     `clock` times the coalescing of rejection audit rows and the alerter's
     collapse window. `door` is the listener's door: only tokens of boxes on
-    that door are served.
+    that door are served. `public_host`, for a tunnel listener only, is the
+    host name the tunnel forwards, accepted as a Host header beside the
+    loopback ones.
     """
     if door not in auth.DOORS:
         raise ValueError(f"door must be one of {', '.join(auth.DOORS)}")
+    if public_host is not None and door != "tunnel":
+        raise ValueError("public_host is only for the tunnel door")
+    hosts = [*LOOPBACK_HOSTS, *([public_host] if public_host else [])]
     # Imported here: postmaster imports client, which imports shim, which
     # reads this module's INSTRUCTIONS while it loads.
     from postoffice import postmaster, screener
@@ -442,6 +454,11 @@ def create_app(
         instructions=INSTRUCTIONS,
         streamable_http_path=MCP_PATH,
         max_request_body_size=MAX_REQUEST_BODY_BYTES,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=hosts,
+            allowed_origins=list(LOOPBACK_ORIGINS),
+        ),
     )
     hub = events.Hub()
     worker = screener.Screener(home)

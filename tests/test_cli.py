@@ -324,5 +324,5 @@ def test_serve_passes_the_door_to_create_app(monkeypatch, postoffice_home, argv,
         "postoffice.cli.uvicorn.run", lambda *args, **kwargs: ran.append((args, kwargs))
     )
     assert cli.main(["serve", "--port", "6101", *argv]) == 0
-    assert created == [(postoffice_home, {"door": door})]
+    assert created == [(postoffice_home, {"door": door, "public_host": None})]
     assert ran == [(("app",), {"host": "127.0.0.1", "port": 6101})]
