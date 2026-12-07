@@ -1042,6 +1042,8 @@ PAPER_AND_BRASS = (
     "#compose",
     '[id="release"]',
     "#release",
+    '[id="counter-dialog"]',
+    "#counter-dialog",
     '[id="admin-confirm"]',
     "#admin-confirm",
 )
@@ -1239,3 +1241,141 @@ def test_window_css_styles_the_postmaster_column_and_pill_green():
     signature = _rule(css, '[id="release-signature"]', None)
     assert signature["border-top"] == "1px solid var(--ink)"
     assert signature["color"] == "var(--ink)"
+
+
+def test_index_html_has_the_counter_control_and_dialog():
+    html = _read("index.html")
+    plate = re.search(r'<header id="plate">.*?</header>', html, re.DOTALL)
+    assert plate is not None
+    control = re.search(r'<div id="counter">.*?</div>', plate[0], re.DOTALL)
+    assert control is not None
+    assert plate[0].index('id="certified-count"') < plate[0].index('id="counter"')
+    for text in (
+        '<p id="counter-status" role="status"><span id="counter-pill" hidden></span></p>',
+        '<button type="button" id="counter-open">Open counter</button>',
+        '<button type="button" id="counter-close" hidden>Close counter</button>',
+        '<p id="counter-message" class="admin-message" role="status" hidden></p>',
+    ):
+        assert text in control[0]
+    dialog = re.search(r'<dialog id="counter-dialog".*?</dialog>', html, re.DOTALL)
+    assert dialog is not None
+    opening = dialog[0][: dialog[0].index(">") + 1]
+    for attribute in (
+        'role="dialog"',
+        'aria-modal="true"',
+        'aria-labelledby="counter-title"',
+        'aria-describedby="counter-warning"',
+    ):
+        assert attribute in opening
+    assert '<h2 id="counter-title">Open the counter for 60 minutes</h2>' in dialog[0]
+    assert (
+        '<p id="counter-warning">Tunnel mail will be delivered before the postmaster'
+        " reads it.</p>" in dialog[0]
+    )
+    form = re.search(
+        r'<form id="counter-form" method="dialog">.*?</form>', dialog[0], re.DOTALL
+    )
+    assert form is not None
+    field = re.search(r'<input [^>]*id="counter-pin"[^>]*>', form[0])
+    assert field is not None
+    for attribute in (
+        'type="password"',
+        'inputmode="numeric"',
+        'autocomplete="off"',
+        'maxlength="4"',
+        'pattern="[0-9]{4}"',
+        "required",
+    ):
+        assert attribute in field[0]
+    assert '<label for="counter-pin">PIN</label>' in form[0]
+    signature = '<p id="counter-signature">Your PIN is your signature.</p>'
+    message = '<p id="counter-dialog-message" role="alert" hidden></p>'
+    assert form[0].index(field[0]) < form[0].index(signature) < form[0].index(message)
+    assert '<button type="submit" id="counter-yes">Open</button>' in form[0]
+    assert '<button type="button" id="counter-cancel">Cancel</button>' in form[0]
+
+
+def test_window_js_has_the_counter():
+    javascript = _read("window.js")
+    for text in (
+        '"/api/counter"',
+        '"/api/admin/counter/open"',
+        '"/api/admin/counter/close"',
+        '"Counter open"',
+        '"Open until "',
+        '" min left"',
+    ):
+        assert text in javascript
+    assert javascript.count("setInterval(") == 2
+    assert re.search(r"\b(alert|confirm|prompt)\s*\(", javascript) is None
+    render = _function_body(javascript, "renderCounter")
+    assert "pill.textContent = " in render
+    assert "toLocaleTimeString(" in render
+    assert "Math.max(1, Math.ceil(" in render
+    assert "pill.title = absoluteTime(until);" in render
+    assert 'getElementById("counter-open").hidden = open;' in render
+    assert 'getElementById("counter-close").hidden = !open;' in render
+    assert "syncAttention();" in render
+    load = _function_body(javascript, "loadCounter")
+    assert 'fetch("/api/counter")' in load
+    assert "showSession();" in load
+    opening = _function_body(javascript, "openCounter")
+    assert 'adminPost("counter-dialog", button, "/api/admin/counter/open"' in opening
+    assert "pin: field.value" in opening
+    assert opening.index("adminPost(") < opening.index('field.value = "";')
+    assert opening.index('field.value = "";') < opening.index("if (answer === null)")
+    assert "renderCounter(answer.open_until)" in opening
+    closing = _function_body(javascript, "closeCounter")
+    assert 'adminPost("counter", button, "/api/admin/counter/close", {})' in closing
+    assert "loadCounter();" in closing
+    assert 'getElementById("counter-open").focus()' in closing
+    dialog = _function_body(javascript, "openCounterDialog")
+    assert dialog.index('"plate").inert = true') < dialog.index("showModal()")
+    assert 'getElementById("counter-pin").focus()' in dialog
+    bind = _function_body(javascript, "bindCounter")
+    close = bind[bind.index('dialog.addEventListener("close"') :]
+    assert 'getElementById("counter-pin").value = "";' in close
+    assert 'setMessage("counter-dialog", "");' in close
+    assert '"plate").inert = false' in close
+    assert "trapTab(dialog);" in bind
+    assert "bindCounter();" in _function_body(javascript, "bindAdmin")
+    tick = _function_body(javascript, "tickSince")
+    assert tick.index("loadCounter();") < tick.index("if (busy) return;")
+    boot = _function_body(javascript, "boot")
+    assert boot.index("showAdmin()") < boot.index("loadCounter()")
+    show = _function_body(javascript, "showAdmin")
+    assert 'getElementById("counter").hidden = true' in show
+    assert "loadCounter" not in show
+
+
+def test_window_js_lists_the_open_counter_first_in_the_strip():
+    javascript = _read("window.js")
+    sync = _function_body(javascript, "syncAttention")
+    assert sync.index('"Counter open"') < sync.index('"To sign"')
+    assert 'attentionItem("Counter open", null' in sync
+    assert '"counter-close"' in sync
+    assert (
+        'getElementById("attention-clear").hidden = list.children.length > 0;' in sync
+    )
+    item = _function_body(javascript, "attentionItem")
+    assert "count === null" in item
+    assert 'button.setAttribute("aria-label", label);' in item
+    assert 'target.tagName === "BUTTON"' in item
+
+
+def test_window_css_styles_the_counter_pill_red():
+    css = _read("window.css")
+    pill = _rule(css, '[id="counter-pill"]', None)
+    assert pill["background"] == "var(--stamp-red)"
+    assert pill["color"] == "var(--paper)"
+    assert "border-radius" in pill and "padding" in pill
+    assert "var(--certified-green)" not in pill.values()
+    for selector in ('[id="counter"]', '[id="counter-pill"]'):
+        assert _rule(css, f"{selector}[hidden]", None)["display"] == "none"
+    button = _rule(css, '[id="counter-open"]', None)
+    assert button == _rule(css, '[id="compose-open"]', None)
+    assert '[id="counter-close"]' in next(
+        selectors
+        for _at, selectors, _body in _css_rules(css)
+        if '[id="counter-open"]' in selectors and '[id="compose-open"]' in selectors
+    )
