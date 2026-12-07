@@ -1440,11 +1440,43 @@ let glance trigger itself), throttled to one run a second: a change runs
 glance 1 second later and changes before that join it, one run at a time.
 There is no timer: with the store idle, glance never runs. It is an
 accessory app (no Dock icon or menu bar) in a non-activating panel just above
-the desktop icons, on every Space, dragged by its background; its origin is
-saved in the `postoffice.desk-tile` defaults suite and restored at launch,
-falling back to the main screen's top-right corner when off every screen.
-Starting the window from the tile, the `.app` bundle and the install are
-F09-S03.
+the desktop icons, on every Space, dragged by its background (a press that
+moves more than 3 points is a drag; one that moves at most 3 is a click); its
+origin is saved in the `postoffice.desk-tile` defaults suite and restored at
+launch, falling back to the main screen's top-right corner when off every
+screen.
+
+The tile owns the window. At launch it starts `postoffice window` (the same
+binary, with the one argument `window`, its own environment, no shell and
+stdin from `/dev/null`) as its child and keeps the launch link in memory only:
+never in a file, a log, its defaults or a process argument, and the child's
+stderr is used only to tell its state. The child counts as serving only once
+it has printed its `Post office window: http://<host>:<port>/?key=<key>` line
+(loopback host, key of `[A-Za-z0-9_-]`) and uvicorn has written `Uvicorn
+running on` to stderr, because the window prints its link before it binds the
+port. A first stdout line that is not such a link ends the child. A click
+opens the target with `NSWorkspace.shared.open`: the keyed link while the
+child is serving, `http://127.0.0.1:7312/` without a key while the port is
+held by another window, and nothing while the child is starting or stopped.
+A child that exits is restarted after 1 second, doubling to 60, and the
+backoff goes back to 1 once a child is serving. Meanwhile a footer shows under
+the counts or the status text: `Window running elsewhere` when the child's
+stderr said `address already in use`, else `Window stopped` (no store, a
+crash, a kill). SIGTERM, SIGINT, SIGHUP and a normal quit stop the child
+(SIGTERM, then SIGKILL 5 seconds later) and wait for it to be gone, at most
+about 6 seconds, before the tile exits, so `launchctl bootout` and Ctrl-C
+leave no window behind; a tile killed with SIGKILL can leave its window
+running, and the next tile then shows `Window running elsewhere` until
+`scripts/window-stop.sh` stops it.
+
+`scripts/install-desk-tile.sh` (macOS only) builds the release binary, unloads
+any loaded `postoffice-desk-tile` agent, replaces `~/Applications/Desk
+Tile.app` (bundle id `postoffice.desk-tile.app`, `LSUIElement` true, not
+signed), writes the LaunchAgent `~/Library/LaunchAgents/postoffice-desk-tile.plist`
+(label `postoffice-desk-tile`, `RunAtLoad` and `KeepAlive`, stdout and stderr
+to `~/Library/Logs/postoffice-desk-tile.log`), checks both plists with
+`plutil -lint` and loads it with `launchctl bootstrap`. It is safe to run
+again, and it never runs the window or sees a launch key.
 
 ## Validation
 
@@ -1468,6 +1500,11 @@ in `apps/desk-tile/` (naming the toolchain's Swift Testing macro folder with
 `-Xswiftc -plugin-path`, which the default build system sometimes leaves out
 on an incremental build); elsewhere, CI's Linux runner included, the module
 is skipped with `the desk tile needs macOS and swift`.
+`tests/test_install_desk_tile.py` checks `scripts/install-desk-tile.sh` with
+`shellcheck` when it is on the PATH, else `bash -n`, on every platform, and on
+macOS runs it twice with a temporary `HOME` and stub `swift` and `launchctl`,
+checking the bundle, both plists and that each `bootstrap` follows a
+`bootout`; it never touches the real `HOME` or launchd.
 
 ## Conventions
 

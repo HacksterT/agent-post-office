@@ -744,9 +744,9 @@ log line `alert failed`, and the relay goes on relaying.
 ## 6. Open the window
 
 The window is your view of every box's mail, and it lets you write as
-`troy`. Mail delivery doesn't need it, so it has no LaunchAgent: start it
-when you want it and stop it when you're done. It sends with the `troy`
-token from section 3:
+`troy`. Mail delivery doesn't need it, so it has no LaunchAgent of its own:
+start it when you want it and stop it when you're done, or let the desk tile
+(below) run it for you. It sends with the `troy` token from section 3:
 
 ```bash
 <checkout>/scripts/window-start.sh
@@ -776,6 +776,50 @@ deactivate, reactivate; `troy` can't be deactivated here) and Tokens (issue
 to the Keychain and/or the token file, list, revoke). Deactivating a box and
 revoking a token ask you to confirm first. "Back to the counter" returns to
 the mail, with any change applied.
+
+### Desk tile
+
+The desk tile is a small wood-and-brass square on your desktop that shows
+what waits on you and opens the window with one click. Install it once; it
+needs `~/.local/bin/postoffice` (section 1) and the Command Line Tools
+(`xcode-select --install`), not Xcode:
+
+```bash
+<checkout>/scripts/install-desk-tile.sh
+```
+
+The script builds the tile, puts it in `~/Applications` as the app `Desk
+Tile` and loads the LaunchAgent
+`~/Library/LaunchAgents/postoffice-desk-tile.plist`, which starts it at login
+and restarts it if it exits. Its log is
+`~/Library/Logs/postoffice-desk-tile.log`. Run the script again after
+pulling changes: it replaces the app and the agent cleanly.
+
+The tile shows three counts, `In line`, `Flagged` and `To sign`, with a red
+light by each one above 0, or `All clear` when all three are 0. It shows
+`No post office` when there is no store yet and `Can't read the post office`
+for any other failure. A footer under them says `Window stopped` while the
+window is down (the tile restarts it, waiting 1 second at first and up to 60)
+or `Window running elsewhere` when another window holds port 7312. Drag the
+tile to move it; it remembers its place.
+
+The tile owns the window: it runs `postoffice window` itself and keeps the
+launch key in memory, so a click opens the counter already signed in. While
+the tile runs, don't use `window-start.sh`: a window started by hand takes
+the port, so the tile shows `Window running elsewhere` and a click opens the
+page without a key, which asks you to sign in. If the tile shows that and you
+started no window, run `<checkout>/scripts/window-stop.sh`; the tile takes
+the port back within 60 seconds.
+
+To remove it:
+
+```bash
+launchctl bootout gui/$(id -u)/postoffice-desk-tile
+rm ~/Library/LaunchAgents/postoffice-desk-tile.plist
+rm -r ~/Applications/"Desk Tile".app
+rm ~/Library/Logs/postoffice-desk-tile.log
+defaults delete postoffice.desk-tile   # optional: forgets its place
+```
 
 ## 7. Teach each agent the postoffice skill
 

@@ -2,10 +2,14 @@ import AppKit
 import DeskTileCore
 
 /// Wires the tile together: the window and its saved place, the data-home
-/// watcher, the throttle and glance. Glance runs at launch, on wake and after
-/// a change to `postoffice.db` or `postoffice.db-wal`; never on a schedule.
+/// watcher, the throttle and glance, and the window child. Glance runs at
+/// launch, on wake and after a change to `postoffice.db` or
+/// `postoffice.db-wal`; never on a schedule.
 @MainActor
-final class TileController: NSObject, NSWindowDelegate {
+final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
+    /// Long enough for the child's SIGTERM, then its SIGKILL 5 seconds later.
+    static let quitWait: Double = 6
+
     private let paths = TilePaths(environment: ProcessInfo.processInfo.environment)
     private let defaults = UserDefaults(suiteName: TilePosition.suiteName) ?? .standard
     private let view = TileView()
@@ -14,6 +18,7 @@ final class TileController: NSObject, NSWindowDelegate {
     private var watcher: Watcher?
     private var watchedHome: String?
     private var watcherState = WatcherState()
+    private var supervisor: WindowSupervisor?
 
     func start() {
         let screens = NSScreen.screens
@@ -35,6 +40,16 @@ final class TileController: NSObject, NSWindowDelegate {
             scheduler: MainQueueScheduler(),
             run: { done in GlanceRunner.runInBackground(binary: binary, completion: done) },
             onOutcome: { [weak self] outcome in self?.show(outcome) })
+
+        let supervisor = WindowSupervisor(
+            launcher: ProcessWindowLauncher(binary: binary), scheduler: MainQueueScheduler(),
+            onChange: { [weak self] state in self?.view.footer = state.footer })
+        self.supervisor = supervisor
+        view.onClick = { [weak self] in
+            guard let target = self?.supervisor?.state.clickTarget else { return }
+            NSWorkspace.shared.open(target)
+        }
+        supervisor.start()
 
         startWatching()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -79,6 +94,17 @@ final class TileController: NSObject, NSWindowDelegate {
 
     private func show(_ outcome: GlanceOutcome) {
         view.state = watcherState.display(outcome)
+    }
+
+    /// Stops the window child and waits for it to be gone, at most about 6
+    /// seconds; it is never restarted after this.
+    func stopWindow() {
+        supervisor?.stop()
+        _ = supervisor?.waitUntilChildGone(timeout: Self.quitWait)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopWindow()
     }
 
     func windowDidMove(_ notification: Notification) {
