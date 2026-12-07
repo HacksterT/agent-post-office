@@ -1315,7 +1315,6 @@ def test_window_js_has_the_counter():
     assert "pill.title = absoluteTime(until);" in render
     assert 'getElementById("counter-open").hidden = open;' in render
     assert 'getElementById("counter-close").hidden = !open;' in render
-    assert 'classList.toggle("counter-is-open", open)' in render
     assert "syncAttention();" in render
     load = _function_body(javascript, "loadCounter")
     assert 'fetch("/api/counter")' in load
@@ -1373,7 +1372,7 @@ def test_window_css_styles_the_counter_pill_red():
     assert "var(--certified-green)" not in pill.values()
     for selector in ('[id="counter"]', '[id="counter-pill"]'):
         assert _rule(css, f"{selector}[hidden]", None)["display"] == "none"
-    row = _rule(css, '[id="counter"].counter-is-open', None)
+    row = _rule(css, '[id="counter"]', None)
     assert row["flex-basis"] == "100%"
     assert int(row["order"]) < int(_rule(css, '[id="attention"]', None)["order"])
     button = _rule(css, '[id="counter-open"]', None)

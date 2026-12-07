@@ -356,8 +356,8 @@ a mask); the columns and idle row sit above them. The focus ring is
 `--paper` on wood (the column row and everything in a column) and ink
 (`--brass-ink`) on paper and brass.
 The plate (`position: sticky`, top 0) holds the title, "Write a letter", the
-Certified pill, the open counter control (see below) and "Back office", and
-under them the attention strip
+Certified pill and "Back office", then a row with the open counter control
+(see below), and under them the attention strip
 (`<nav id="attention" aria-label="Needs attention">`): only what is waiting,
 two items to a column (`grid-auto-flow: column`, two rows), each a button
 with a red `--stamp-red` light, a name and a count that scrolls to and
@@ -604,8 +604,9 @@ runs `counter.close_counter` in one `db.connect` transaction: 200
 counter was open, `{"closed": false}` and no row when it was closed or
 expired.
 
-On the plate, after the Certified pill, the counter control shows `Open
-counter` while the counter is closed. While it is open it shows instead a
+The counter control has its own row on the plate, between the title row and
+the attention strip, open or closed. It shows `Open counter` while the
+counter is closed. While it is open it shows instead a
 `--stamp-red` pill with `--paper` text, `Open until <local time> · <n> min
 left` (minutes rounded up, at least 1; the absolute time as its title), in a
 `role="status"` live region, and a `Close counter` button. The control reads

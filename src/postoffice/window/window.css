@@ -130,19 +130,16 @@ body {
   display: none;
 }
 
-/* The open counter: a red pill while tunnel mail goes through unheld. */
+/* The open counter: a red pill while tunnel mail goes through unheld. It
+   takes its own row above the strip, open or closed, so the title row keeps
+   its buttons where they are. */
 [id="counter"] {
+  flex-basis: 100%;
+  order: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 0.75rem;
-}
-
-/* While open the counter takes its own row above the strip, so the title row
-   keeps its buttons where they are. */
-[id="counter"].counter-is-open {
-  flex-basis: 100%;
-  order: 1;
+  row-gap: 0.4rem;
 }
 
 [id="counter-status"] {
@@ -150,9 +147,16 @@ body {
   font-size: 1rem;
 }
 
+/* Space follows each item, so a hidden pill leaves no gap and wrapped lines
+   start at the edge. */
+[id="counter"] button {
+  margin-right: 0.75rem;
+}
+
 [id="counter-pill"] {
   display: inline-block;
   padding: 0.15rem 0.65rem;
+  margin-right: 0.75rem;
   border-radius: 999px;
   background: var(--stamp-red);
   color: var(--paper);
