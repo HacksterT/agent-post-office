@@ -5,6 +5,7 @@ temporary store, so no model is called and no server runs.
 """
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -888,8 +889,11 @@ def test_log_and_stats_write_nothing(capsys, monkeypatch):
 
 def test_not_reachable_over_mcp():
     assert set(shim.TOOL_NAMES) == test_server.TOOL_NAMES
-    for name in ("server", "shim", "window", "client", "hook", "mail"):
+    for name in ("server", "shim", "client", "hook", "mail"):
         assert "screening_log" not in (SRC / f"{name}.py").read_text()
+    # The window reaches only `review`, for Troy's Fair flag and Too strict.
+    uses = re.findall(r"screening_log\.(\w+)", (SRC / "window.py").read_text())
+    assert set(uses) == {"review", "Refused"}
 
 
 def test_postmaster_help_lists_every_command(capsys):

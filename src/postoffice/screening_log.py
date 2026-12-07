@@ -323,12 +323,17 @@ def stats_line(line: dict[str, Any]) -> str:
 
 
 def review(
-    conn: sqlite3.Connection, message_id: str, mark: str, note: str | None
+    conn: sqlite3.Connection,
+    message_id: str,
+    mark: str,
+    note: str | None,
+    *,
+    via: str | None = None,
 ) -> None:
     """Store Troy's mark on a screened letter and audit it, in the caller's transaction.
 
     Replaces any earlier review whole. The `postmaster_review` row holds the
-    mark only, never the note.
+    mark only, never the note; `via` is added to its detail as ` via=<via>`.
     """
     found = conn.execute(
         "SELECT 1 FROM messages WHERE message_id = ?", (message_id,)
@@ -346,4 +351,5 @@ def review(
         " VALUES (?, ?, ?, ?)",
         (message_id, mark, note, db.utc_now()),
     )
-    audit.record(conn, None, "postmaster_review", message_id, f"mark={mark}")
+    detail = f"mark={mark}" if via is None else f"mark={mark} via={via}"
+    audit.record(conn, None, "postmaster_review", message_id, detail)

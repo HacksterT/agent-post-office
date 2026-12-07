@@ -430,7 +430,7 @@ Tradeoff, stated plainly: four digits are 10,000 guesses. The lockout protects t
 
 Every flag, every new Certified letter and every PIN lockout raises an alert, in two places:
 
-1. **The window.** A flagged envelope carries a mark and its rule ids; Certified letters wait in a Certified tray on the counter.
+1. **The window.** A flagged envelope carries a mark and its rule ids and waits in the Postmaster column until Troy marks the flag fair or too strict; Certified letters wait there to be signed for.
 2. **Telegram.** The post office runs an alert command (`$POSTOFFICE_ALERT_COMMAND`, an absolute path, no shell, 10-second limit) with one JSON line of headers on stdin. The repository ships `scripts/telegram-alert.sh`, which sends one message through the Telegram Bot API with Ezra's existing bot. Its bot token and chat id are `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in this repository's `.env`, which only that script reads (Troy's decision); the Python code never does, and agents still never read `.env`. A Certified alert ends with "Open the post office window and enter your PIN to release it." Alerts are collapsed to at most one per 5 minutes, with a count.
 
 An alert carries headers only: sender, recipients, kind, repo, the verdict, the rule ids and the message id. Never the body or the model's reason, so an alert cannot carry an injected payload to Troy's phone. The PIN is never entered in Telegram: a PIN typed into a chat stays in its history, and reading replies would mean a second consumer on Ezra's bot.

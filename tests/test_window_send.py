@@ -739,3 +739,144 @@ def test_csrf_is_never_in_the_audit_log(repos, keychain, postoffice_home):
     finally:
         conn.close()
     assert csrf not in dumped
+
+
+# --- Ack -----------------------------------------------------------------------
+
+
+def post_ack(client: Any, body: Any) -> Any:
+    csrf = csrf_of(client)
+    response: httpx.Response = client.post(
+        "/api/ack", content=json.dumps(body), headers=guarded(csrf)
+    )
+    return response
+
+
+def letter_to(recipient: str, sender: str = "claude_desktop") -> str:
+    conn = db.connect()
+    try:
+        return str(
+            send(conn, sender, to=recipient, summary="for the window")["message_id"]
+        )
+    finally:
+        conn.close()
+
+
+def acked_at(message_id: str, recipient: str) -> Any:
+    conn = db.connect()
+    try:
+        row = conn.execute(
+            "SELECT acked_at FROM deliveries WHERE message_id = ? AND recipient_box = ?",
+            (message_id, recipient),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row[0]
+
+
+def test_ack_marks_troys_copy_handled(url, keychain, postoffice_home, caplog, capsys):
+    caplog.set_level(logging.DEBUG)
+    keychain.token = issue("troy")
+    message_id = letter_to("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        response = post_ack(client, {"message_id": message_id})
+        listed = client.get("/api/mail").json()
+    assert response.status_code == 200
+    assert response.json() == {"message_id": message_id, "acked": True}
+    assert acked_at(message_id, "troy") is not None
+    assert ("troy", "ack", message_id, None) in audit_entries()
+    [row] = [item for item in listed if item["message_id"] == message_id]
+    assert row["acked_at"] is not None
+    assert_no_leak(keychain.token, response, caplog, capsys)
+
+
+def test_a_repeat_ack_changes_nothing(url, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    message_id = letter_to("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        assert post_ack(client, {"message_id": message_id}).status_code == 200
+        first = acked_at(message_id, "troy")
+        assert post_ack(client, {"message_id": message_id}).status_code == 200
+    assert acked_at(message_id, "troy") == first
+
+
+def test_ack_reaches_only_troys_own_mail(url, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    message_id = letter_to("claude_code")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        response = post_ack(client, {"message_id": message_id})
+    assert response.status_code == 400
+    # The MCP SDK prefixes every tool error it raises; the server's text follows.
+    assert response.json() == {"error": "Error executing tool ack: message not found"}
+    assert acked_at(message_id, "claude_code") is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"message_id": 7}, {"message_id": "not-a-ulid"}, {"message_id": None}],
+)
+def test_ack_needs_a_message_id(url, keychain, postoffice_home, body):
+    keychain.token = issue("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        csrf = csrf_of(client)
+        before = len(keychain.calls)
+        response = client.post(
+            "/api/ack", content=json.dumps(body), headers=guarded(csrf)
+        )
+    assert response.status_code == 400
+    assert response.json() == {"error": window.ACK_ID}
+    assert len(keychain.calls) == before
+
+
+@pytest.mark.parametrize("drop", ["X-Window-CSRF", "Origin", "Content-Type"])
+def test_ack_is_guarded_like_send(url, keychain, postoffice_home, drop):
+    keychain.token = issue("troy")
+    message_id = letter_to("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        headers = guarded(csrf_of(client))
+        del headers[drop]
+        before = len(keychain.calls)
+        response = client.post(
+            "/api/ack", content=json.dumps({"message_id": message_id}), headers=headers
+        )
+    assert response.status_code == 403
+    assert response.text == "Refused."
+    assert len(keychain.calls) == before
+    assert acked_at(message_id, "troy") is None
+
+
+def test_ack_without_a_token(url, keychain, postoffice_home):
+    message_id = letter_to("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        response = post_ack(client, {"message_id": message_id})
+    assert response.status_code == 503
+    assert response.json() == {"error": NO_TOKEN}
+    assert acked_at(message_id, "troy") is None
+
+
+def test_ack_with_a_refused_token(url, keychain, postoffice_home):
+    keychain.token = issue("troy")
+    conn = db.connect()
+    try:
+        with conn:
+            auth.revoke(conn, auth.hash_token(keychain.token)[:8])
+    finally:
+        conn.close()
+    message_id = letter_to("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        response = post_ack(client, {"message_id": message_id})
+    assert response.status_code == 503
+    assert response.json() == {"error": TOKEN_REFUSED}
+
+
+def test_ack_with_the_server_down(keychain, postoffice_home):
+    keychain.token = issue("troy")
+    message_id = letter_to("troy")
+    server_url = f"http://127.0.0.1:{free_port()}/mcp"
+    with admitted(postoffice_home, server_url) as client:
+        response = post_ack(client, {"message_id": message_id})
+    assert response.status_code == 503
+    assert response.json() == {
+        "error": f"The post office server isn't answering at {server_url}."
+    }
+    assert acked_at(message_id, "troy") is None

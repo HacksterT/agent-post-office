@@ -209,9 +209,14 @@ that is over the tunnel volume limits becomes Certified: it is stored, but no
 recipient sees it until you release it, and a Certified alert reaches you.
 
 In the window, the plate shows a green `Certified <n>` pill only while at
-least one letter is Certified, and nothing when there are none. The Certified
-tray above the columns lists each held letter: sender, recipients, kind,
-repo, summary, rules, the postmaster's reason and the message id. Release
+least one letter is Certified, and nothing when there are none, and the
+attention strip under it counts `To sign`. The Postmaster column, first on the
+counter with a green frame, lists each held letter under `To sign for`:
+sender, recipients, kind, repo, summary, rules, the postmaster's reason and
+the message id. Below them, `Flagged, for your information` lists flagged
+internal letters you have not reviewed yet; open one and answer `Was the flag
+right?` with `Fair flag` or `Too strict`, and it leaves the list. Your answers
+are the review marks `postoffice postmaster stats` counts. Release
 opens a signature step in the page: a dialog headed `Sign for this letter`
 names the letter and takes your 4-digit PIN, with the line
 `Your PIN is your signature.` under the field. Reject asks you to confirm,
