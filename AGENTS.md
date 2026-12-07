@@ -1426,10 +1426,15 @@ any other failure (earlier counts are never shown after one). A watcher
 that fails to start shows `Can't read the post office` whatever glance
 reports, until a later start attempt at launch or on wake finds the data
 home missing or starts the watcher. Nothing else:
-no mail content, buttons, menus or dialogs. The tile is one accessibility
-element labelled `Post office` whose value is the shown state as text (the
-three rows as `In line 3, Flagged 0, To sign 1`, or the status text),
-updated with each change, so VoiceOver reads it. The counts come only from
+no mail content, menus or dialogs, and nothing drawn as a button. The tile
+itself is one accessibility element with the button role, labelled `Post
+office`, whose value is the shown state as text (the three rows as `In line
+3, Flagged 0, To sign 1`, or the status text) followed by `. <footer>` when a
+footer shows (`In line 3, Flagged 0, To sign 1. Window stopped`; the footer
+alone before the first glance answer), updated when either changes, so
+VoiceOver reads it. A VoiceOver press calls the same handler as a click, so
+it opens what a click opens and nothing while the window is starting or
+stopped. The counts come only from
 `postoffice glance`: the binary is `$POSTOFFICE_BIN`, else
 `~/.local/bin/postoffice`, run with the one argument `glance`, its own
 environment, no shell and a 10-second limit, off the main thread. The data

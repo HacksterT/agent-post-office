@@ -48,6 +48,17 @@ public enum DisplayState: Equatable, Sendable {
         }
         return status ?? ""
     }
+
+    /// The tile's accessibility value: the state text, then `. <footer>` when a
+    /// footer shows; the footer alone before the first glance answer.
+    public static func accessibilityValue(state: DisplayState?, footer: String?) -> String? {
+        switch (state, footer) {
+        case (let state?, let footer?): "\(state.accessibilityText). \(footer)"
+        case (let state?, nil): state.accessibilityText
+        case (nil, let footer?): footer
+        case (nil, nil): nil
+        }
+    }
 }
 
 /// A count of 0 to 99 as its digits; anything over 99 as `99+`.

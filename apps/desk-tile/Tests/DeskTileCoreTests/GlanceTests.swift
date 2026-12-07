@@ -134,4 +134,52 @@ private func parse(_ text: String) -> Counts? {
         #expect(DisplayState(.noStore).accessibilityText == "No post office")
         #expect(DisplayState(.failure).accessibilityText == "Can't read the post office")
     }
+
+    @Test func accessibilityValueAddsEachFooterToTheRows() {
+        let state = DisplayState(.counts(Counts(inLine: 3, flagged: 0, toSign: 1)))
+        #expect(
+            DisplayState.accessibilityValue(
+                state: state, footer: WindowSupervisor.State.stopped.footer)
+                == "In line 3, Flagged 0, To sign 1. Window stopped")
+        #expect(
+            DisplayState.accessibilityValue(
+                state: state, footer: WindowSupervisor.State.elsewhere.footer)
+                == "In line 3, Flagged 0, To sign 1. Window running elsewhere")
+    }
+
+    @Test func accessibilityValueAddsEachFooterToTheStatus() {
+        let stopped = WindowSupervisor.State.stopped.footer
+        let elsewhere = WindowSupervisor.State.elsewhere.footer
+        #expect(
+            DisplayState.accessibilityValue(state: .noStore, footer: stopped)
+                == "No post office. Window stopped")
+        #expect(
+            DisplayState.accessibilityValue(state: .noStore, footer: elsewhere)
+                == "No post office. Window running elsewhere")
+        #expect(
+            DisplayState.accessibilityValue(state: .allClear, footer: stopped)
+                == "All clear. Window stopped")
+        #expect(
+            DisplayState.accessibilityValue(state: .allClear, footer: elsewhere)
+                == "All clear. Window running elsewhere")
+    }
+
+    @Test func accessibilityValueIsTheStateTextWithNoFooter() {
+        let rows = DisplayState(.counts(Counts(inLine: 3, flagged: 0, toSign: 1)))
+        for state in [rows, .allClear, .noStore, .failure] {
+            #expect(
+                DisplayState.accessibilityValue(state: state, footer: nil)
+                    == state.accessibilityText)
+        }
+    }
+
+    @Test func accessibilityValueIsTheFooterAloneWithNoState() {
+        #expect(
+            DisplayState.accessibilityValue(state: nil, footer: "Window stopped")
+                == "Window stopped")
+        #expect(
+            DisplayState.accessibilityValue(state: nil, footer: "Window running elsewhere")
+                == "Window running elsewhere")
+        #expect(DisplayState.accessibilityValue(state: nil, footer: nil) == nil)
+    }
 }
