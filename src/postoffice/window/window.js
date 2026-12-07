@@ -27,6 +27,9 @@
   let confirmGo = false;
   let repoBeforeAdmin = null;
   let releaseId = null;
+  let certifiedCount = 0;
+  let placeWaiting = false;
+  let flaggedCount = 0;
   let releaseOpener = null;
 
   function asText(value) {
@@ -119,6 +122,7 @@
       flagged: screening.status === "flagged",
       rules: rules.map(asText).join(", "),
       reason: asText(screening.reason),
+      review: typeof screening.review === "string" ? screening.review : null,
     };
   }
 
@@ -128,6 +132,36 @@
     let label = ", flagged by the postmaster";
     if (screening.rules !== "") label += ": " + screening.rules;
     return label;
+  }
+
+  const KIND_WORDS = { note: "Note", task: "Task", admin: "Admin" };
+
+  function kindWord(kind) {
+    return KIND_WORDS[kind] || asText(kind);
+  }
+
+  // The postmark carries who sent the letter and when, in one small box.
+  function postmark(sender, created) {
+    const mark = document.createElement("span");
+    mark.className = "postmark";
+    const from = document.createElement("span");
+    from.className = "postmark-sender";
+    from.textContent = asText(sender);
+    const when = document.createElement("time");
+    when.className = "when";
+    const rel = relativeLabel(created);
+    when.textContent = rel.text;
+    when.title = rel.title;
+    mark.append(from, document.createTextNode(" · "), when);
+    return mark;
+  }
+
+  // Kind and repo share one tag shape, so every letter reads the same way.
+  function tag(className, text) {
+    const node = document.createElement("span");
+    node.className = "tag " + className;
+    node.textContent = text;
+    return node;
   }
 
   function fillEnvelope(button, row, dropIn) {
@@ -140,31 +174,29 @@
         asText(row.sender_box) +
         ": " +
         asText(row.summary) +
+        (row.read_at == null ? ", unopened" : ", opened") +
         screeningLabel(screening),
     );
     clearChildren(button);
-
-    const sender = document.createElement("span");
-    sender.className = "sender";
-    sender.textContent = asText(row.sender_box);
 
     const summary = document.createElement("span");
     summary.className = "summary";
     summary.textContent = asText(row.summary);
 
-    const when = document.createElement("time");
-    when.className = "when";
-    const rel = relativeLabel(row.created_at);
-    when.textContent = rel.text;
-    when.title = rel.title;
-
-    button.append(sender, summary, when);
+    button.append(
+      postmark(row.sender_box, row.created_at),
+      tag("kind-tag kind-" + asText(row.kind), kindWord(row.kind)),
+      summary,
+    );
 
     if (typeof row.recipient_repo === "string") {
-      const repo = document.createElement("span");
-      repo.className = "repo-tag";
-      repo.textContent = row.recipient_repo;
-      button.append(repo);
+      button.append(tag("repo-tag", row.recipient_repo));
+    }
+    if (row.kind === "task" && typeof row.task_state === "string") {
+      const state = document.createElement("span");
+      state.className = "task-state";
+      state.textContent = row.task_state;
+      button.append(state);
     }
     if (row.has_files === true) {
       const clip = document.createElement("span");
@@ -173,35 +205,17 @@
       clip.textContent = "📎";
       button.append(clip);
     }
-    if (row.kind === "task") {
-      const stamp = document.createElement("span");
-      stamp.className = "task-stamp";
-      stamp.textContent = "TASK";
-      button.append(stamp);
-      if (typeof row.task_state === "string") {
-        const state = document.createElement("span");
-        state.className = "task-state";
-        state.textContent = row.task_state;
-        button.append(state);
-      }
-    }
-    if (row.kind === "admin") {
-      const stamp = document.createElement("span");
-      stamp.className = "admin-stamp";
-      stamp.textContent = "Admin";
-      button.append(stamp);
-    }
     if (screening != null && screening.flagged) {
       const flag = document.createElement("span");
       flag.className = "flag-mark";
       flag.textContent = "Flagged";
-      button.append(flag);
       if (screening.rules !== "") {
         const rules = document.createElement("span");
         rules.className = "flag-rules";
         rules.textContent = screening.rules;
-        button.append(rules);
+        flag.append(rules);
       }
+      button.append(flag);
     }
     if (screening != null && !screening.flagged) {
       const quiet = document.createElement("span");
@@ -359,23 +373,17 @@
   function syncColumn(boxId) {
     const column = columnByBox.get(boxId);
     let unacked = 0;
-    let oldest = null;
     for (let index = 0; index < column.keys.length; index += 1) {
-      const row = rows.get(column.keys[index]);
-      if (row.acked_at != null) continue;
-      unacked += 1;
-      if (
-        oldest === null ||
-        row.created_at < oldest.created_at ||
-        (row.created_at === oldest.created_at && row.message_id < oldest.message_id)
-      ) {
-        oldest = row;
-      }
+      if (rows.get(column.keys[index]).acked_at == null) unacked += 1;
     }
     column.unacked = unacked;
-    column.count.textContent = unacked + " in line";
-    column.serving.textContent =
-      oldest === null ? "No one in line" : "Now serving: " + asText(oldest.summary);
+    column.count.textContent = unacked === 0 ? "No one in line" : unacked + " in line";
+    // A box with no one in line shrinks to its sign and moves to the idle row.
+    const idle = unacked === 0;
+    if (column.section.classList.contains("column-idle") !== idle) {
+      column.section.classList.toggle("column-idle", idle);
+      placeWaiting = true;
+    }
     const handled = column.stubKeys.length;
     column.empty.hidden = column.keys.length + handled !== 0;
     column.drawer.hidden = handled === 0;
@@ -387,12 +395,16 @@
 
   function syncColumns() {
     for (const boxId of columnByBox.keys()) syncColumn(boxId);
+    syncAttention();
   }
 
-  // Columns run by unacked count, highest first, then box id; the windows are
-  // renumbered to match. Focus inside the row survives the move.
+  // The Postmaster column stays first; boxes with letters in line follow by
+  // unacked count, highest first, then box id. Boxes with no one in line sit
+  // in the idle row by box id. Focus inside either row survives the move.
   function orderColumns() {
-    const row = document.getElementById("columns");
+    placeWaiting = false;
+    const busyRow = document.getElementById("columns");
+    const idleRow = document.getElementById("idle");
     const order = Array.from(columnByBox.values());
     order.sort(function (a, b) {
       if (a.unacked !== b.unacked) return b.unacked - a.unacked;
@@ -400,20 +412,138 @@
       if (a.boxId > b.boxId) return 1;
       return 0;
     });
+    const busy = order.filter(function (column) {
+      return column.unacked > 0;
+    });
+    const idle = order.filter(function (column) {
+      return column.unacked === 0;
+    });
     let changed = false;
-    for (let index = 0; index < order.length; index += 1) {
-      if (row.children[index] !== order[index].section) changed = true;
-      order[index].number.textContent = "Window " + String(index + 1);
+    for (let index = 0; index < busy.length; index += 1) {
+      if (busyRow.children[index + 1] !== busy[index].section) changed = true;
+    }
+    for (let index = 0; index < idle.length; index += 1) {
+      if (idleRow.children[index] !== idle[index].section) changed = true;
     }
     if (!changed) return;
     const focused = document.activeElement;
-    const inside = focused !== null && row.contains(focused);
-    for (let index = 0; index < order.length; index += 1) {
-      row.append(order[index].section);
+    const inside =
+      focused !== null && (busyRow.contains(focused) || idleRow.contains(focused));
+    for (let index = 0; index < busy.length; index += 1) {
+      busyRow.append(busy[index].section);
+    }
+    for (let index = 0; index < idle.length; index += 1) {
+      idleRow.append(idle[index].section);
     }
     if (inside && document.activeElement !== focused) {
       focused.focus({ preventScroll: true });
     }
+    idleRow.hidden = idle.length === 0;
+  }
+
+  // The Postmaster column lists each flagged letter on the counter once, for
+  // the owner's information; the letter itself stays in its recipients' boxes.
+  function syncFlagged() {
+    const letters = new Map();
+    for (const row of rows.values()) {
+      const screening = screeningOf(row);
+      if (screening === null || !screening.flagged || screening.review !== null) continue;
+      const entry = letters.get(row.message_id);
+      if (entry === undefined) {
+        letters.set(row.message_id, { row: row, to: [row.recipient_box], rules: screening.rules });
+      } else {
+        entry.to.push(row.recipient_box);
+      }
+    }
+    const ordered = Array.from(letters.values());
+    ordered.sort(function (a, b) {
+      if (a.row.message_id > b.row.message_id) return -1;
+      if (a.row.message_id < b.row.message_id) return 1;
+      return 0;
+    });
+    const list = document.getElementById("flagged-list");
+    clearChildren(list);
+    for (let index = 0; index < ordered.length; index += 1) {
+      const entry = ordered[index];
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "stub flagged-stub";
+      const line = document.createElement("span");
+      line.className = "sender";
+      line.textContent = asText(entry.row.sender_box) + " to " + entry.to.sort().join(", ");
+      const summary = document.createElement("span");
+      summary.className = "summary";
+      summary.textContent = asText(entry.row.summary);
+      const rules = document.createElement("span");
+      rules.className = "flag-rules";
+      rules.textContent = entry.rules === "" ? "Flagged" : "Flagged: " + entry.rules;
+      button.append(line, summary, rules);
+      button.setAttribute(
+        "aria-label",
+        "Flagged letter from " + asText(entry.row.sender_box) + ": " + asText(entry.row.summary),
+      );
+      const messageId = entry.row.message_id;
+      button.addEventListener("click", function () {
+        opener = button;
+        loadLetter(messageId);
+      });
+      item.append(button);
+      list.append(item);
+    }
+    document.getElementById("flagged-empty").hidden = ordered.length > 0;
+    flaggedCount = ordered.length;
+    syncAttention();
+  }
+
+  // The strip under the plate: only what is waiting, each with a red light.
+  // Each item jumps to its column.
+  function attentionItem(label, count, target) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "attention-item";
+    const light = document.createElement("span");
+    light.className = "attention-light";
+    light.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "attention-name";
+    name.textContent = label;
+    const number = document.createElement("span");
+    number.className = "attention-count";
+    number.textContent = String(count);
+    button.append(light, name, number);
+    button.setAttribute("aria-label", label + ": " + count);
+    button.addEventListener("click", function () {
+      target.scrollIntoView({ block: "start", behavior: "smooth" });
+      const focusable = target.querySelector("h2");
+      if (focusable !== null) {
+        focusable.tabIndex = -1;
+        focusable.focus({ preventScroll: true });
+      }
+    });
+    item.append(button);
+    return item;
+  }
+
+  function syncAttention() {
+    const list = document.getElementById("attention-list");
+    clearChildren(list);
+    const postmaster = document.getElementById("postmaster");
+    if (certifiedCount > 0) list.append(attentionItem("To sign", certifiedCount, postmaster));
+    if (flaggedCount > 0) list.append(attentionItem("Flagged", flaggedCount, postmaster));
+    const waiting = Array.from(columnByBox.values()).filter(function (column) {
+      return column.unacked > 0;
+    });
+    waiting.sort(function (a, b) {
+      if (a.unacked !== b.unacked) return b.unacked - a.unacked;
+      return a.boxId < b.boxId ? -1 : 1;
+    });
+    for (let index = 0; index < waiting.length; index += 1) {
+      const column = waiting[index];
+      list.append(attentionItem(column.name, column.unacked, column.section));
+    }
+    document.getElementById("attention-clear").hidden = list.children.length > 0;
   }
 
   function refreshTimes() {
@@ -448,31 +578,20 @@
       const door = document.createElement("div");
       door.className = "door";
 
-      const number = document.createElement("span");
-      number.className = "door-number";
-      number.textContent = "Window " + String(index + 1);
-
-      const lamp = document.createElement("span");
-      lamp.className = "lamp lamp-open";
-      lamp.textContent = "Open";
-
-      const name = document.createElement("span");
+      const name = document.createElement("h2");
       name.className = "door-name";
-      name.textContent = asText(box.display_name);
-
+      name.textContent = asText(box.display_name) + " ";
       const idLine = document.createElement("span");
       idLine.className = "door-id";
-      idLine.textContent = asText(box.box_id);
+      idLine.textContent = "(" + asText(box.box_id) + ")";
+      name.append(idLine);
+      column.id = "box-" + asText(box.box_id);
 
       const count = document.createElement("span");
       count.className = "door-count";
-      count.textContent = "0 in line";
+      count.textContent = "No one in line";
 
-      const serving = document.createElement("span");
-      serving.className = "now-serving";
-      serving.textContent = "No one in line";
-
-      door.append(number, lamp, name, idLine, count, serving);
+      door.append(name, count);
 
       const empty = document.createElement("p");
       empty.className = "empty";
@@ -501,13 +620,12 @@
       row.append(column);
       const entry = {
         boxId: box.box_id,
+        name: asText(box.display_name),
         section: column,
-        number: number,
         unacked: 0,
         keys: [],
         stubKeys: [],
         count: count,
-        serving: serving,
         empty: empty,
         list: list,
         drawer: drawer,
@@ -564,6 +682,7 @@
     refreshTimes();
     syncColumns();
     orderColumns();
+    syncFlagged();
   }
 
   function applySince(mailRows) {
@@ -591,6 +710,8 @@
     if (top !== null && (newest === null || top > newest)) newest = top;
     refreshTimes();
     syncColumns();
+    if (placeWaiting) orderColumns();
+    syncFlagged();
   }
 
   // A since response that began before a full reload was scheduled is dropped.
@@ -687,14 +808,12 @@
       const line = document.createElement("div");
       line.className = "to-row";
       line.textContent =
-        "box " +
         asText(delivery.recipient_box) +
-        ", repo " +
-        (delivery.recipient_repo == null ? "none" : asText(delivery.recipient_repo)) +
+        (delivery.recipient_repo == null ? "" : "@" + asText(delivery.recipient_repo)) +
         ", " +
-        (delivery.read_at == null ? "not read" : "read " + absoluteTime(delivery.read_at)) +
+        (delivery.read_at == null ? "unopened" : "opened " + absoluteTime(delivery.read_at)) +
         ", " +
-        (delivery.acked_at == null ? "not acked" : "acked " + absoluteTime(delivery.acked_at));
+        (delivery.acked_at == null ? "waiting" : "handled " + absoluteTime(delivery.acked_at));
       wrap.append(line);
     }
     return wrap;
@@ -771,11 +890,23 @@
     return button;
   }
 
+  // The window acks as troy only, so Ack shows only on troy's unacked copy.
+  function troyWaiting(message) {
+    const list = message.deliveries || [];
+    for (let index = 0; index < list.length; index += 1) {
+      const delivery = list[index];
+      if (delivery.recipient_box === "troy" && delivery.acked_at == null) return true;
+    }
+    return false;
+  }
+
   function renderLetter(message) {
     currentLetter = message;
     const dialog = document.getElementById("letter");
     if (dialog.open) document.getElementById("letter-close").focus();
     document.getElementById("letter-title").textContent = asText(message.summary);
+    document.getElementById("letter-ack").hidden = !troyWaiting(message);
+    setMessage("letter", "");
     const body = document.getElementById("letter-body");
     clearChildren(body);
 
@@ -783,17 +914,12 @@
     fields.className = "letter-fields";
     addField(fields, "From", asText(message.sender_box));
     addFieldNode(fields, "To", toLines(message.deliveries));
-    addField(fields, "Repo", message.repo_id == null ? "none" : asText(message.repo_id));
-    addField(fields, "Kind", message.kind === "admin" ? "Admin" : asText(message.kind));
+    addField(fields, "Kind", kindWord(message.kind));
+    if (message.repo_id != null) addField(fields, "Repo", asText(message.repo_id));
     if (message.task_state != null) {
       addField(fields, "Task state", asText(message.task_state));
     }
-    addField(fields, "Thread", asText(message.thread_id));
-    if (message.in_reply_to != null) {
-      addField(fields, "In reply to", asText(message.in_reply_to));
-    }
     addField(fields, "Sent", absoluteTime(message.created_at));
-    addField(fields, "Message id", asText(message.message_id));
     const screening = screeningOf(message);
     if (screening != null) {
       let verdict = screening.flagged ? "Flagged" : "Unscreened";
@@ -804,18 +930,28 @@
       addField(fields, "Reason", screening.reason);
     }
     body.append(fields);
+    if (screening != null && screening.flagged) body.append(reviewBar(message, screening));
 
     const parts = message.parts || [];
     for (let index = 0; index < parts.length; index += 1) {
       appendPart(body, parts[index]);
     }
 
+    // The ids sit under the letter like a signature, out of the way.
+    const signature = document.createElement("p");
+    signature.className = "letter-signature";
+    let ids = "Message " + asText(message.message_id) + " · thread " + asText(message.thread_id);
+    if (message.in_reply_to != null) ids += " · in reply to " + asText(message.in_reply_to);
+    signature.textContent = ids;
+    body.append(signature);
+
+    const thread = message.thread || [];
+    if (thread.length < 2) return;
     const caption = document.createElement("h3");
     caption.className = "thread-caption";
     caption.textContent = "In this thread";
     const list = document.createElement("ul");
     list.className = "thread-list";
-    const thread = message.thread || [];
     for (let index = 0; index < thread.length; index += 1) {
       const item = thread[index];
       const li = document.createElement("li");
@@ -828,6 +964,55 @@
       const current = list.querySelector(".thread-item[aria-current='true']");
       if (current) current.focus();
     }
+  }
+
+  const REVIEW_WORDS = { agree: "fair flag", "too-strict": "too strict" };
+
+  // A flagged letter leaves the Postmaster window once Troy marks the flag.
+  function reviewBar(message, screening) {
+    const bar = document.createElement("div");
+    bar.className = "review-bar";
+    if (screening.review !== null) {
+      bar.textContent = "Reviewed: " + (REVIEW_WORDS[screening.review] || screening.review) + ".";
+      return bar;
+    }
+    const label = document.createElement("span");
+    label.textContent = "Was the flag right?";
+    bar.append(label);
+    const marks = [
+      ["agree", "Fair flag"],
+      ["too-strict", "Too strict"],
+    ];
+    for (let index = 0; index < marks.length; index += 1) {
+      const mark = marks[index][0];
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "review-button";
+      button.textContent = marks[index][1];
+      button.addEventListener("click", function () {
+        reviewLetter(button, message.message_id, mark);
+      });
+      bar.append(button);
+    }
+    return bar;
+  }
+
+  async function reviewLetter(button, messageId, mark) {
+    const path = "/api/admin/screenings/" + encodeURIComponent(messageId) + "/review";
+    const answer = await adminPost("letter", button, path, { mark: mark });
+    if (answer === null) return;
+    tickFull();
+    loadLetter(messageId);
+  }
+
+  async function ackLetter() {
+    if (currentLetter === null) return;
+    const messageId = currentLetter.message_id;
+    const button = document.getElementById("letter-ack");
+    const answer = await adminPost("letter", button, "/api/ack", { message_id: messageId });
+    if (answer === null) return;
+    document.getElementById("letter").close();
+    tickFull();
   }
 
   async function loadLetter(messageId) {
@@ -901,6 +1086,7 @@
     document.getElementById("letter-close").addEventListener("click", function () {
       dialog.close();
     });
+    document.getElementById("letter-ack").addEventListener("click", ackLetter);
     document.getElementById("letter-reply").addEventListener("click", function () {
       if (currentLetter === null) return;
       const prefill = replyFrom(currentLetter);
@@ -911,6 +1097,7 @@
     dialog.addEventListener("close", function () {
       document.getElementById("columns").inert = false;
       document.getElementById("plate").inert = false;
+      setMessage("letter", "");
       letterToken += 1;
       const target =
         opener !== null && opener.isConnected
@@ -925,8 +1112,11 @@
     const text = canSend ? "" : sendReason;
     const write = document.getElementById("compose-open");
     const reply = document.getElementById("letter-reply");
+    const ack = document.getElementById("letter-ack");
     write.disabled = !canSend;
     reply.disabled = !canSend;
+    ack.disabled = !canSend;
+    ack.title = canSend ? "" : sendReason;
     write.title = text;
     reply.title = text;
     const reason = document.getElementById("compose-reason");
@@ -1763,11 +1953,15 @@
     item.className = "certified-letter";
     const messageId = asText(letter.message_id);
     const sender = asText(letter.sender);
-    addField(item, "From:", sender);
+    const head = document.createElement("div");
+    head.className = "certified-head";
+    head.append(postmark(sender, letter.created_at), tag("kind-tag kind-" + asText(letter.kind), kindWord(letter.kind)));
+    const summary = document.createElement("p");
+    summary.className = "certified-summary";
+    summary.textContent = asText(letter.summary);
+    item.append(head, summary);
     addField(item, "To:", listText(letter.recipients));
-    addField(item, "Kind:", asText(letter.kind));
-    addField(item, "Repo:", letter.repo == null ? "none" : asText(letter.repo));
-    addField(item, "Summary:", asText(letter.summary));
+    if (letter.repo != null) addField(item, "Repo:", asText(letter.repo));
     addField(item, "Rules:", listText(letter.rules));
     addField(item, "Reason:", letter.reason == null ? "none" : asText(letter.reason));
     addField(item, "Message id:", messageId);
@@ -1804,6 +1998,10 @@
       body.append(certifiedEntry(list[index]));
     }
     document.getElementById("certified-empty").hidden = list.length > 0;
+    document.getElementById("certified-sign").textContent =
+      list.length === 0 ? "Nothing to sign" : list.length + " to sign";
+    certifiedCount = list.length;
+    syncAttention();
     const pill = document.getElementById("certified-pill");
     pill.textContent = "Certified " + list.length;
     pill.hidden = list.length === 0;
@@ -1897,8 +2095,9 @@
   function showAdmin() {
     document.title = "Back office · Agent Post Office";
     document.getElementById("columns").hidden = true;
-    document.getElementById("tray").hidden = true;
     document.getElementById("certified-count").hidden = true;
+    document.getElementById("attention").hidden = true;
+    document.getElementById("idle").hidden = true;
     document.getElementById("pen").hidden = true;
     document.getElementById("admin-open").hidden = true;
     document.getElementById("admin-close").hidden = false;

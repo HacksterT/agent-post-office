@@ -465,15 +465,25 @@ def test_mail_and_message_carry_the_screening(
         (item["message_id"], item["recipient_box"]): item["screening"]
         for item in authed.get("/api/mail").json()
     }
-    assert by_id[(seeded.note, "claude_code")] == {"status": "queued", "rules": []}
-    assert by_id[(seeded.note, "troy")] == {"status": "queued", "rules": []}
+    assert by_id[(seeded.note, "claude_code")] == {
+        "status": "queued",
+        "rules": [],
+        "review": None,
+    }
+    assert by_id[(seeded.note, "troy")] == {
+        "status": "queued",
+        "rules": [],
+        "review": None,
+    }
     assert by_id[(seeded.flagged, "troy")] == {
         "status": "flagged",
         "rules": ["R1", "R3"],
+        "review": None,
     }
     assert by_id[(seeded.unscreened, "troy")] == {
         "status": "unscreened",
         "rules": [],
+        "review": None,
     }
     screened = {seeded.note, seeded.flagged, seeded.unscreened}
     assert all(
@@ -490,16 +500,19 @@ def test_mail_and_message_carry_the_screening(
     assert authed.get(f"/api/messages/{seeded.flagged}").json()["screening"] == {
         "status": "flagged",
         "rules": ["R1", "R3"],
+        "review": None,
         "reason": "Asks for it.",
     }
     assert authed.get(f"/api/messages/{seeded.note}").json()["screening"] == {
         "status": "queued",
         "rules": [],
+        "review": None,
         "reason": None,
     }
     assert authed.get(f"/api/messages/{seeded.unscreened}").json()["screening"] == {
         "status": "unscreened",
         "rules": [],
+        "review": None,
         "reason": "model timed out",
     }
     assert authed.get(f"/api/messages/{seeded.task}").json()["screening"] is None

@@ -18,15 +18,28 @@
 <button type="button" id="admin-open">Back office</button>
 <button type="button" id="admin-close" hidden>Back to the counter</button>
 </div>
+<nav id="attention" aria-label="Needs attention">
+<p id="attention-clear">Nothing needs you.</p>
+<ul id="attention-list"></ul>
+</nav>
 </header>
 <div id="banner" role="alert" hidden></div>
-<section id="tray" class="admin-section" aria-labelledby="certified-title">
-<h2 id="certified-title" tabindex="-1">Certified mail</h2>
+<div id="columns" tabindex="-1">
+<section id="postmaster" class="column column-postmaster" aria-labelledby="certified-title">
+<div class="door door-postmaster">
+<h2 id="certified-title" class="door-name" tabindex="-1">Postmaster</h2>
+<span id="certified-sign" class="door-count">Nothing to sign</span>
+</div>
 <p id="certified-message" class="admin-message" role="status" hidden></p>
-<p id="certified-empty" hidden>No Certified letters.</p>
+<h3 class="postmaster-caption">To sign for</h3>
+<p id="certified-empty" class="empty" hidden>Nothing to sign.</p>
 <ul id="certified-list"></ul>
+<h3 class="postmaster-caption">Flagged, for your information</h3>
+<p id="flagged-empty" class="empty">No flagged letters.</p>
+<ul id="flagged-list"></ul>
 </section>
-<div id="columns" tabindex="-1"></div>
+</div>
+<div id="idle" aria-label="Boxes with no one in line"></div>
 <main id="admin" hidden>
 <section class="admin-section" aria-labelledby="repos-title">
 <h2 id="repos-title" tabindex="-1">Repos</h2>
@@ -105,9 +118,11 @@
 <dialog id="letter" role="dialog" aria-modal="true" aria-labelledby="letter-title">
 <h2 id="letter-title"></h2>
 <div id="letter-actions">
+<button type="button" id="letter-ack" hidden disabled>Ack</button>
 <button type="button" id="letter-reply" disabled>Reply</button>
 <button type="button" id="letter-close">Close</button>
 </div>
+<p id="letter-message" role="status" hidden></p>
 <div id="letter-body"></div>
 </dialog>
 <dialog id="compose" role="dialog" aria-modal="true" aria-labelledby="compose-title">

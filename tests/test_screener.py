@@ -139,11 +139,16 @@ async def test_a_flagged_letter_gets_one_alert_and_window_marks(
             "claude_desktop",
         ]
         for row in rows:
-            assert row["screening"] == {"status": "flagged", "rules": ["R1"]}
+            assert row["screening"] == {
+                "status": "flagged",
+                "rules": ["R1"],
+                "review": None,
+            }
         letter = client.get(f"/api/messages/{message_id}").json()
         assert letter["screening"] == {
             "status": "flagged",
             "rules": ["R1"],
+            "review": None,
             "reason": REASON,
         }
     # A restart screens only queued rows: the next one, never the flagged one.
@@ -251,7 +256,7 @@ async def test_a_model_that_is_down_leaves_the_letter_delivered_and_unscreened(
             for row in client.get("/api/mail").json()
             if row["message_id"] == message_id
         ]
-    assert row["screening"] == {"status": "unscreened", "rules": []}
+    assert row["screening"] == {"status": "unscreened", "rules": [], "review": None}
     # Another send wakes the worker; the unscreened letter is not screened again.
     second = await send_as(url, "troy", {"to": "claude_code", "summary": "again"})
     await wait_screened(second)

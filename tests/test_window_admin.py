@@ -16,9 +16,10 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from postoffice import cli, db, shim, token, window
+from postoffice import cli, db, ids, shim, token, window
 from tests.helpers import audit_rows, issue, mcp_session
 from tests.test_admin_cli import KeychainStub
+from tests.test_screening_log import letter, screened
 from tests.test_window import snapshot
 from tests.test_window_send import admitted, chunks_of, csrf_of, guarded
 
@@ -41,6 +42,8 @@ WRITE_ROUTES = [
     "/api/admin/tokens/abcdef12/revoke",
     "/api/admin/certified/01JZ0000000000000000000000/release",
     "/api/admin/certified/01JZ0000000000000000000000/reject",
+    "/api/admin/screenings/01JZ0000000000000000000000/review",
+    "/api/ack",
 ]
 
 
@@ -543,6 +546,10 @@ def bodies(route: str) -> dict[str, Any]:
         return {"box_id": "claude_code", "keychain": True, "token_file": True}
     if route.endswith("/release"):
         return {"pin": "4826"}
+    if route.endswith("/review"):
+        return {"mark": "agree"}
+    if route == "/api/ack":
+        return {"message_id": "01JZ0000000000000000000000"}
     return {}
 
 
@@ -922,3 +929,95 @@ async def test_deactivating_a_box_while_the_server_runs(url, postoffice_home):
         audit_rows()
     )
     assert audit_rows()[-1][1] == "auth_fail"
+
+
+# --- flag review -----------------------------------------------------------
+
+
+AT = "2026-12-06T10:00:00.000Z"
+
+
+def flagged(*, screen: bool = True) -> str:
+    """A flagged letter to claude_code; with `screen`, its postmaster_screen row too."""
+    message_id = ids.new_ulid()
+    conn = db.connect()
+    try:
+        with conn:
+            letter(
+                conn,
+                message_id,
+                "claude_desktop",
+                ["claude_code"],
+                "flagged",
+                rules=["R2"],
+                reason="asks for an install",
+                at=AT,
+            )
+            if screen:
+                screened(conn, message_id, AT, "flagged", rules="R2", latency=900)
+    finally:
+        conn.close()
+    return message_id
+
+
+def review_path(message_id: str) -> str:
+    return f"/api/admin/screenings/{message_id}/review"
+
+
+def screening_of(client, message_id: str) -> dict[str, object]:
+    [row] = [
+        item
+        for item in client.get("/api/mail").json()
+        if item["message_id"] == message_id
+    ]
+    screening: dict[str, object] = row["screening"]
+    return screening
+
+
+def test_fair_flag_marks_the_letter_reviewed(client):
+    message_id = flagged()
+    assert screening_of(client, message_id)["review"] is None
+    response = post(client, review_path(message_id), {"mark": "agree"})
+    assert response.status_code == 200
+    assert response.json() == {"message_id": message_id, "review": "agree"}
+    [(mark, note)] = query(
+        "SELECT mark, note FROM screening_reviews WHERE message_id = ?", (message_id,)
+    )
+    assert (mark, note) == ("agree", None)
+    assert query(
+        "SELECT box_id, detail FROM audit_log WHERE action = 'postmaster_review'"
+        " AND message_id = ?",
+        (message_id,),
+    ) == [(None, "mark=agree via=window")]
+    assert screening_of(client, message_id)["review"] == "agree"
+    letter_view = client.get(f"/api/messages/{message_id}").json()
+    assert letter_view["screening"]["review"] == "agree"
+
+
+def test_too_strict_replaces_an_earlier_mark(client):
+    message_id = flagged()
+    assert post(client, review_path(message_id), {"mark": "agree"}).status_code == 200
+    response = post(client, review_path(message_id), {"mark": "too-strict"})
+    assert response.json() == {"message_id": message_id, "review": "too-strict"}
+    assert query("SELECT mark FROM screening_reviews") == [("too-strict",)]
+    assert screening_of(client, message_id)["review"] == "too-strict"
+
+
+@pytest.mark.parametrize("body", [{}, {"mark": "too-lenient"}, {"mark": 1}])
+def test_only_fair_flag_or_too_strict(client, body):
+    message_id = flagged()
+    response = post(client, review_path(message_id), body)
+    assert response.status_code == 400
+    assert response.json() == {"error": window.REVIEW_MARK}
+    assert query("SELECT * FROM screening_reviews") == []
+
+
+def test_unknown_and_unscreened_letters_are_refused(client):
+    unknown = post(client, review_path(ids.new_ulid()), {"mark": "agree"})
+    assert unknown.status_code == 400
+    assert unknown.json() == {"error": "message not found"}
+    unscreened = post(client, review_path(flagged(screen=False)), {"mark": "agree"})
+    assert unscreened.status_code == 400
+    assert unscreened.json() == {"error": "the letter has no verdict to review"}
+    assert query("SELECT * FROM screening_reviews") == []
+    assert query("SELECT 1 FROM audit_log WHERE action = 'postmaster_review'") == []

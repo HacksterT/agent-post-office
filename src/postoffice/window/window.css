@@ -8,8 +8,8 @@
   --stamp-red: #8e1c2c;
   --certified-green: #1e5631;
   --marble: #cfc8bc;
-  --lamp: #1f5d3a;
   --column-min: 16rem;
+  --hall: 2in;
   --drop-ms: 200ms;
   --font: "Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif;
   --sign-font: "Avenir Next Condensed", "Helvetica Neue", "Arial Narrow", sans-serif;
@@ -45,6 +45,9 @@ body {
 }
 
 [id="plate"] {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -90,6 +93,7 @@ body {
 }
 
 [id="compose-open"]:disabled,
+[id="letter-ack"]:disabled,
 [id="letter-reply"]:disabled,
 [id="compose-send"]:disabled,
 [id="compose-form"] select:disabled,
@@ -120,31 +124,75 @@ body {
   display: none;
 }
 
-[id="certified-count"][hidden],
-[id="tray"][hidden] {
+[id="certified-count"][hidden] {
   display: none;
 }
 
-[id="tray"] [id="certified-message"] {
-  margin: 0 0 0.75rem;
+/* The Postmaster's window: same size as a box's, set apart by a heavy green
+   frame and a green sign. */
+.column.column-postmaster {
+  border: 6px double var(--certified-green);
+  box-shadow: 0 0 0 2px var(--brass);
 }
 
-[id="certified-empty"] {
-  margin: 0;
+.door.door-postmaster {
+  background: var(--certified-green);
+  color: var(--paper);
+  border-color: var(--paper);
+  box-shadow:
+    inset 0 0 0 4px var(--certified-green),
+    inset 0 0 0 6px var(--paper);
 }
 
-[id="certified-list"] {
+.column-postmaster [id="certified-message"] {
+  margin: 0.4rem 0.7rem;
+  padding: 0.3rem 0.5rem;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.postmaster-caption {
+  margin: 0.75rem 0.7rem 0.2rem;
+  color: var(--wood-ink);
+  font-family: var(--sign-font);
+  font-stretch: condensed;
+  font-size: 0.9rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+[id="certified-list"],
+[id="flagged-list"] {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .certified-letter {
-  padding: 0.6rem 0.75rem;
+  margin: 0.45rem 0.5rem;
+  padding: 0.55rem;
+  background: var(--paper);
+  color: var(--ink);
   border: 1px solid var(--ink);
+  border-top: 0.4rem solid var(--certified-green);
+  font-size: 0.85rem;
+}
+
+.certified-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.certified-summary {
+  margin: 0.35rem 0;
+  font-size: 1rem;
+}
+
+.certified-letter .field {
+  grid-template-columns: 5.5rem minmax(0, 1fr);
 }
 
 .certified-actions {
@@ -152,6 +200,28 @@ body {
   gap: 0.5rem;
   justify-content: flex-end;
   margin-top: 0.5rem;
+}
+
+.stub.flagged-stub {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: calc(100% - 1rem);
+  margin: 0.3rem 0.5rem;
+  border: 1px solid var(--stamp-red);
+  border-left-width: 0.3rem;
+}
+
+.flagged-stub .sender {
+  font-size: 0.8rem;
+}
+
+.flagged-stub .flag-rules {
+  margin-left: 0;
+  white-space: nowrap;
+}
+
+.flagged-stub .summary {
+  grid-column: 1 / -1;
 }
 
 [id="banner"] {
@@ -169,14 +239,45 @@ body {
 [id="columns"] {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--column-min), 1fr));
-  align-items: stretch;
+  align-items: start;
   gap: 0.75rem;
   padding: 1rem 1rem 1.5rem;
 }
 
+/* Boxes with no one in line: just their signs, smaller, in a row of their own. */
+[id="idle"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  align-items: start;
+  gap: 0.5rem;
+  padding: 0 1rem 1.5rem;
+}
+
+[id="idle"][hidden] {
+  display: none;
+}
+
+.column-idle .door {
+  margin: 0.35rem;
+  padding: 0.4rem 0.5rem 0.35rem;
+}
+
+.column-idle .door-name {
+  font-size: 1.1rem;
+}
+
+.column-idle .door::after {
+  height: 6px;
+  margin-top: 0.3rem;
+}
+
+.column-idle .empty,
+.column-idle .envelopes {
+  display: none;
+}
+
 .column {
   min-width: 0;
-  min-height: var(--column-min);
   background: var(--wood);
   color: var(--wood-ink);
   border: 2px solid var(--brass);
@@ -207,53 +308,85 @@ body {
   border-top: 1px solid var(--paper);
 }
 
-.door-number,
-.lamp,
+/* What needs Troy: a strip under the plate, two names to a column. */
+[id="attention"] {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  min-height: 2rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--brass-ink);
+}
+
+[id="attention"][hidden],
+[id="attention-clear"][hidden] {
+  display: none;
+}
+
+[id="attention-clear"] {
+  margin: 0;
+  font-family: var(--sign-font);
+  font-stretch: condensed;
+  font-weight: bold;
+}
+
+[id="attention-list"] {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(2, auto);
+  gap: 0.2rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attention-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0 0.2rem;
+  border: 0;
+  background: none;
+  color: var(--brass-ink);
+  font-family: var(--sign-font);
+  font-stretch: condensed;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.attention-light {
+  width: 0.6rem;
+  height: 0.6rem;
+  border: 1px solid var(--brass-ink);
+  border-radius: 50%;
+  background: var(--stamp-red);
+}
+
+.attention-count {
+  font-weight: bold;
+}
+
 .door-count {
   font-family: var(--sign-font);
   font-stretch: condensed;
-}
-
-.door-number {
-  font-size: 1.6rem;
+  font-size: 0.95rem;
   font-weight: bold;
-  line-height: 1;
-}
-
-.lamp {
-  display: inline-flex;
-  align-items: center;
-  align-self: flex-start;
-  gap: 0.35rem;
-  font-size: 0.9rem;
-  font-weight: bold;
-}
-
-.lamp-open::before {
-  content: "";
-  width: 0.65rem;
-  height: 0.65rem;
-  border: 1px solid var(--brass-ink);
-  border-radius: 50%;
-  background: var(--lamp);
 }
 
 .door-name {
-  font-size: 1.05rem;
+  margin: 0;
+  font-family: var(--sign-font);
+  font-stretch: condensed;
+  font-size: 1.45rem;
+  font-weight: bold;
+  line-height: 1.1;
 }
 
-.door-id,
-.door-count {
-  font-size: 0.85rem;
-}
-
-.now-serving {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 0.85rem;
+.door-id {
+  font-family: var(--font);
+  font-size: 0.8rem;
+  font-weight: normal;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .empty {
@@ -271,19 +404,18 @@ body {
 .envelope {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 3.25rem 3.75rem;
+  grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
-    "repo    postmark stamp"
-    "repo    state    state"
-    "sender  sender   sender"
-    "summary summary  summary"
-    "clip    flag     flag"
-    "quiet   rules    rules";
+    "postmark kind"
+    "summary  summary"
+    "repo     state"
+    "clip     flag"
+    "quiet    flag";
   column-gap: 0.4rem;
   align-items: start;
   width: calc(100% - 1rem);
   margin: 0.45rem 0.5rem;
-  padding: 1.15rem 0.55rem 0.55rem;
+  padding: 1.25rem 0.55rem 0.55rem;
   text-align: left;
   background: var(--paper);
   color: var(--ink);
@@ -293,6 +425,8 @@ body {
   cursor: pointer;
 }
 
+/* The flap: closed and filled until the recipient opens the letter, then
+   lifted and pale. */
 .envelope-sealed::before,
 .envelope-opened::before {
   content: "";
@@ -300,23 +434,17 @@ body {
   top: 0;
   left: 0;
   right: 0;
-  height: 0.85rem;
-  background: var(--brass);
+  height: 1rem;
 }
 
 .envelope-sealed::before {
+  background: var(--brass);
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
 .envelope-opened::before {
+  background: var(--marble);
   clip-path: polygon(0 100%, 50% 0, 100% 100%);
-}
-
-.sender {
-  grid-area: sender;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  font-weight: bold;
 }
 
 .summary {
@@ -329,27 +457,16 @@ body {
   overflow: hidden;
   overflow-wrap: anywhere;
   text-overflow: ellipsis;
-  margin: 0.2rem 0 0.1rem;
+  margin: 0.35rem 0 0.1rem;
 }
 
-.repo-tag {
-  grid-area: repo;
+/* Postmark, kind and repo share one perforated tag shape and size. */
+.postmark,
+.tag {
   min-width: 0;
-  overflow-wrap: anywhere;
-  color: var(--ink);
-  font-variant: small-caps;
-  font-size: 0.8rem;
-  letter-spacing: 0.04em;
-}
-
-.task-stamp,
-.admin-stamp {
-  justify-self: end;
-  padding: 0.3rem;
-  background: var(--stamp-red);
-  color: var(--paper);
-  font-size: 0.75rem;
-  font-weight: bold;
+  padding: 0.25rem 0.35rem;
+  font-family: var(--font);
+  font-size: 0.72rem;
   line-height: 1.2;
   -webkit-mask:
     linear-gradient(var(--ink), var(--ink)) content-box,
@@ -361,39 +478,51 @@ body {
       -0.25rem / 0.5rem 0.5rem round;
 }
 
-.task-stamp {
-  grid-area: stamp;
-  letter-spacing: 0.14em;
+.postmark {
+  grid-area: postmark;
+  justify-self: start;
+  overflow: hidden;
+  background: var(--marble);
+  color: var(--ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
-.admin-stamp {
-  grid-area: stamp;
+.postmark-sender {
+  font-weight: bold;
+}
+
+.kind-tag {
+  grid-area: kind;
+  justify-self: end;
+  background: var(--stamp-red);
+  color: var(--paper);
+  font-weight: bold;
   letter-spacing: 0.08em;
+}
+
+.kind-note {
+  background: var(--wood);
+}
+
+.repo-tag {
+  grid-area: repo;
+  justify-self: start;
+  margin-top: 0.3rem;
+  overflow-wrap: anywhere;
+  background: var(--brass);
+  color: var(--brass-ink);
+  font-variant: small-caps;
+  letter-spacing: 0.04em;
 }
 
 .task-state {
   grid-area: state;
   justify-self: end;
-  margin-top: 0.15rem;
+  margin-top: 0.35rem;
   color: var(--ink);
   font-size: 0.75rem;
   text-align: right;
-}
-
-.when {
-  grid-area: postmark;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 3.25rem;
-  height: 3.25rem;
-  border: 1px solid var(--ink);
-  border-radius: 50%;
-  color: var(--ink);
-  font-size: 0.7rem;
-  line-height: 1.1;
-  text-align: center;
-  white-space: nowrap;
 }
 
 .clip {
@@ -405,7 +534,7 @@ body {
 .flag-mark {
   grid-area: flag;
   justify-self: end;
-  margin: 0.45rem 0.15rem 0.35rem 0;
+  margin: 0.45rem 0.15rem 0.2rem 0;
   padding: 0 0.3rem;
   border: 2px solid var(--stamp-red);
   background: var(--paper);
@@ -416,14 +545,11 @@ body {
 }
 
 .flag-rules {
-  grid-area: rules;
-  justify-self: end;
-  min-width: 0;
-  overflow-wrap: anywhere;
+  margin-left: 0.35rem;
   color: var(--stamp-red);
-  font-size: 0.8rem;
+  font-size: 0.75rem;
   font-weight: bold;
-  text-align: right;
+  letter-spacing: 0;
 }
 
 .unscreened-mark {
@@ -588,10 +714,13 @@ body {
   justify-self: end;
 }
 
+[id="letter-ack"],
 [id="letter-reply"],
 [id="letter-close"],
+.certified-actions button,
 [id="compose-send"],
 [id="compose-cancel"] {
+  cursor: pointer;
   padding: 0.25rem 0.6rem;
   border: 1px solid var(--ink);
   background: var(--paper);
@@ -602,6 +731,13 @@ body {
 
 [id="letter-body"] {
   grid-column: 1 / -1;
+}
+
+[id="letter-ack"] {
+  border: 2px solid var(--ink);
+  background: var(--brass);
+  color: var(--brass-ink);
+  font-weight: bold;
 }
 
 .field {
@@ -631,6 +767,47 @@ body {
 
 .enclosure {
   margin: 0.8rem 0 0;
+}
+
+.letter-signature {
+  margin: 1rem 0 0;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--marble);
+  color: var(--ink);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+[id="letter-message"] {
+  margin: 0 0 0.5rem;
+  color: var(--stamp-red);
+}
+
+[id="letter-message"][hidden],
+[id="letter-ack"][hidden] {
+  display: none;
+}
+
+.review-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.6rem 0 0;
+  padding: 0.45rem 0.6rem;
+  border-left: 0.3rem solid var(--stamp-red);
+  background: var(--marble);
+  color: var(--ink);
+}
+
+.review-button {
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 0.95rem;
+  cursor: pointer;
 }
 
 .thread-caption {
@@ -786,15 +963,6 @@ body {
   margin: 0 0 0.75rem;
   font-family: var(--font);
   font-size: 1.35rem;
-}
-
-[id="tray"] {
-  margin: 1rem 1rem 0;
-  border-top: 0.5rem solid var(--certified-green);
-}
-
-[id="certified-title"] {
-  color: var(--certified-green);
 }
 
 .admin-form {
@@ -1050,6 +1218,81 @@ body {
 [id="release-yes"]:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+/* A hallway of PO boxes: two brass walls in perspective down either side. */
+@media (min-width: 64rem) {
+  body {
+    padding: 0 var(--hall);
+  }
+
+  [id="plate"] {
+    margin: 0;
+  }
+
+  /* The walls are positioned, so the counter is lifted above them: their far
+     edges meet the windows without hiding the windows' frames. */
+  [id="columns"] {
+    position: relative;
+    z-index: 1;
+    padding: 1rem 0 0.75rem;
+  }
+
+  [id="idle"] {
+    position: relative;
+    z-index: 1;
+    padding: 0 0 1.5rem;
+  }
+
+  /* Each wall is 2.59 hall-widths deep, turned 46 degrees: in a 28rem
+     perspective its near edge sits at the window's side and its far edge
+     lands on the edge of the columns. */
+  body::before,
+  body::after {
+    content: "";
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    width: calc(var(--hall) * 2.59);
+    pointer-events: none;
+    background:
+      radial-gradient(circle at 76% 60%, var(--paper) 0 2.2px, transparent 2.8px)
+        0 0 / 2.4rem 1.8rem,
+      linear-gradient(
+          to bottom,
+          transparent 0 0.4rem,
+          var(--marble) 0.4rem calc(0.4rem + 3px),
+          transparent calc(0.4rem + 3px)
+        )
+        0 0 / 2.4rem 1.8rem,
+      repeating-linear-gradient(90deg, var(--brass-ink) 0 3px, transparent 3px 2.4rem),
+      repeating-linear-gradient(0deg, var(--brass-ink) 0 3px, transparent 3px 1.8rem),
+      repeating-linear-gradient(
+        0deg,
+        transparent 0 calc(10.8rem - 5px),
+        var(--brass) calc(10.8rem - 5px) 10.8rem
+      ),
+      var(--brass);
+    border-top: 1.25rem solid var(--wood);
+    /* The far end fades into the wood behind it, like a hallway into shadow. */
+    -webkit-mask: linear-gradient(var(--to-far), var(--ink) 20%, transparent 190%);
+    mask: linear-gradient(var(--to-far), var(--ink) 20%, transparent 190%);
+    border-bottom: 1.25rem solid var(--wood);
+  }
+
+  body::before {
+    --to-far: to right;
+    left: 0;
+    transform: perspective(28rem) rotateY(46deg);
+    transform-origin: left center;
+  }
+
+  body::after {
+    --to-far: to left;
+    right: 0;
+    transform: perspective(28rem) rotateY(-46deg);
+    transform-origin: right center;
+  }
 }
 
 @media (max-width: 40rem) {

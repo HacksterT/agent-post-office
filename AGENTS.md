@@ -309,30 +309,50 @@ cookie. The mail views read the store on a read-only SQLite connection, so
 viewing mail never changes a delivery. Besides the `window_open` row, the
 window writes the store only for admin actions, through the `/api/admin/`
 routes below, each on its own `db.connect` transaction with the CLI's audit
-row plus ` via=window`.
+row plus ` via=window`. Sends and acks as `troy` go through the server
+(`/api/send` and `/api/ack`, below), never straight to the store.
 
-The page at / is a brass-and-wood counter: one column per active box and a
-letter modal, refreshing from /api/boxes, /api/mail and /api/messages/<id>.
-The columns are ordered by unacked count, highest first, then box id, on
-first load and again on each 60-second full refresh (never on the 5-second
-ticks), with the window numbers following the displayed order and keyboard
-focus kept; the compose To boxes and the admin tables keep the `/api/boxes`
-order. Above 40rem the columns fill the width in a grid (`repeat(auto-fill,
-minmax(16rem, 1fr))`) that wraps to new rows; at 40rem and below they stay
-16rem wide in one row that scrolls sideways. The focus ring is `--paper` on
-wood (the column row and everything in a column) and ink (`--brass-ink`) on
-paper and brass.
-Each column's header is a teller window sign on brass: `Window <n>` (its
-position in the displayed order), the box's display name, its box id, an
-`Open` lamp (text beside a round `--lamp` green dot; every shown box is
-active), `<n> in line` (its unacked letters) and one ellipsized line
-`Now serving: <summary>` for the oldest unacked letter by `created_at`, then
-`message_id`, or `No one in line`; under it sits a 10px `--marble` counter
-ledge with a 1px `--paper` top edge. The count and the Now serving line
-update on every 5-second tick, full refresh and ack collapse. `Window <n>`,
-the lamp text and the count use `--sign-font`, a system condensed sans stack
-(`"Avenir Next Condensed", "Helvetica Neue", "Arial Narrow", sans-serif`,
-no web font); everything else, letters included, keeps the serif `--font`.
+The page at / is a brass-and-wood counter, refreshing from /api/boxes,
+/api/mail and /api/messages/<id>: a plate pinned to the top of the page, the
+Postmaster column, one column per active box, an idle row and a letter modal.
+The Postmaster column always comes first. Box columns with letters in line
+follow by unacked count, highest first, then box id; a box with no one in
+line moves to the idle row below them (`#idle`, by box id), where its
+column shrinks to its sign (and its handled drawer, when it has stubs). The busy columns are reordered on first load and on each
+60-second full refresh; a 5-second tick moves only a box whose unacked count
+went to or from zero, between the busy and idle rows. Keyboard focus survives
+every move, and the compose To boxes and the admin tables keep the
+`/api/boxes` order. Above 40rem the columns fill the width in a grid
+(`repeat(auto-fill, minmax(16rem, 1fr))`) that wraps to new rows and the
+idle signs in a grid of `minmax(12rem, 1fr)`; each column is as tall as its
+own letters (`align-items: start`). At 40rem and below the columns stay 16rem
+wide in one row that scrolls sideways. At 64rem and wider the page has a
+2-inch margin each side (`--hall`) where two walls of PO boxes, drawn with
+CSS gradients only, run back in perspective (`body::before` and
+`body::after`, fixed, turned 46 degrees in a 28rem perspective so their far
+edges meet the columns, each box with a light dot, fading into the wood with
+a mask); the columns and idle row sit above them. The focus ring is
+`--paper` on wood (the column row and everything in a column) and ink
+(`--brass-ink`) on paper and brass.
+The plate (`position: sticky`, top 0) holds the title, "Write a letter", the
+Certified pill and "Back office", and under them the attention strip
+(`<nav id="attention" aria-label="Needs attention">`): only what is waiting,
+two items to a column (`grid-auto-flow: column`, two rows), each a button
+with a red `--stamp-red` light, a name and a count that scrolls to and
+focuses its column. Its items are `To sign` (Certified letters), `Flagged`
+(flagged letters not yet reviewed, see below), then each box with letters in
+line by its display name, busiest first; with none it shows `Nothing needs
+you.`. It updates with the columns, the Certified list and the flagged list,
+and is hidden on `/admin`.
+Each box column's header is a sign on brass: the box's display name as an
+`h2`, followed by its box id in parentheses in the smaller serif (`.door-id`),
+then `<n> in line` (its unacked letters) or `No one in line`; under it sits a
+10px `--marble` counter ledge with a 1px `--paper` top edge. The count
+updates on every 5-second tick, full refresh and ack collapse. The name, the
+count, the attention strip and the Postmaster captions use `--sign-font`, a
+system condensed sans stack (`"Avenir Next Condensed", "Helvetica Neue",
+"Arial Narrow", sans-serif`, no web font); everything else, letters
+included, keeps the serif `--font`.
 `/api/mail` returns every unacked delivery plus the acked ones from the last
 8 hours (`HANDLED_HOLD_HOURS`, cut off from `db.utc_now()` at each request),
 at most the 100 most recently acked per box (`HANDLED_CAP_PER_BOX`), both
@@ -355,25 +375,33 @@ of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
 Admin clears and disables Repo and shows the note `Admin letters carry no
 repo.` under it; switching back to Note or Task restores the repo chosen
 before for that letter only (or none if it is no longer listed), and every
-new letter, reply or send forgets it. An admin letter shows an `Admin` stamp on
+new letter, reply or send forgets it. An admin letter shows an `Admin` tag on
 its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 (a task or admin letter stays so, anything else becomes a note).
 To is a group of checkboxes, one per active box, so one letter can go to
 several boxes; sending with none ticked shows `Choose at least one box.`
 and sends nothing, and Reply ticks only the sender.
 An envelope shows its summary on up to two lines, ellipsized after that
-(its button's label, `From <sender>: <summary>`, keeps the whole summary),
-and gives each mark its own place on a CSS grid: the repo as a small-caps
-return address top left, Task or Admin as a perforated stamp top right with
-the task state under it, the time as a round postmark beside the stamp (in
-the same place whether or not the letter has a stamp), the
-clip for files, Flagged as a red hand stamp with its rule ids at the lower
-right, and Unscreened as a dashed tag at the lower left.
+(its button's label, `From <sender>: <summary>, unopened` or `, opened`,
+keeps the whole summary), and gives each mark its own place on a CSS grid.
+Top left is the postmark, `<sender> · <time>` (the relative send time, the
+absolute one as its title) in one small tag; top right is the kind tag,
+`Note`, `Task` or `Admin`, on every letter. Postmark, kind and repo share one
+perforated tag shape at 0.72rem: the postmark on `--marble`, the kind on
+`--stamp-red` (`Note` on `--wood`), the repo in small caps on `--brass` at
+the lower left. The task state sits under the kind, then the clip for files,
+Flagged as a red hand stamp with its rule ids inside it at the lower right,
+and Unscreened as a dashed tag at the lower left. The flap across the top
+shows whether the recipient has opened the letter: a filled `--brass` flap
+pointing down while `read_at` is NULL, a `--marble` flap lifted up once it
+is read.
 `/api/mail` leaves out Certified and rejected letters (the shared condition
-`mail.NOT_HELD`); a released one is listed as usual. Each `/api/mail` row also has `screening`, `{"status", "rules"}` from the
-letter's `screenings` row (`rules` a list, `[]` when none) or `null`
-without one, and `/api/messages/<id>` has `screening` as `{"status",
-"rules", "reason"}` or `null`; both read on the read-only connection. A
+`mail.NOT_HELD`); a released one is listed as usual. Each `/api/mail` row also has `screening`, `{"status", "rules", "review"}` from the
+letter's `screenings` row (`rules` a list, `[]` when none; `review` the
+letter's `screening_reviews` mark, or `null` before Troy reviews it) or
+`null` without one, and `/api/messages/<id>` has `screening` as `{"status",
+"rules", "review", "reason"}` or `null`; both read on the read-only
+connection. A
 flagged letter's envelope shows a `Flagged` mark and its rule ids, and its
 button's label adds `, flagged by the postmaster` and `: <rule ids>`; an
 unscreened one shows a quieter `Unscreened` mark and adds `, unscreened`.
@@ -382,9 +410,21 @@ A stub shows no mark, repo tag, clip or stamp, but its label is `From
 The letter modal then shows a `Postmaster` field (`Flagged: <rule ids>` or
 `Unscreened`) and a `Reason` field. No other status is shown. An envelope
 already on the counter picks up its mark on the 60-second full refresh.
+The letter modal lists From, To (one line per delivery, `<box>` or
+`<box>@<repo>`, then `unopened` or `opened <time>`, then `waiting` or
+`handled <time>`), Kind, Repo (only when the letter has one), Task state
+(only when set), Sent and the postmaster fields, then the body, then a
+signature line with the message id, the thread id and any in-reply-to id.
+`In this thread` lists the thread only when it has more than one letter.
+A flagged letter's modal adds a review bar, `Was the flag right?` with
+`Fair flag` and `Too strict`; after a mark it reads `Reviewed: fair flag.`
+or `Reviewed: too strict.`.
+When troy has an unacked delivery of the letter the modal shows an `Ack`
+button, which posts `/api/ack` and, on success, closes the modal and runs a
+full refresh, so the envelope folds into troy's handled drawer.
 `GET /api/session` returns `{"csrf", "can_send", "reason"}`; with `can_send`
-false both buttons are disabled and show the reason (`The troy box is not
-active.` or the no-token text below).
+false Write a letter, Reply and Ack are disabled and show the reason (`The
+troy box is not active.` or the no-token text below).
 
 The window sends as `troy` only, and through the server: `POST /api/send`
 calls the post office's own `send` tool over MCP at `--server`, else
@@ -416,6 +456,17 @@ gives 503 `The post office server refused the troy token. Run: postoffice
 admin issue-token troy --keychain`; and an unreachable server or the
 10-second deadline gives 503 `The post office server isn't answering at
 <url>.`, with the `<url>` shown without its userinfo (user and password).
+
+`POST /api/ack` acks a letter in troy's box the same way: after the
+`/api/send` guard (403 `Refused.`) and the admin body checks (16384 bytes,
+a JSON object), a `message_id` that is not a string message id gives 400
+`{"error": "message_id must be a message id."}` before the Keychain is read;
+then it reads troy's Keychain token and calls the server's own `ack` tool
+with that id, so the server writes the `ack` audit row as for any box. It
+returns 200 `{"message_id", "acked": true}`, 400 `{"error"}` with the
+server's tool error text (a letter not delivered to troy is `message not
+found`), and the same 503 texts as `/api/send` for no token, a refused token
+and an unreachable server. A repeat ack changes nothing.
 
 The admin API lists, adds, deactivates and reactivates repos and boxes with
 the same shared functions in `admin.py` as the CLI. `GET /api/admin/repos`
@@ -514,14 +565,24 @@ The PIN travels only in the release body and never appears in a response,
 an audit row, an exception text or a log line.
 
 The counter's plate shows `Certified <n>` as a green pill only when there
-are Certified letters (nothing at 0), inside a `role="status"` live region,
-and a Certified tray above the columns, with a certified green band and
-heading (`--certified-green`), lists each Certified letter (sender,
-recipients, kind, repo, summary, `Rules:` ids or `none`, `Reason:` or
-`none`, and the message id, all set as text) with Release and Reject
-buttons, or `No Certified letters.`. The tray and count load with the
-counter, reload on the 60-second full refresh and after every release or
-reject, and are hidden on `/admin`. Release opens an in-page dialog headed
+are Certified letters (nothing at 0), inside a `role="status"` live region.
+The Postmaster column (`<section id="postmaster">`, the first column, the
+same size as a box's) is set apart by a 6px double `--certified-green` frame
+and a `--certified-green` sign with `--paper` text: `Postmaster`, then
+`<n> to sign` or `Nothing to sign`. Under `To sign for` it lists each
+Certified letter as a card with a `--certified-green` top band: the postmark
+and kind tags, the summary, `To:`, `Repo:` (when set), `Rules:` ids or
+`none`, `Reason:` or `none` and `Message id:`, all set as text, with Release
+and Reject buttons, or `Nothing to sign.`. Under `Flagged, for your
+information` it lists, newest first, each flagged letter on the counter that
+has no review mark yet, once however many boxes it went to: `<sender> to
+<recipients>`, `Flagged: <rule ids>` and the summary, opening the letter
+modal; or `No flagged letters.`. Marking the flag in the modal (`Fair flag`
+posts `agree`, `Too strict` posts `too-strict`) takes it off the list; the
+letter itself stays in its recipients' columns with its Flagged mark. The
+Certified list and count load with the counter, reload on the 60-second full
+refresh and after every release or reject, and are hidden on `/admin`.
+Release opens an in-page dialog headed
 `Sign for this letter`, with a line under the heading naming the message id
 and sender, a 4-digit PIN field (`type="password"`, `inputmode="numeric"`,
 `autocomplete="off"`, `maxlength="4"`, `pattern="[0-9]{4}"`, `required`),
@@ -529,9 +590,19 @@ the signature line `Your PIN is your signature.` under the field, a message
 line and Release and Cancel; the field is cleared whenever the
 dialog closes and after every answer, and the PIN is kept nowhere else. A
 refusal shows the API's text in the dialog's message line; success closes
-it and reloads the tray and the columns. Reject opens the confirm dialog
+it and reloads the Postmaster column and the box columns. Reject opens the confirm dialog
 naming the message id, and Cancel or Escape sends nothing. Both post through
 the admin helper with `X-Window-CSRF`.
+
+`POST /api/admin/screenings/<message_id>/review` takes `{mark}`, `agree` or
+`too-strict`; after the admin guard, any other value gives 400 `{"error":
+"mark must be agree or too-strict."}` without opening the store. It then runs
+`screening_log.review` with no note and `via="window"` on its own
+`db.connect` transaction, storing the mark in `screening_reviews` (replacing
+an earlier one) with one `postmaster_review` row, detail `mark=<mark>
+via=window`, and returns 200 `{"message_id", "review"}`; `message not found`
+and `the letter has no verdict to review` give 400 with that text and write
+nothing.
 
 The plate's "Back office" button opens the admin page at `/admin` (the same
 `index.html`, served behind the same session cookie; the launch key admits
@@ -1109,8 +1180,10 @@ alert row, and a Certified or rejected letter never sets `notified_at`.
 
 `postoffice postmaster log`, `review` and `stats` let the owner see how
 strict the postal rules are (`src/postoffice/screening_log.py`). They are
-local commands only, never exposed over MCP or in the window; no server,
-shim, window, client, hook or mail module imports the module. They open
+local commands, never exposed over MCP; no server, shim, client, hook or mail
+module imports the module. The window uses only `review` (and its
+`Refused`), for the Fair flag and Too strict buttons on a flagged letter;
+`log` and `stats` stay CLI-only. They open
 `db.connect()`, never call `postmaster.settings()` (so they work with the
 postmaster off), and never read a letter's summary, parts or files.
 Definitions:

@@ -34,13 +34,10 @@ JS_STRINGS = (
     "60000",
     "No mail.",
     "HANDLED",
-    "TASK",
     "Enclosure",
     "unacked",
     " in line",
-    "Now serving: ",
     "No one in line",
-    "Window ",
     "Session ended: open the link postoffice window printed.",
     "The window server stopped answering.",
     "The page could not draw the mail. Reload to try again.",
@@ -60,6 +57,11 @@ JS_STRINGS = (
     "flagged by the postmaster",
     "Postmaster",
     "Reason",
+    "/api/ack",
+    "Fair flag",
+    "Too strict",
+    "Was the flag right?",
+    "Reviewed: ",
 )
 ROOT_VALUES = {
     "--wood": "#3b2618",
@@ -71,8 +73,8 @@ ROOT_VALUES = {
     "--stamp-red": "#8e1c2c",
     "--certified-green": "#1e5631",
     "--marble": "#cfc8bc",
-    "--lamp": "#1f5d3a",
     "--column-min": "16rem",
+    "--hall": "2in",
     "--drop-ms": "200ms",
     "--font": ('"Iowan Old Style", Palatino, "Palatino Linotype", Georgia, serif'),
     "--sign-font": (
@@ -357,25 +359,22 @@ def test_window_js_reply_keeps_task_and_admin():
 
 def test_window_js_shows_admin_mail():
     javascript = _read("window.js")
+    assert 'const KIND_WORDS = { note: "Note", task: "Task", admin: "Admin" };' in (
+        javascript
+    )
     envelope = _function_body(javascript, "fillEnvelope")
-    start = envelope.index('if (row.kind === "admin")')
-    branch = envelope[start : envelope.index("}", start)]
-    assert 'stamp.className = "admin-stamp"' in branch
-    assert 'stamp.textContent = "Admin"' in branch
+    assert 'tag("kind-tag kind-" + asText(row.kind), kindWord(row.kind))' in envelope
     letter = _function_body(javascript, "renderLetter")
+    assert 'addField(fields, "Kind", kindWord(message.kind));' in letter
+    # A letter with no repo shows no Repo line at all.
     assert (
-        'addField(fields, "Kind", message.kind === "admin" ? "Admin"'
-        " : asText(message.kind))"
-    ) in letter
-    assert ".admin-stamp {" in _read("window.css")
-    assert (
-        'addField(fields, "Repo", message.repo_id == null ? "none"'
-        " : asText(message.repo_id))"
+        'if (message.repo_id != null) addField(fields, "Repo", asText(message.repo_id));'
     ) in letter
     lines = _function_body(javascript, "toLines")
     assert (
-        'delivery.recipient_repo == null ? "none" : asText(delivery.recipient_repo)'
+        '(delivery.recipient_repo == null ? "" : "@" + asText(delivery.recipient_repo))'
     ) in lines
+    assert ".kind-tag {" in _read("window.css")
 
 
 def test_window_js_marks_flagged_and_unscreened_letters():
@@ -404,16 +403,17 @@ def test_window_js_marks_flagged_and_unscreened_letters():
 
 
 MARKS = (
+    ".postmark",
+    ".kind-tag",
     ".repo-tag",
-    ".task-stamp",
-    ".admin-stamp",
     ".task-state",
-    ".when",
     ".flag-mark",
     ".flag-rules",
     ".unscreened-mark",
     ".clip",
 )
+# The marks that sit in the envelope's grid; the rule ids ride inside the flag.
+AREA_MARKS = tuple(name for name in MARKS if name != ".flag-rules")
 
 
 def _own_rule(css: str, *names: str) -> str:
@@ -428,7 +428,7 @@ def _own_rule(css: str, *names: str) -> str:
 
 
 def _mark_rules(css: str) -> list[str]:
-    names = {*MARKS, ".sender", ".summary", ".envelope", ".handled-mark"}
+    names = {*MARKS, ".tag", ".sender", ".summary", ".envelope", ".handled-mark"}
     return [body for _media, selectors, body in _css_rules(css) if names & {*selectors}]
 
 
@@ -470,6 +470,7 @@ def test_window_js_labels_the_envelope_with_the_full_summary():
         asText(row.sender_box) +
         ": " +
         asText(row.summary) +
+        (row.read_at == null ? ", unopened" : ", opened") +
         screeningLabel(screening),
     );"""
     ) in envelope
@@ -481,24 +482,19 @@ def test_window_css_lays_the_envelope_out_on_a_grid():
     rule = _own_rule(_read("window.css"), ".envelope")
     assert "display: grid;" in rule
     assert "grid-template-areas:" in rule
-    assert "padding: 1.15rem 0.55rem 0.55rem;" in rule
-    # Fixed postmark and stamp tracks keep the postmark in one place on every
-    # envelope, stamped or not.
-    assert re.search(
-        r"grid-template-columns: minmax\(0, 1fr\) [0-9.]+rem [0-9.]+rem;", rule
-    )
-    assert re.search(r'"repo +postmark +stamp"', rule)
+    assert "grid-template-columns: minmax(0, 1fr) auto;" in rule
+    # The postmark (sender and time) leads top left, the kind tag top right.
+    assert re.search(r'"postmark +kind"', rule)
+    assert re.search(r'"summary +summary"', rule)
 
 
 def test_window_css_places_each_mark_in_its_own_area():
     css = _read("window.css")
     areas = {}
-    for name in MARKS:
+    for name in AREA_MARKS:
         match = re.search(r"grid-area: ([a-z-]+);", _own_rule(css, name))
         assert match is not None, name
         areas[name] = match.group(1)
-    assert areas[".task-stamp"] == areas[".admin-stamp"]
-    del areas[".admin-stamp"]
     assert len(set(areas.values())) == len(areas)
     template = _own_rule(css, ".envelope")
     for area in areas.values():
@@ -510,16 +506,18 @@ def test_window_css_places_each_mark_in_its_own_area():
 
 def test_window_css_gives_each_mark_its_look():
     css = _read("window.css")
-    assert "font-variant: small-caps;" in _own_rule(css, ".repo-tag")
-    stamp = _own_rule(css, ".task-stamp", ".admin-stamp")
+    # Postmark, kind and repo share one perforated tag shape.
+    tag = _own_rule(css, ".postmark", ".tag")
     for prefix in ("-webkit-mask:", "\n  mask:"):
-        start = stamp.index(prefix)
-        mask = stamp[start : stamp.index(";", start)]
+        start = tag.index(prefix)
+        mask = tag[start : tag.index(";", start)]
         assert "radial-gradient(" in mask
         assert set(re.findall(r"var\((--[a-z-]+)\)", mask)) == {"--ink"}
         assert "url(" not in mask
-    assert "border-radius: 50%;" in _own_rule(css, ".when")
-    assert "border: 1px solid var(--ink);" in _own_rule(css, ".when")
+    assert "font-size: 0.72rem;" in tag
+    assert "font-variant: small-caps;" in _own_rule(css, ".repo-tag")
+    assert "var(--stamp-red)" in _own_rule(css, ".kind-tag")
+    assert "font-weight: bold;" in _own_rule(css, ".postmark-sender")
     flag = _own_rule(css, ".flag-mark")
     assert "transform: rotate(-6deg);" in flag
     assert "var(--stamp-red)" in flag
@@ -528,17 +526,16 @@ def test_window_css_gives_each_mark_its_look():
     assert "--stamp-red" not in quiet
     envelope = _function_body(_read("window.js"), "fillEnvelope")
     assert 'clip.setAttribute("aria-hidden", "true");' in envelope
+    assert "postmark(row.sender_box, row.created_at)" in envelope
 
 
 def test_window_js_names_unread_and_unacked_times():
     javascript = _read("window.js")
     lines = _function_body(javascript, "toLines")
-    assert 'delivery.read_at == null ? "not read"' in lines
-    assert 'delivery.acked_at == null ? "not acked"' in lines
-    assert '"read " + absoluteTime(delivery.read_at)' in lines
-    assert '"acked " + absoluteTime(delivery.acked_at)' in lines
-    assert not re.search(r'", read " \+\s*absoluteTime', lines)
-    assert not re.search(r'", acked " \+\s*absoluteTime', lines)
+    assert 'delivery.read_at == null ? "unopened"' in lines
+    assert 'delivery.acked_at == null ? "waiting"' in lines
+    assert '"opened " + absoluteTime(delivery.read_at)' in lines
+    assert '"handled " + absoluteTime(delivery.acked_at)' in lines
     assert 'line.className = "to-row"' in lines
     assert "line.textContent =" in lines
     assert 'if (value == null) return "";' in _function_body(javascript, "absoluteTime")
@@ -551,19 +548,22 @@ def test_window_js_hides_an_empty_task_state():
     guard = letter.index("if (message.task_state != null) {")
     call = letter.index('addField(fields, "Task state", asText(message.task_state));')
     close = letter.index("\n    }\n", guard)
-    thread = letter.index('addField(fields, "Thread",')
-    assert kind < guard < call < close < thread
+    sent = letter.index('addField(fields, "Sent",')
+    assert kind < guard < call < close < sent
 
 
 def test_window_js_hides_an_empty_in_reply_to():
     letter = _function_body(_read("window.js"), "renderLetter")
-    assert letter.count('"In reply to"') == 1
-    thread = letter.index('addField(fields, "Thread",')
-    guard = letter.index("if (message.in_reply_to != null) {")
-    call = letter.index('addField(fields, "In reply to", asText(message.in_reply_to));')
-    close = letter.index("\n    }\n", guard)
-    sent = letter.index('addField(fields, "Sent",')
-    assert thread < guard < call < close < sent
+    # The ids sit in the signature line under the body.
+    assert letter.count("in reply to") == 1
+    assert (
+        'if (message.in_reply_to != null) ids += " · in reply to "'
+        " + asText(message.in_reply_to);"
+    ) in letter
+    body = letter.index("appendPart(body, parts[index]);")
+    signature = letter.index('signature.className = "letter-signature";')
+    assert body < signature
+    assert "Thread" not in letter
 
 
 def test_window_css_dims_a_disabled_compose_select():
@@ -859,7 +859,7 @@ def test_static_routes_send_the_csp(tmp_path: Path):
         assert admin.content == client.get("/").content
 
 
-def test_index_html_has_the_certified_tray_and_release_dialog():
+def test_index_html_has_the_postmaster_column_and_release_dialog():
     html = _read("index.html")
     plate = re.search(r'<header id="plate">.*?</header>', html, re.DOTALL)
     assert plate is not None
@@ -867,14 +867,21 @@ def test_index_html_has_the_certified_tray_and_release_dialog():
         '<p id="certified-count" role="status">'
         '<span id="certified-pill" hidden></span></p>' in plate[0]
     )
+    assert '<nav id="attention" aria-label="Needs attention">' in plate[0]
+    assert '<p id="attention-clear">Nothing needs you.</p>' in plate[0]
     assert "Certified 0" not in html
-    tray = html.index('<section id="tray"')
-    assert tray < html.index('<div id="columns"')
+    assert 'id="tray"' not in html
+    columns = html.index('<div id="columns"')
+    postmaster = html.index('<section id="postmaster"')
+    assert columns < postmaster < html.index('<div id="idle"')
     for text in (
-        'id="certified-title"',
+        '<h2 id="certified-title" class="door-name" tabindex="-1">Postmaster</h2>',
+        'id="certified-sign"',
         'id="certified-message"',
-        '<p id="certified-empty" hidden>No Certified letters.</p>',
+        '<p id="certified-empty" class="empty" hidden>Nothing to sign.</p>',
         'id="certified-list"',
+        '<p id="flagged-empty" class="empty">No flagged letters.</p>',
+        'id="flagged-list"',
     ):
         assert text in html
     dialog = re.search(r'<dialog id="release".*?</dialog>', html, re.DOTALL)
@@ -904,9 +911,16 @@ def test_index_html_has_the_certified_tray_and_release_dialog():
         assert attribute in field[0]
     for text in ('id="release-message"', 'id="release-yes"', 'id="release-cancel"'):
         assert text in dialog[0]
+    letter = re.search(r'<dialog id="letter".*?</dialog>', html, re.DOTALL)
+    assert letter is not None
+    assert (
+        '<button type="button" id="letter-ack" hidden disabled>Ack</button>'
+        in (letter[0])
+    )
+    assert '<p id="letter-message" role="status" hidden></p>' in letter[0]
 
 
-def test_window_js_has_the_certified_tray():
+def test_window_js_has_the_postmaster_column():
     javascript = _read("window.js")
     assert javascript.count('"/api/admin/certified"') == 1
     entry = _function_body(javascript, "certifiedEntry")
@@ -928,8 +942,11 @@ def test_window_js_has_the_certified_tray():
     boot = _function_body(javascript, "boot")
     assert boot.index("showAdmin()") < boot.index("loadCertified()")
     show = _function_body(javascript, "showAdmin")
-    assert 'getElementById("tray").hidden = true' in show
+    assert 'getElementById("attention").hidden = true' in show
+    assert 'getElementById("idle").hidden = true' in show
     assert "loadCertified" not in show
+    assert '"Nothing to sign" : list.length + " to sign"' in load
+    assert "certifiedCount = list.length;" in load
 
 
 def test_window_js_release_dialog_clears_the_pin():
@@ -1017,8 +1034,6 @@ def _ring_colour(declarations: dict[str, str]) -> str:
 SMALL = "@media (max-width: 40rem)"
 PAPER_AND_BRASS = (
     ".admin-section",
-    '[id="tray"]',
-    "#tray",
     '[id="plate"]',
     "#plate",
     '[id="letter"]',
@@ -1094,63 +1109,70 @@ def test_window_js_orders_columns_by_unacked_then_box_id():
     assert "if (a.unacked !== b.unacked) return b.unacked - a.unacked;" in order
     assert "if (a.boxId < b.boxId) return -1;" in order
     assert "if (a.boxId > b.boxId) return 1;" in order
-    assert 'number.textContent = "Window " + String(index + 1)' in order
+    # The Postmaster column keeps the first place in the busy row.
+    assert "busyRow.children[index + 1] !== busy[index].section" in order
+    assert "idleRow.children[index] !== idle[index].section" in order
     assert "focus({ preventScroll: true })" in order
-    assert order.index("if (!changed) return;") < order.index("row.append(")
+    assert order.index("if (!changed) return;") < order.index("busyRow.append(")
+    assert "Window " not in javascript
     for text in ("dialog", "inert", "showModal", "close("):
         assert text not in order
     reconcile = _function_body(javascript, "reconcile")
     assert reconcile.index("syncColumns();") < reconcile.index("orderColumns();")
-    assert "orderColumns" not in _function_body(javascript, "applySince")
-    assert len(re.findall(r"(?<!function )orderColumns\(\)", javascript)) == 1
-    assert "column.unacked = unacked;" in _function_body(javascript, "syncColumn")
+    # A 5-second tick moves only a box that went busy or idle.
+    since = _function_body(javascript, "applySince")
+    assert "if (placeWaiting) orderColumns();" in since
+    assert len(re.findall(r"(?<!function )orderColumns\(\)", javascript)) == 2
+    sync = _function_body(javascript, "syncColumn")
+    assert "column.unacked = unacked;" in sync
+    assert 'column.section.classList.toggle("column-idle", idle);' in sync
+    assert "placeWaiting = true;" in sync
     build = _function_body(javascript, "buildColumns")
-    for text in (
-        "boxId: box.box_id,",
-        "section: column,",
-        "number: number,",
-        "unacked: 0,",
-    ):
+    for text in ("boxId: box.box_id,", "section: column,", "unacked: 0,"):
         assert text in build
 
 
-SIGN_SELECTORS = (".door-number", ".lamp", ".door-count")
+SIGN_SELECTORS = (
+    ".door-count",
+    ".door-name",
+    '[id="attention-clear"]',
+    ".attention-item",
+    ".postmaster-caption",
+)
 PAGE_FILES = ("index.html", "window.css", "window.js")
 
 
 def test_window_js_builds_teller_window_headers():
     javascript = _read("window.js")
     build = _function_body(javascript, "buildColumns")
-    assert 'number.textContent = "Window " + String(index + 1);' in build
-    assert 'lamp.className = "lamp lamp-open";' in build
-    assert 'lamp.textContent = "Open";' in build
-    assert 'count.textContent = "0 in line";' in build
-    assert 'serving.className = "now-serving";' in build
-    assert "serving: serving," in build
+    # The holder's name, then the box id in parentheses, in smaller type.
+    assert 'const name = document.createElement("h2");' in build
+    assert 'name.textContent = asText(box.display_name) + " ";' in build
+    assert 'idLine.textContent = "(" + asText(box.box_id) + ")";' in build
+    assert "name.append(idLine);" in build
+    assert 'count.textContent = "No one in line";' in build
+    assert "door.append(name, count);" in build
+    for text in ("lamp", "serving", "Window "):
+        assert text not in build
     assert '" unacked"' not in javascript
     sync = _function_body(javascript, "syncColumn")
-    assert 'column.count.textContent = unacked + " in line";' in sync
-    assert '"Now serving: " + asText(oldest.summary)' in sync
-    assert '"No one in line"' in sync
-    assert "column.serving.textContent" in sync
-    assert sync.index("row.created_at < oldest.created_at") < sync.index(
-        "row.message_id < oldest.message_id"
-    )
-    assert "if (row.acked_at != null) continue;" in sync
+    assert (
+        'column.count.textContent = unacked === 0 ? "No one in line"'
+        ' : unacked + " in line";'
+    ) in sync
+    assert "Now serving" not in javascript
 
 
 def test_window_css_styles_the_teller_sign():
     css = _read("window.css")
     assert "@font-face" not in css.lower()
-    assert _contrast("--lamp", "--brass") >= 3.0
     ledge = _rule(css, ".door::after", None)
     assert ledge["height"] == "10px"
     assert ledge["background"] == "var(--marble)"
     assert ledge["border-top"] == "1px solid var(--paper)"
-    serving = _rule(css, ".now-serving", None)
-    assert serving["text-overflow"] == "ellipsis"
-    assert serving["white-space"] == "nowrap"
-    assert serving["overflow"] == "hidden"
+    door_id = _rule(css, ".door-id", None)
+    assert door_id["font-family"] == "var(--font)"
+    assert door_id["font-size"] == "0.8rem"
     signed = [
         selectors
         for _media, selectors, body in _css_rules(css)
@@ -1160,16 +1182,10 @@ def test_window_css_styles_the_teller_sign():
     for selectors in signed:
         for selector in selectors:
             assert selector in SIGN_SELECTORS, selector
-    lit = False
     for _media, selectors, body in _css_rules(css):
         if any(".door" in selector for selector in selectors):
             assert "gradient" not in body
-        if any("lamp" in selector for selector in selectors):
-            assert "animation" not in body
-            assert "transition" not in body
-            if "var(--lamp)" in body and "border-radius" in body:
-                lit = True
-    assert lit
+    assert ".lamp" not in css and "--lamp" not in css
     assert "var(--font)" in _rule(css, ".door", None)["font-family"]
 
 
@@ -1181,7 +1197,7 @@ def test_index_html_names_the_back_office():
     javascript = _read("window.js")
     show = _function_body(javascript, "showAdmin")
     assert 'document.title = "Back office · Agent Post Office";' in show
-    assert 'stamp.textContent = "Admin"' in javascript
+    assert 'admin: "Admin"' in javascript
 
 
 def test_page_files_carry_no_postal_service_mark():
@@ -1204,13 +1220,16 @@ def test_window_css_certified_green_has_text_contrast_on_paper():
     assert (light + 0.05) / (dark + 0.05) >= 4.5
 
 
-def test_window_css_styles_the_certified_tray_and_pill_green():
+def test_window_css_styles_the_postmaster_column_and_pill_green():
     css = _read("window.css")
-    tray = _rule(css, '[id="tray"]', None)
-    title = _rule(css, '[id="certified-title"]', None)
-    assert tray["border-top"] == "0.5rem solid var(--certified-green)"
-    assert title["color"] == "var(--certified-green)"
-    for declarations in (tray, title):
+    frame = _rule(css, ".column.column-postmaster", None)
+    assert frame["border"] == "6px double var(--certified-green)"
+    sign = _rule(css, ".door.door-postmaster", None)
+    assert sign["background"] == "var(--certified-green)"
+    assert sign["color"] == "var(--paper)"
+    letter = _rule(css, ".certified-letter", None)
+    assert letter["border-top"] == "0.4rem solid var(--certified-green)"
+    for declarations in (frame, sign):
         assert "var(--stamp-red)" not in declarations.values()
     pill = _rule(css, '[id="certified-pill"]', None)
     assert pill["background"] == "var(--certified-green)"

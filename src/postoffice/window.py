@@ -59,7 +59,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import admin, audit, auth, db, ids, mail, shim, token
+from postoffice import admin, audit, auth, db, ids, mail, screening_log, shim, token
 from postoffice.server import header_values
 
 T = TypeVar("T")
@@ -113,6 +113,9 @@ TROY_REVOKED = (
 TOKEN_DESTINATIONS = ("keychain", "token_file")
 WRONG_PIN = "Wrong PIN."
 PIN_STRING = "pin must be a string."
+ACK_ID = "message_id must be a message id."
+REVIEW_MARK = "mark must be agree or too-strict."
+REVIEW_MARKS = ("agree", "too-strict")
 OPTIONAL_SEND_FIELDS = ("repo", "in_reply_to")
 SECURITY_HEADERS = {
     "content-security-policy": (
@@ -164,8 +167,8 @@ THREAD_KEYS = ("message_id", "sender_box", "summary", "created_at")
 # Per active box: every unacked delivery, plus the deliveries acked at or after
 # the cutoff (the first parameter, HANDLED_HOLD_HOURS before the request), at
 # most the HANDLED_CAP_PER_BOX with the latest acked_at. The time filter and
-# the ranking run before the `since` filter. Each row ends with parts_json and
-# the letter's screening status and rules. Certified and rejected letters are
+# the ranking run before the `since` filter. Each row ends with parts_json,
+# the letter's screening status and rules, and Troy's review mark. Certified and rejected letters are
 # left out by mail.NOT_HELD.
 MAIL_SQL = f"""
 WITH ranked AS (
@@ -178,10 +181,12 @@ WITH ranked AS (
 )
 SELECT d.message_id, m.thread_id, m.sender_box, d.recipient_box,
   d.recipient_repo, m.kind, m.summary, m.task_state, m.created_at,
-  d.read_at, d.acked_at, d.notified_at, m.parts_json, s.status, s.rules
+  d.read_at, d.acked_at, d.notified_at, m.parts_json, s.status, s.rules,
+  r.mark
 FROM ranked d
 JOIN messages m ON m.message_id = d.message_id
 LEFT JOIN screenings s ON s.message_id = d.message_id
+LEFT JOIN screening_reviews r ON r.message_id = d.message_id
 JOIN boxes b ON b.box_id = d.recipient_box AND b.active = 1
 WHERE (d.acked_at IS NULL OR d.acked_rank <= {HANDLED_CAP_PER_BOX})
   AND d.message_id > ?
@@ -389,6 +394,13 @@ async def call_send(
     url: str, token_value: str, arguments: dict[str, Any]
 ) -> CallToolResult | str:
     """Call the server's `send` as the token's box; a failure gives fixed text."""
+    return await call_tool(url, token_value, "send", arguments)
+
+
+async def call_tool(
+    url: str, token_value: str, name: str, arguments: dict[str, Any]
+) -> CallToolResult | str:
+    """Call the server's tool `name` as the token's box; a failure gives fixed text."""
     url = shim.strip_userinfo(url)
     headers = {"Authorization": f"Bearer {token_value}"}
     timeout = httpx.Timeout(SEND_DEADLINE_SECONDS)
@@ -407,12 +419,12 @@ async def call_send(
             ):
                 http.event_hooks["response"].append(record)
                 await session.initialize()
-                result = await session.call_tool("send", arguments)
+                result = await session.call_tool(name, arguments)
     # Transport failures arrive as exception groups whose text may name the
     # URL; none of it is returned or logged.
     except Exception:  # noqa: BLE001
         # A failure closing the session after the call still reports the
-        # result: the send has happened.
+        # result: the call has happened.
         if result is not None:
             return result
         if 401 in statuses:
@@ -421,12 +433,17 @@ async def call_send(
     return result
 
 
+def tool_error(result: CallToolResult) -> str:
+    """The text of a tool error result."""
+    return " ".join(block.text for block in result.content if block.type == "text")
+
+
 def send_response(result: CallToolResult) -> Response:
     """Map a `send` tool result to the window's JSON response."""
     structured = result.structuredContent or {}
     if not result.isError:
         return JSONResponse({"message_id": structured.get("message_id")})
-    text = " ".join(block.text for block in result.content if block.type == "text")
+    text = tool_error(result)
     if structured.get("error") == "repo_required":
         return JSONResponse({"error": text, "repos": structured.get("repos")}, 400)
     return JSONResponse({"error": text}, 400)
@@ -442,11 +459,20 @@ def has_files(parts_json: str) -> bool:
     return any("url" in part for part in json.loads(parts_json))
 
 
-def screening(status: str | None, rules: str | None) -> dict[str, Any] | None:
-    """Return a letter's screening as `{status, rules}`, or None without a row."""
+def screening(
+    status: str | None, rules: str | None, mark: str | None = None
+) -> dict[str, Any] | None:
+    """Return a letter's screening as `{status, rules, review}`, or None without a row.
+
+    `review` is Troy's mark on the verdict, or None before he reviews it.
+    """
     if status is None:
         return None
-    return {"status": status, "rules": [] if rules is None else json.loads(rules)}
+    return {
+        "status": status,
+        "rules": [] if rules is None else json.loads(rules),
+        "review": mark,
+    }
 
 
 def window_part(conn: sqlite3.Connection, part: dict[str, Any]) -> dict[str, Any]:
@@ -534,6 +560,26 @@ def build_window_app(
             return JSONResponse({"error": result}, 503)
         return send_response(result)
 
+    async def ack(request: Request) -> Response:
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        message_id = fields.get("message_id")
+        if not isinstance(message_id, str) or not ids.valid_ulid(message_id):
+            return JSONResponse({"error": ACK_ID}, 400)
+        # Read at each ack, never kept, like the token for a send.
+        token_value = await anyio.to_thread.run_sync(token.load_keychain_token, SENDER)
+        if token_value is None:
+            return JSONResponse({"error": NO_TOKEN}, 503)
+        result = await call_tool(
+            server_url, token_value, "ack", {"message_id": message_id}
+        )
+        if isinstance(result, str):
+            return JSONResponse({"error": result}, 503)
+        if result.isError:
+            return JSONResponse({"error": tool_error(result)}, 400)
+        return JSONResponse({"message_id": message_id, "acked": True})
+
     def mail_headers(request: Request) -> Response:
         since = request.query_params.get("since")
         if since is not None and not ids.valid_ulid(since):
@@ -543,9 +589,9 @@ def build_window_app(
         return JSONResponse(
             [
                 {
-                    **dict(zip(HEADER_KEYS, row[:-3])),
-                    "has_files": has_files(row[-3]),
-                    "screening": screening(row[-2], row[-1]),
+                    **dict(zip(HEADER_KEYS, row[:-4])),
+                    "has_files": has_files(row[-4]),
+                    "screening": screening(row[-3], row[-2], row[-1]),
                 }
                 for row in rows
             ]
@@ -584,12 +630,14 @@ def build_window_app(
                 )
             ]
             screened = conn.execute(
-                "SELECT status, rules, reason FROM screenings WHERE message_id = ?",
+                "SELECT s.status, s.rules, r.mark, s.reason FROM screenings s"
+                " LEFT JOIN screening_reviews r ON r.message_id = s.message_id"
+                " WHERE s.message_id = ?",
                 (message_id,),
             ).fetchone()
-            summary = None if screened is None else screening(*screened[:2])
+            summary = None if screened is None else screening(*screened[:3])
             found["screening"] = (
-                None if summary is None else {**summary, "reason": screened[2]}
+                None if summary is None else {**summary, "reason": screened[3]}
             )
         return JSONResponse(found)
 
@@ -896,6 +944,30 @@ def build_window_app(
 
         return await admin_result(run)
 
+    async def admin_review(request: Request) -> Response:
+        """Mark a flagged letter reviewed with `{mark}` (agree or too-strict)."""
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        mark = fields.get("mark")
+        if mark not in REVIEW_MARKS:
+            return JSONResponse({"error": REVIEW_MARK}, 400)
+        message_id: str = request.path_params["message_id"]
+
+        def run() -> dict[str, Any]:
+            conn = db.connect(home)
+            try:
+                with conn:
+                    screening_log.review(conn, message_id, mark, None, via="window")
+            finally:
+                conn.close()
+            return {"message_id": message_id, "review": mark}
+
+        try:
+            return await admin_result(run)
+        except screening_log.Refused as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+
     app = Starlette(
         routes=[
             Route("/", index, methods=["GET"]),
@@ -904,6 +976,12 @@ def build_window_app(
             Route("/api/session", send_state, methods=["GET"]),
             Route("/api/repos", repos, methods=["GET"]),
             Route("/api/send", send, methods=["POST"]),
+            Route("/api/ack", ack, methods=["POST"]),
+            Route(
+                "/api/admin/screenings/{message_id}/review",
+                admin_review,
+                methods=["POST"],
+            ),
             Route("/api/mail", mail_headers, methods=["GET"]),
             Route("/api/messages/{message_id}", message, methods=["GET"]),
             Route("/api/admin/repos", admin_repos, methods=["GET"]),
