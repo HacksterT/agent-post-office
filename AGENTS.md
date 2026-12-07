@@ -73,6 +73,9 @@ against the data home:
 - `pin-status`: print `set` or `not set`, and `locked until <time>` while the PIN is locked.
 - `certified`: print one line of compact ASCII JSON per Certified letter, oldest first, with exactly the keys `message_id`, `sender`, `recipients`, `kind`, `repo`, `rules` and `reason` (control characters only as escapes); nothing when there are none. Audit row `admin_certified` (`count=<n>`).
 - `release <message_id>`: release a Certified letter with the PIN (see Release PIN). Refused, in this order, with `no Certified letter <message_id>`, `pin.NOT_SET`, `release needs a terminal: run postoffice admin release <message_id> yourself in a terminal` and `PIN entry is locked until <time>`; then it reads the PIN with `getpass` from the terminal only (`no PIN entered` for an empty entry or end of input) and prints `released <message_id>`. A wrong PIN gives `wrong PIN`, or the lock text on the fifth, and still commits its `pin_fail` count.
+- `open-counter`: open the counter for 60 minutes with the PIN (see Release PIN), so tunnel mail is not held (see Dev server). Refused, in this order, with `pin.NOT_SET`, `open-counter needs a terminal: run postoffice admin open-counter yourself in a terminal` and `PIN entry is locked until <time>`; then it reads the PIN with `getpass` from the terminal only (`no PIN entered` for an empty entry or end of input) and prints `counter open until <time>`. A wrong PIN gives `wrong PIN`, or the lock text on the fifth, and still commits its `pin_fail` count.
+- `close-counter`: close the counter, with no PIN; prints `counter closed`, or `counter was not open` (exit 0, nothing written) when it was closed or had expired.
+- `counter-status`: print `open until <time>` or `closed`; it writes no audit row.
 - `reject <message_id>`: after `no Certified letter <message_id>` is ruled out, writes `Reject <message_id>? It will never be delivered. Type yes to reject: ` on stderr and reads one line of stdin; only `yes` (surrounding whitespace ignored) rejects and prints `rejected <message_id>`, anything else or end of input is refused with `not rejected` and writes nothing.
 
 Every box has a door, `internal` (the default, and every box's after the
@@ -137,8 +140,9 @@ If a destination fails, the new credential is revoked. The Keychain write
 (`security -i`) is limited to 30 seconds; one that runs longer counts as a
 failed Keychain write, so the credential is revoked and the usual Keychain
 failure text is shown, in the CLI and the window alike. Only sha256 hashes of tokens are
-stored. Every successful admin command writes one audit row. Admin commands
-are never exposed over MCP.
+stored. Every successful admin command writes one audit row, except
+`counter-status` and `close-counter` on a closed counter, which write none.
+Admin commands are never exposed over MCP.
 
 ## Dev server
 
@@ -265,7 +269,12 @@ wait for a slot and the model call (up to 60 seconds) both count,
 also waits long for a slot may still outlast it, and the client then reports
 its timeout while the server still stores, screens and holds or delivers the
 letter. The window never waits on a held screening, because a send from
-`troy` is never held.
+`troy` is never held. While the counter is open (see Release PIN), read in
+the send's transaction, no send is held: tunnel mail is delivered, pushed and
+queued for screening like internal mail, and returns no `certified` key.
+The one exception is an over-limit tunnel letter (below), which is still
+Certified at once. Layer 1 and the `put_file` limits still apply, and no
+tool result, header or `/events` event shows whether the counter is open.
 
 A tunnel box's `put_file` is refused once the box already has 20 successful
 `put_file` calls in the past hour, or 100 in the past day, counted from its
@@ -1005,6 +1014,21 @@ list it at once. `admin.reject_certified` sets `rejected` the same way and
 writes `postmaster_reject`; a rejected letter is never delivered. Only those
 two functions write `released` or `rejected`. A forgotten PIN is recovered by deleting the `pin_hash` row
 (`docs/setup.md`) and running `set-pin` again.
+
+The PIN also opens the counter (`src/postoffice/counter.py`), with
+`postoffice admin open-counter`. `counter.open_counter` refuses like a
+release: `pin.NOT_SET` with no PIN, then `pin.verify`, so a wrong PIN is
+counted and committed toward the same lockout (`admin.WrongPin`, or
+`admin.PinLocked`, the fifth wrong PIN included) and opens nothing. A right
+PIN stores now plus 60 minutes (`OPEN_MINUTES`) as `counter_open_until` in
+`settings` and writes `counter_open` (no box, detail `until=<time>`) in one
+transaction; opening again moves the time and writes a new row.
+`counter.open_until` returns that time only while it is later than now, so
+the counter closes by itself with nothing run at expiry, and an expired row
+may stay until the next open or close. `counter.close_counter` needs no PIN,
+since closing only makes the post office stricter: on an open counter it
+deletes the row and writes `counter_close` (no box, empty detail); on a
+closed or expired one it writes nothing.
 
 ## Postmaster
 

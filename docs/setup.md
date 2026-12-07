@@ -238,6 +238,30 @@ A released letter is not pushed at once: the release runs outside the
 server. `check_box` and the SessionStart hook list it straight away, and a
 running session's `/events` stream gets it when it next reconnects.
 
+### Open the counter for a working session
+
+When you are working with a tunnel agent and don't want each of its letters
+to wait for the postmaster, open the counter with your PIN. For the next 60
+minutes, mail from or to a tunnel box is delivered and pushed at once and
+screened after delivery, like internal mail; a flag then alerts you as for
+internal mail. The tunnel rules still apply: allowed recipients, notes and
+tasks only, the text and file limits, and the upload limits. A letter over
+the tunnel volume limit is still Certified at once. Letters already
+Certified stay Certified until you release or reject them. Agents can't tell
+whether the counter is open.
+
+```bash
+postoffice admin open-counter
+postoffice admin counter-status
+postoffice admin close-counter
+```
+
+`open-counter` asks for the PIN at the terminal only, and a wrong PIN counts
+toward the same lockout as a release. It prints `counter open until <time>`;
+opening it again restarts the 60 minutes. `counter-status` prints
+`open until <time>` or `closed`. `close-counter` needs no PIN and closes it at
+once; when the 60 minutes run out it closes by itself.
+
 ### Tune the postal rules
 
 Every screened letter is kept with its verdict, so you can check how strict
