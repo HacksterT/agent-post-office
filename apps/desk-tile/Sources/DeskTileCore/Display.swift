@@ -40,6 +40,14 @@ public enum DisplayState: Equatable, Sendable {
         case .failure: "Can't read the post office"
         }
     }
+
+    /// The text VoiceOver speaks: each row as `<label> <count>`, else the status text.
+    public var accessibilityText: String {
+        if case .rows(let rows) = self {
+            return rows.map { "\($0.label) \($0.count)" }.joined(separator: ", ")
+        }
+        return status ?? ""
+    }
 }
 
 /// A count of 0 to 99 as its digits; anything over 99 as `99+`.

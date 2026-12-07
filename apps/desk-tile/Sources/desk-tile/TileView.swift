@@ -26,10 +26,20 @@ final class TileView: NSView {
     static let edge: CGFloat = 3
 
     var state: DisplayState? {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            setAccessibilityValue(state?.accessibilityText)
+        }
     }
 
     override var mouseDownCanMoveWindow: Bool { true }
+
+    // VoiceOver reads the tile as one element: a fixed label, the state as its value.
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+
+    override func accessibilityLabel() -> String? { "Post office" }
 
     override func draw(_ dirtyRect: NSRect) {
         let inset = Self.edge / 2
