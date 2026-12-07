@@ -1,4 +1,4 @@
-"""The postoffice command line: `admin ...`, `serve`, `window`, `shim`, `hook`, `setup`, `mail`, `postmaster`, `relay`.
+"""The postoffice command line: `admin ...`, `serve`, `window`, `glance`, `shim`, `hook`, `setup`, `mail`, `postmaster`, `relay`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -32,6 +32,7 @@ from postoffice import (
     config,
     counter,
     db,
+    glance,
     hook,
     pin,
     postmaster,
@@ -819,7 +820,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     groups = parser.add_subparsers(
         dest="group",
-        metavar="{admin,serve,window,shim,hook,setup,mail,postmaster,relay}",
+        metavar="{admin,serve,window,glance,shim,hook,setup,mail,postmaster,relay}",
     )
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes, repos and the release PIN"
@@ -1008,6 +1009,12 @@ def build_parser() -> argparse.ArgumentParser:
         f" (default $POSTOFFICE_URL or {shim.DEFAULT_URL})",
     )
 
+    groups.add_parser(
+        "glance",
+        help="print the counts of what waits on Troy (in line, flagged, to sign)"
+        " as one JSON line; writes nothing",
+    )
+
     cmd = groups.add_parser(
         "shim",
         help="run the stdio MCP shim for a local agent",
@@ -1118,6 +1125,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return serve(args)
     if args.group == "window":
         return run_window(args)
+    if args.group == "glance":
+        return glance.main()
     if args.group == "shim":
         return run_shim(args)
     if args.group == "hook":

@@ -164,6 +164,8 @@ DELIVERY_KEYS = (
     "notified_at",
 )
 THREAD_KEYS = ("message_id", "sender_box", "summary", "created_at")
+# The names of a MAIL_SQL row's columns, in order.
+COUNTER_KEYS = (*HEADER_KEYS, "parts_json", "status", "rules", "mark")
 # Per active box: every unacked delivery, plus the deliveries acked at or after
 # the cutoff (the first parameter, HANDLED_HOLD_HOURS before the request), at
 # most the HANDLED_CAP_PER_BOX with the latest acked_at. The time filter and
@@ -199,6 +201,11 @@ def handled_cutoff() -> str:
     """Return the time HANDLED_HOLD_HOURS before now, formatted as db.utc_now."""
     cutoff = datetime.fromisoformat(db.utc_now()) - timedelta(hours=HANDLED_HOLD_HOURS)
     return cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def counter_rows(conn: sqlite3.Connection, since: str = "") -> list[Any]:
+    """Return the counter's MAIL_SQL rows after `since` (all for ""), cut off now."""
+    return conn.execute(MAIL_SQL, (handled_cutoff(), since)).fetchall()
 
 
 def same_secret(given: str, secret: str) -> bool:
@@ -585,7 +592,7 @@ def build_window_app(
         if since is not None and not ids.valid_ulid(since):
             return JSONResponse({"error": "since must be a message id"}, 400)
         with closing(read_only(home)) as conn:
-            rows = conn.execute(MAIL_SQL, (handled_cutoff(), since or "")).fetchall()
+            rows = counter_rows(conn, since or "")
         return JSONResponse(
             [
                 {
