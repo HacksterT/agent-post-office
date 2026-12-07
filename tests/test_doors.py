@@ -24,7 +24,7 @@ from mcp import ClientSession
 from mcp.server.lowlevel.server import request_ctx
 from mcp.types import CallToolResult
 
-from postoffice import auth, cli, db, events, ids, mail, server
+from postoffice import auth, cli, counter, db, events, ids, mail, pin, server
 from tests import test_postmaster
 from tests.helpers import (
     FakeClock,
@@ -81,6 +81,17 @@ def doors(postoffice_home: Path) -> Iterator[Doors]:
         serve(server.create_app(postoffice_home, clock=clock, door="tunnel")) as tunnel,
     ):
         yield Doors(internal, tunnel, clock)
+
+
+def open_counter() -> str:
+    """Set a PIN and open the counter with it; return the closing time."""
+    conn = db.connect()
+    try:
+        with conn:
+            pin.set_pin(conn, "4826")
+        return counter.open_counter(conn, "4826")
+    finally:
+        conn.close()
 
 
 def prefix(token: str) -> str:
@@ -483,6 +494,32 @@ async def test_tunnel_boundaries_are_delivered(doors):
     assert len(rows("send")) == len(letters)
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "rule", ["recipient", "kind", "text_size", "file_type", "file_size"]
+)
+async def test_layer_1_still_refuses_while_the_counter_is_open(doors, rule):
+    open_counter()
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        arguments: dict[str, Any] = {"parts": [{"text": "hello"}]}
+        if rule == "recipient":
+            arguments["to"] = "claude_desktop"
+        elif rule == "kind":
+            arguments["kind"] = "admin"
+        elif rule == "text_size":
+            arguments["parts"] = [{"text": "a" * 32769}]
+        elif rule == "file_type":
+            yaml = await put(session, "application/yaml", "a: 1\n", "f.yaml")
+            arguments["parts"] = [blob(yaml)]
+        else:
+            big = await put(session, "text/plain", "a" * (MiB + 1))
+            arguments["parts"] = [blob(big)]
+        await refused(session, rule, **arguments)
+    assert message_count() == 0
+    assert rows("send") == []
+    assert rows("send_rejected") == [("duet", "send_rejected", None, f"rule={rule}")]
+
+
 # --- volume -------------------------------------------------------------------
 
 
@@ -592,6 +629,40 @@ async def test_letters_older_than_a_day_are_not_counted(doors):
     seed("duet", 200, timedelta(hours=25))
     await send_letters(doors.tunnel, "duet", 3, "claude_code")
     assert over_limit_rows() == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("seeded", "age", "counts"),
+    [
+        (20, timedelta(minutes=30), "hour=21 day=21"),
+        (100, timedelta(hours=2), "hour=1 day=101"),
+    ],
+)
+async def test_over_limit_is_certified_while_the_counter_is_open(
+    doors, seeded, age, counts
+):
+    open_counter()
+    seed("duet", seeded, age)
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        result = await call(
+            session,
+            "send",
+            {"to": "claude_code", "summary": "s", "parts": [{"text": "x"}]},
+        )
+    message_id = result["message_id"]
+    assert result["certified"] is True
+    assert screening(message_id) == OVER_LIMIT
+    assert over_limit_rows() == [("duet", "tunnel_over_limit", message_id, counts)]
+    assert rows("postmaster_certified") == [
+        (None, "postmaster_certified", message_id, "cause=over_limit rules=")
+    ]
+    assert rows("postmaster_alert") == [
+        (None, "postmaster_alert", message_id, "event=certified rules=")
+    ]
+    async with mcp_session(doors.internal, issue("claude_code")) as (session, _):
+        listed = await call(session, "check_box", {"repo": "*"})
+    assert listed["messages"] == []
 
 
 def test_over_limit_counts_only_tunnel_boxes(doors):
@@ -713,6 +784,22 @@ async def test_uploads_count_only_inside_the_hour_and_the_day(doors):
         seed_audit("duet", "put_file", 24, timedelta(hours=23))
         await put(session, "text/plain", "day rows count toward the day only")
     assert rows("put_file_rejected") == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("seeded", "age", "rule"),
+    [(20, timedelta(minutes=30), "hour_limit"), (100, timedelta(hours=2), "day_limit")],
+)
+async def test_upload_limits_apply_while_the_counter_is_open(doors, seeded, age, rule):
+    open_counter()
+    seed_audit("duet", "put_file", seeded, age)
+    async with mcp_session(doors.tunnel, issue("duet")) as (session, _):
+        await put_refused(session)
+    assert rows("put_file_rejected") == [
+        ("duet", "put_file_rejected", None, f"rule={rule}")
+    ]
+    assert len(rows("put_file")) == seeded
 
 
 @pytest.mark.anyio

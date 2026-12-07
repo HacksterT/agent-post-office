@@ -13,17 +13,23 @@ import logging
 import re
 import sys
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import anyio
+import httpx
 import pytest
 from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared._httpx_utils import create_mcp_http_client
 
 from postoffice import (
     admin,
     alerts,
     cli,
+    counter,
     db,
     hook,
     ids,
@@ -31,6 +37,7 @@ from postoffice import (
     pin,
     postmaster,
     screener,
+    server,
     window,
 )
 from tests import test_postmaster
@@ -38,13 +45,14 @@ from tests.helpers import (
     audit_entries,
     audit_rows,
     call,
+    execute,
     free_port,
     issue,
     mcp_session,
     text_of,
 )
 from tests.test_alerts import LINE_KEYS, Command
-from tests.test_doors import Doors, doors
+from tests.test_doors import Doors, doors, open_counter
 from tests.test_doors import admin as run_admin
 from tests.test_events import Stream, send_as, subscribe
 from tests.test_pin import Prompts
@@ -647,6 +655,223 @@ async def test_held_screening_runs_at_most_its_limit_at_once(doors, model, rules
     assert {r["message_id"] for r in results} <= {
         h["message_id"] for h in listed["messages"]
     }
+
+
+# --- the open counter -------------------------------------------------------------
+
+
+def close_or_expire(how: str) -> None:
+    """Close the open counter, or leave its row with a time already past."""
+    if how == "closed":
+        conn = db.connect()
+        try:
+            with conn:
+                assert counter.close_counter(conn) is True
+        finally:
+            conn.close()
+    else:
+        execute(
+            "UPDATE settings SET value = ? WHERE key = ?",
+            ("2026-01-01T00:00:00.000Z", counter.COUNTER_KEY),
+        )
+
+
+def listed_to(message_id: str, box: str) -> bool:
+    found = query(
+        "SELECT 1 FROM deliveries d JOIN messages m USING (message_id)"
+        f" WHERE d.message_id = ? AND d.recipient_box = ? AND {mail.NOT_HELD}",
+        (message_id, box),
+    )
+    return bool(found)
+
+
+# Who sends to whom through which listener, and whether the recipient's
+# stream is on the sender's listener (live) or the other one (replay).
+OPEN_CASES = {
+    "tunnel_sender": ("duet", "claude_code", False),
+    "tunnel_recipient": ("claude_desktop", "duet", False),
+    "both_tunnel_live": ("duet", "claude_desktop", True),
+}
+
+
+def url_of(doors: Doors, box: str) -> str:
+    return doors.tunnel if box == "duet" else doors.internal
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", list(OPEN_CASES))
+async def test_an_open_counter_delivers_tunnel_mail_at_once(doors, model, rules, case):
+    sender, recipient, live = OPEN_CASES[case]
+    if live:
+        run_admin("set-door", "claude_desktop", "tunnel")
+        run_admin("allow-recipient", "duet", "claude_desktop")
+    sender_url = url_of(doors, sender) if not live else doors.tunnel
+    recipient_url = url_of(doors, recipient) if not live else doors.tunnel
+    open_counter()
+    # Every model answer waits, so a send held for screening could not return.
+    model.gate = threading.Event()
+    arguments = {"to": recipient, "summary": "s", "parts": [{"text": "x"}]}
+    try:
+
+        async def send() -> dict[str, Any]:
+            with anyio.fail_after(10):
+                async with mcp_session(sender_url, issue(sender)) as (session, _):
+                    return await call(session, "send", arguments)
+
+        if live:
+            async with subscribe(recipient_url, issue(recipient)) as stream:
+                sent = await send()
+                event = await next_event(stream)
+        else:
+            sent = await send()
+            async with subscribe(recipient_url, issue(recipient)) as stream:
+                event = await next_event(stream)
+        message_id = sent["message_id"]
+        assert set(sent) == {"message_id", "thread_id", "recipients"}
+        assert event["message_id"] == message_id
+        assert screening(message_id)[0] == "queued"
+        assert certified_rows(message_id) == alert_rows(message_id) == []
+        async with mcp_session(recipient_url, issue(recipient)) as (session, _):
+            listed = await call(session, "check_box", {"repo": "*"})
+        assert message_id in [h["message_id"] for h in listed["messages"]]
+    finally:
+        model.gate.set()
+    # Screened after delivery, like internal mail.
+    with anyio.fail_after(10):
+        while screening(message_id)[0] == "queued":
+            await anyio.sleep(0.02)
+    assert screening(message_id)[0] == "clear"
+    assert certified_rows(message_id) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["tunnel_sender", "tunnel_recipient"])
+async def test_an_open_counter_with_the_postmaster_off_delivers(doors, case):
+    sender, recipient, _ = OPEN_CASES[case]
+    open_counter()
+    sent = await send_as(
+        url_of(doors, sender), sender, {"to": recipient, "summary": "s"}
+    )
+    assert screening(sent) is None
+    assert listed_to(sent, recipient)
+    async with subscribe(url_of(doors, recipient), issue(recipient)) as stream:
+        assert (await next_event(stream))["message_id"] == sent
+    assert certified_rows(sent) == []
+
+
+@pytest.mark.anyio
+async def test_a_certified_letter_stays_certified_when_the_counter_opens(doors):
+    sent = await held_letter(doors, "certified")
+    message_id = sent["message_id"]
+    open_counter()
+    assert screening(message_id)[0] == "certified"
+    async with mcp_session(doors.internal, issue("claude_code")) as (session, _):
+        listed = await call(session, "check_box", {"repo": "*", "include_read": True})
+        await refused_like_unknown(session, "read", "message_id", message_id)
+    assert listed["messages"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["closed", "expired"])
+async def test_a_closed_or_expired_counter_holds_again(doors, how):
+    open_counter()
+    close_or_expire(how)
+    sent = await send_tunnel(doors)
+    message_id = sent["message_id"]
+    assert sent["certified"] is True
+    assert screening(message_id) == ("certified", [], "postmaster off", None)
+    assert certified_rows(message_id) == ["cause=unscreened rules="]
+    assert alert_rows(message_id) == ["event=certified rules="]
+    assert not listed_to(message_id, "claude_code")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("how", ["closed", "expired"])
+async def test_a_closed_or_expired_counter_screens_before_delivery(
+    doors, model, rules, how
+):
+    open_counter()
+    close_or_expire(how)
+    model.answer(verdict("flag", ["R1"], REASON))
+    async with mcp_session(doors.internal, issue("claude_code")) as (session, _):
+        sent = await call(
+            session, "send", {"to": "duet", "summary": "s", "parts": [{"text": "x"}]}
+        )
+    message_id = sent["message_id"]
+    assert sent["certified"] is True
+    assert len(model.requests) == 1
+    assert screening(message_id) == ("certified", ["R1"], REASON, None)
+    assert certified_rows(message_id) == ["cause=flagged rules=R1"]
+
+
+@asynccontextmanager
+async def watched_session(
+    url: str, token: str, seen: list[httpx.Headers]
+) -> AsyncIterator[ClientSession]:
+    """An MCP session that keeps every response's headers in `seen`."""
+
+    async def keep(response: httpx.Response) -> None:
+        seen.append(response.headers)
+
+    headers = {"Authorization": f"Bearer {token}"}
+    async with create_mcp_http_client(headers=headers) as http:
+        http.event_hooks["response"].append(keep)
+        async with (
+            streamable_http_client(f"{url}/mcp", http_client=http) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+
+
+async def agent_view(
+    doors: Doors, seen: list[httpx.Headers], said: list[Any]
+) -> dict[str, Any]:
+    """Return the key sets agents see; keep headers in `seen`, values in `said`."""
+    letter = {"to": "claude_code", "summary": "s", "parts": [{"text": "x"}]}
+    async with subscribe(doors.internal, issue("claude_code")) as stream:
+        seen.append(stream.response.headers)
+        async with watched_session(
+            doors.internal, issue("claude_desktop"), seen
+        ) as session:
+            internal = await call(session, "send", letter)
+        event = await next_event(stream)
+    async with watched_session(doors.tunnel, issue("duet"), seen) as session:
+        tunnel = await call(session, "send", letter)
+    async with watched_session(doors.internal, issue("claude_code"), seen) as session:
+        whoami = await call(session, "whoami")
+        listed = await call(session, "check_box", {"repo": "*", "include_read": True})
+        tools = await session.list_tools()
+    said.extend([internal, tunnel, whoami, listed, event])
+    said.extend(tool.description for tool in tools.tools)
+    assert tunnel["message_id"] in [h["message_id"] for h in listed["messages"]]
+    return {
+        "send_internal": set(internal),
+        "send_tunnel": set(tunnel),
+        "whoami": set(whoami),
+        "check_box": set(listed),
+        "headers": {key for h in listed["messages"] for key in h},
+        "event": set(event),
+    }
+
+
+@pytest.mark.anyio
+async def test_agents_cannot_see_the_counter(doors, model, rules):
+    seen: list[httpx.Headers] = []
+    said: list[Any] = []
+    open_counter()
+    opened = await agent_view(doors, seen, said)
+    close_or_expire("closed")
+    closed = await agent_view(doors, seen, said)
+    assert opened == closed
+    assert seen
+    for headers in seen:
+        for key, value in headers.items():
+            assert "counter" not in key.lower()
+            assert "counter" not in value.lower()
+    for value in said:
+        assert "counter" not in json.dumps(value).lower()
+    assert "counter" not in server.INSTRUCTIONS.lower()
 
 
 # --- held sends cancelled before their verdict -----------------------------------
