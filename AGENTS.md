@@ -1054,9 +1054,10 @@ two functions write `released` or `rejected`. A forgotten PIN is recovered by de
 The PIN also opens the counter (`src/postoffice/counter.py`), with
 `postoffice admin open-counter` or from the window (`POST
 /api/admin/counter/open`, rows with ` via=window`, see Window).
-`counter.open_counter` refuses like a release: `pin.NOT_SET` with no PIN, then `pin.verify`, so a wrong PIN is
-counted and committed toward the same lockout (`admin.WrongPin`, or
-`admin.PinLocked`, the fifth wrong PIN included) and opens nothing. A right
+`counter.open_counter` refuses like a release: `pin.NOT_SET` with no PIN,
+then `pin.verify`, so a wrong PIN is counted and committed toward the same
+lockout (`admin.WrongPin`, or `admin.PinLocked`, the fifth wrong PIN
+included) and opens nothing. A right
 PIN stores now plus 60 minutes (`OPEN_MINUTES`) as `counter_open_until` in
 `settings` and writes `counter_open` (no box, detail `until=<time>`) in one
 transaction; opening again moves the time and writes a new row.
