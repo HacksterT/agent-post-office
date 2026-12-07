@@ -1,23 +1,31 @@
-"""The open counter: counter.py's open, close and expiry, and its admin commands.
+"""The open counter: counter.py's open, close and expiry, its admin commands
+and its window routes.
 
 Module tests inject the clock; the CLI tests use the real one, a patched
 `getpass.getpass` and a patched terminal check, so no test reads the real
-terminal. The server's side is in test_certified and test_doors.
+terminal. The server's side is in test_certified and test_doors; the window
+routes' shared guard tests are in test_window_admin.
 """
 
 import getpass
+import json
+import logging
 import re
 import sqlite3
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
+from starlette.testclient import TestClient
 
-from postoffice import admin, cli, counter, db, pin
+from postoffice import admin, cli, counter, db, pin, shim
 from tests.helpers import audit_entries
 from tests.test_pin import Prompts
+from tests.test_window import snapshot
+from tests.test_window_send import admitted, csrf_of, guarded
 
 T0 = datetime(2026, 12, 6, 14, 0, tzinfo=UTC)
 T0_PLUS_60 = "2026-12-06T15:00:00.000Z"
@@ -339,4 +347,153 @@ def test_cli_counter_status(capsys, conn):
     counter.open_counter(conn, RIGHT, clock=lambda: past)
     before = audit_entries()
     assert run(capsys, "counter-status") == (0, "closed\n", "")
+    assert audit_entries() == before
+
+
+# --- the window routes --------------------------------------------------------
+
+
+OPEN_PATH = "/api/admin/counter/open"
+CLOSE_PATH = "/api/admin/counter/close"
+LOCKED = r"The PIN is locked until \S+Z\."
+
+
+@pytest.fixture
+def client(conn: sqlite3.Connection, postoffice_home: Path) -> Iterator[TestClient]:
+    with admitted(postoffice_home, shim.DEFAULT_URL) as admitted_client:
+        yield admitted_client
+
+
+def post(client: TestClient, path: str, body: Any) -> Any:
+    return client.post(path, content=json.dumps(body), headers=guarded(csrf_of(client)))
+
+
+def expire(conn: sqlite3.Connection) -> str:
+    """Open the counter two hours ago, so its row is in the past."""
+    past = datetime.now(UTC) - timedelta(hours=2)
+    return counter.open_counter(conn, RIGHT, clock=lambda: past)
+
+
+def test_window_counter_state(client, conn, postoffice_home, monkeypatch):
+    store_pin(conn)
+    opened: list[Any] = []
+    connects: list[Any] = []
+    real_connect = sqlite3.connect
+    real_db_connect = db.connect
+
+    def capture(database: Any, *args: Any, **kwargs: Any) -> Any:
+        opened.append((database, args, kwargs))
+        return real_connect(database, *args, **kwargs)
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        connects.append(args)
+        return real_db_connect(*args, **kwargs)
+
+    def state() -> Any:
+        before = snapshot(postoffice_home)
+        with monkeypatch.context() as patched:
+            patched.setattr("postoffice.window.sqlite3.connect", capture)
+            patched.setattr("postoffice.db.connect", spy)
+            response = client.get("/api/counter")
+        assert snapshot(postoffice_home) == before
+        return (response.status_code, response.json())
+
+    assert state() == (200, {"open_until": None})
+    until = counter.open_counter(conn, RIGHT)
+    assert state() == (200, {"open_until": until})
+    expire(conn)
+    assert state() == (200, {"open_until": None})
+    expected = (postoffice_home / "postoffice.db").absolute().as_uri() + "?mode=ro"
+    assert opened == [(expected, (), {"uri": True})] * 3
+    assert connects == []
+    client.cookies.clear()
+    assert client.get("/api/counter").status_code == 401
+
+
+def test_window_open_counter(client, conn):
+    store_pin(conn)
+    response = post(client, OPEN_PATH, {"pin": RIGHT})
+    assert response.status_code == 200
+    until = response.json()["open_until"]
+    assert response.json() == {"open_until": until}
+    assert re.fullmatch(STAMP, until)
+    assert counter.open_until(conn) == until
+    assert [row[3] for row in rows("counter_open")] == [f"until={until} via=window"]
+    assert client.get("/api/counter").json() == {"open_until": until}
+
+
+def test_window_open_counter_wrong_pin(client, conn):
+    store_pin(conn)
+    response = post(client, OPEN_PATH, {"pin": WRONG})
+    assert (response.status_code, response.json()) == (400, {"error": "Wrong PIN."})
+    assert [row[3] for row in rows("pin_fail")] == ["failures=1"]
+    assert counter.open_until(conn) is None
+    assert rows("counter_open") == []
+
+
+def test_window_open_counter_lockout_text(client, conn):
+    store_pin(conn)
+    for _ in range(4):
+        assert post(client, OPEN_PATH, {"pin": WRONG}).json() == {"error": "Wrong PIN."}
+    for value in (WRONG, RIGHT):
+        response = post(client, OPEN_PATH, {"pin": value})
+        assert response.status_code == 400
+        assert re.fullmatch(LOCKED, response.json()["error"])
+    assert counter.open_until(conn) is None
+    assert rows("counter_open") == []
+
+
+def test_window_open_counter_without_a_pin_set(client, conn):
+    before = audit_entries()
+    response = post(client, OPEN_PATH, {"pin": RIGHT})
+    assert (response.status_code, response.json()) == (400, {"error": pin.NOT_SET})
+    assert counter.open_until(conn) is None
+    assert audit_entries() == before
+
+
+@pytest.mark.parametrize("body", [{}, {"pin": 4826}, {"pin": None}, {"pin": ["4826"]}])
+def test_window_open_counter_needs_a_pin_string(client, conn, body):
+    store_pin(conn)
+    before = audit_entries()
+    response = post(client, OPEN_PATH, body)
+    assert (response.status_code, response.json()) == (
+        400,
+        {"error": "pin must be a string."},
+    )
+    assert audit_entries() == before
+    assert counter.open_until(conn) is None
+
+
+def test_window_open_counter_never_shows_the_pin(client, conn, caplog):
+    caplog.set_level(logging.DEBUG)
+    store_pin(conn)
+    bodies = [post(client, OPEN_PATH, {"pin": value}).text for value in (WRONG, RIGHT)]
+    assert json.loads(bodies[0]) == {"error": "Wrong PIN."}
+    assert "open_until" in json.loads(bodies[1])
+    dumped = json.dumps(audit_entries())
+    for value in (WRONG, RIGHT):
+        assert value not in dumped
+        assert all(value not in body for body in bodies)
+        assert value not in caplog.text
+
+
+def test_window_close_counter(client, conn):
+    store_pin(conn)
+    counter.open_counter(conn, RIGHT)
+    before = len(audit_entries())
+    response = post(client, CLOSE_PATH, {"ignored": True})
+    assert (response.status_code, response.json()) == (200, {"closed": True})
+    assert stored() is None
+    assert counter.open_until(conn) is None
+    assert audit_entries()[before:] == [(None, "counter_close", None, "via=window")]
+
+
+@pytest.mark.parametrize("opened", [False, True])
+def test_window_close_a_closed_counter_writes_nothing(client, conn, opened):
+    if opened:
+        store_pin(conn)
+        expire(conn)
+    before = audit_entries()
+    response = post(client, CLOSE_PATH, {})
+    assert (response.status_code, response.json()) == (200, {"closed": False})
     assert audit_entries() == before
