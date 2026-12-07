@@ -13,7 +13,7 @@ final class TileController: NSObject, NSWindowDelegate {
     private var throttle: RefreshThrottle?
     private var watcher: Watcher?
     private var watchedHome: String?
-    private var watcherFailed = false
+    private var watcherState = WatcherState()
 
     func start() {
         let screens = NSScreen.screens
@@ -45,12 +45,19 @@ final class TileController: NSObject, NSWindowDelegate {
 
     /// Watches the data home when it exists; a missing one is not a failure
     /// (glance then says there is no post office) and is tried again on wake.
+    /// Every call records its result, so only the latest attempt can fail.
     private func startWatching() {
-        guard watcher?.isRunning != true else { return }
+        guard watcher?.isRunning != true else {
+            watcherState.record(.alreadyRunning)
+            return
+        }
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: paths.dataHome, isDirectory: &isFolder),
             isFolder.boolValue
-        else { return }
+        else {
+            watcherState.record(.dataHomeMissing)
+            return
+        }
         // FSEvents reports real paths, so compare against the real data home.
         let home = realPath(paths.dataHome)
         let watcher = Watcher { [weak self] path in
@@ -60,8 +67,9 @@ final class TileController: NSObject, NSWindowDelegate {
             self.throttle?.relevantChange()
         }
         watchedHome = home
-        watcherFailed = !watcher.start(folder: home)
-        self.watcher = watcherFailed ? nil : watcher
+        let started = watcher.start(folder: home)
+        watcherState.record(started ? .started : .failed)
+        self.watcher = started ? watcher : nil
     }
 
     @objc private func didWake(_ note: Notification) {
@@ -70,7 +78,7 @@ final class TileController: NSObject, NSWindowDelegate {
     }
 
     private func show(_ outcome: GlanceOutcome) {
-        view.state = watcherFailed ? .failure : DisplayState(outcome)
+        view.state = watcherState.display(outcome)
     }
 
     func windowDidMove(_ notification: Notification) {
