@@ -31,6 +31,7 @@
   let placeWaiting = false;
   let flaggedCount = 0;
   let releaseOpener = null;
+  let counterUntil = null;
 
   function asText(value) {
     if (value == null) return "";
@@ -497,7 +498,8 @@
   }
 
   // The strip under the plate: only what is waiting, each with a red light.
-  // Each item jumps to its column.
+  // Each item jumps to its column; one with no count (the open counter) has
+  // a button as its target and focuses it.
   function attentionItem(label, count, target) {
     const item = document.createElement("li");
     const button = document.createElement("button");
@@ -509,12 +511,21 @@
     const name = document.createElement("span");
     name.className = "attention-name";
     name.textContent = label;
-    const number = document.createElement("span");
-    number.className = "attention-count";
-    number.textContent = String(count);
-    button.append(light, name, number);
-    button.setAttribute("aria-label", label + ": " + count);
+    button.append(light, name);
+    if (count === null) {
+      button.setAttribute("aria-label", label);
+    } else {
+      const number = document.createElement("span");
+      number.className = "attention-count";
+      number.textContent = String(count);
+      button.append(number);
+      button.setAttribute("aria-label", label + ": " + count);
+    }
     button.addEventListener("click", function () {
+      if (target.tagName === "BUTTON") {
+        target.focus();
+        return;
+      }
       target.scrollIntoView({ block: "start", behavior: "smooth" });
       const focusable = target.querySelector("h2");
       if (focusable !== null) {
@@ -530,6 +541,11 @@
     const list = document.getElementById("attention-list");
     clearChildren(list);
     const postmaster = document.getElementById("postmaster");
+    if (counterUntil !== null) {
+      list.append(
+        attentionItem("Counter open", null, document.getElementById("counter-close"))
+      );
+    }
     if (certifiedCount > 0) list.append(attentionItem("To sign", certifiedCount, postmaster));
     if (flaggedCount > 0) list.append(attentionItem("Flagged", flaggedCount, postmaster));
     const waiting = Array.from(columnByBox.values()).filter(function (column) {
@@ -772,6 +788,7 @@
   }
 
   function tickSince() {
+    loadCounter();
     if (busy) return;
     if (fullWaiting) {
       runFull();
@@ -2070,6 +2087,112 @@
     trapTab(dialog);
   }
 
+  // The plate shows the open counter as a red pill with its closing time.
+  function renderCounter(until) {
+    counterUntil = until;
+    const open = until !== null;
+    const pill = document.getElementById("counter-pill");
+    if (open) {
+      const end = new Date(until);
+      const left = Math.max(1, Math.ceil((end.getTime() - Date.now()) / 60000));
+      const time = end.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      pill.textContent = "Open until " + time + " · " + left + " min left";
+      pill.title = absoluteTime(until);
+    } else {
+      pill.textContent = "";
+      pill.title = "";
+    }
+    pill.hidden = !open;
+    document.getElementById("counter-open").hidden = open;
+    document.getElementById("counter-close").hidden = !open;
+    syncAttention();
+  }
+
+  // A failed read leaves the plate as it was, so an open pill stays up.
+  async function loadCounter() {
+    let response = null;
+    try {
+      response = await fetch("/api/counter");
+    } catch (error) {
+      return;
+    }
+    if (isDenied(response)) {
+      showSession();
+      return;
+    }
+    if (!isOk(response)) return;
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch (error) {
+      return;
+    }
+    if (answer === null || typeof answer !== "object") return;
+    const until = answer.open_until;
+    if (until === null) {
+      renderCounter(null);
+    } else if (typeof until === "string" && !Number.isNaN(new Date(until).getTime())) {
+      renderCounter(until);
+    }
+  }
+
+  function openCounterDialog() {
+    const dialog = document.getElementById("counter-dialog");
+    if (dialog.open) return;
+    setMessage("counter-dialog", "");
+    document.getElementById("plate").inert = true;
+    dialog.showModal();
+    document.getElementById("counter-pin").focus();
+  }
+
+  // The PIN goes from the field into the one request, and the field is cleared.
+  async function openCounter() {
+    const field = document.getElementById("counter-pin");
+    const button = document.getElementById("counter-yes");
+    const answer = await adminPost("counter-dialog", button, "/api/admin/counter/open", {
+      pin: field.value,
+    });
+    field.value = "";
+    if (answer === null) {
+      field.focus();
+      return;
+    }
+    if (typeof answer.open_until === "string") renderCounter(answer.open_until);
+    document.getElementById("counter-dialog").close();
+    loadCounter();
+  }
+
+  async function closeCounter() {
+    const button = document.getElementById("counter-close");
+    const answer = await adminPost("counter", button, "/api/admin/counter/close", {});
+    if (answer !== null) {
+      renderCounter(null);
+      document.getElementById("counter-open").focus();
+    }
+    loadCounter();
+  }
+
+  function bindCounter() {
+    const dialog = document.getElementById("counter-dialog");
+    document.getElementById("counter-open").addEventListener("click", openCounterDialog);
+    document.getElementById("counter-close").addEventListener("click", closeCounter);
+    document.getElementById("counter-cancel").addEventListener("click", function () {
+      dialog.close();
+    });
+    onSubmit("counter-form", openCounter);
+    dialog.addEventListener("close", function () {
+      document.getElementById("counter-pin").value = "";
+      setMessage("counter-dialog", "");
+      document.getElementById("plate").inert = false;
+      const openButton = document.getElementById("counter-open");
+      const target = openButton.hidden
+        ? document.getElementById("counter-close")
+        : openButton;
+      target.focus();
+    });
+    trapTab(dialog);
+  }
+
   function onSubmit(formId, handler) {
     document.getElementById(formId).addEventListener("submit", function (event) {
       event.preventDefault();
@@ -2090,12 +2213,14 @@
     document.getElementById("token-box").addEventListener("change", syncTokenFile);
     bindConfirm();
     bindRelease();
+    bindCounter();
   }
 
   function showAdmin() {
     document.title = "Back office · Agent Post Office";
     document.getElementById("columns").hidden = true;
     document.getElementById("certified-count").hidden = true;
+    document.getElementById("counter").hidden = true;
     document.getElementById("attention").hidden = true;
     document.getElementById("idle").hidden = true;
     document.getElementById("pen").hidden = true;
@@ -2119,6 +2244,7 @@
     loadSession();
     loadFirst();
     loadCertified();
+    loadCounter();
   }
 
   boot();

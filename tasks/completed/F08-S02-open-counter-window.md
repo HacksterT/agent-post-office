@@ -1,7 +1,7 @@
 ---
 type: story
 feature: F08
-status: draft
+status: completed
 created: 2026-12-06
 priority: must-have
 ---
