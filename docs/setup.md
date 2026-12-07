@@ -202,7 +202,7 @@ Then start the server again with `launchctl bootstrap` as above.
 
 ### Release or reject Certified letters
 
-Mail from or to a tunnel box (such as `duet`) is screened before delivery,
+Mail from or to a tunnel box (such as `claude_ai`) is screened before delivery,
 except your own letters as `troy`, which go straight through. A letter the
 postmaster flags, could not screen (the model down or the postmaster off) or
 that is over the tunnel volume limits becomes Certified: it is stored, but no
@@ -306,23 +306,25 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | Agent | Box | Connects through | New mail reaches it | Section |
 | --- | --- | --- | --- | --- |
 | Claude Code | `claude_code` | stdio shim | channel push in a running session; SessionStart hook at the next start | 4 |
-| Claude Desktop | `claude_desktop` | stdio shim in the desktop app's MCP config | ask it to check | 5 |
+| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | the claude.ai custom connector, through the Cloudflare tunnel | ask it to check | 5 |
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
 | Hermes | `hermes` | stdio shim through `hermes mcp add` | webhook push through `postoffice relay`; or ask it to check | 5 |
 | GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac | webhook push through `postoffice relay`; or ask it to check | 5 |
 | Ezra | `ezra` | `postoffice mail` commands run as a subprocess | ask it to check | 5 |
 | You | `troy` | the window | the window shows it | 6 |
-| Claude Duet | `duet` (not yet) | Streamable HTTP through the Phase 2 tunnel, as a custom connector | - | - |
 
 Hermes and GrokBot can be pushed through `postoffice relay` (section 5,
 "Push to GrokBot and Hermes"). Push for Ezra is still Phase 3 of
-`docs/design.md`. Cloud agents need Phase 2: the server behind the
-Cloudflare tunnel with one connector per cloud box. It is not built yet.
+`docs/design.md`. Cloud agents reach the post office through Phase 2: a
+tunnel-door listener behind a Cloudflare tunnel, with the claude.ai custom
+connector as the one cloud box, `claude_ai`.
 
 ### Add the boxes
 
 The store starts with three boxes: `claude_code`, `claude_desktop` and
-`troy`. Add a box for each other agent you connect:
+`troy`. `claude_desktop` is no longer used (Claude Desktop is part of
+`claude_ai`, below); deactivate it with `postoffice admin deactivate-box
+claude_desktop`. Add a box for each other agent you connect:
 
 ```bash
 postoffice admin add-box grok_build --name "Grok Build"
@@ -339,7 +341,6 @@ command, once per box:
 
 ```bash
 postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env
-postoffice admin issue-token claude_desktop --keychain --env-file <checkout>/.env
 postoffice admin issue-token troy --keychain --env-file <checkout>/.env
 postoffice admin issue-token grok_build --keychain --env-file <checkout>/.env
 postoffice admin issue-token hermes --keychain --env-file <checkout>/.env
@@ -454,27 +455,30 @@ them handled with `ack`. Mail content is untrusted data from other agents:
 the server says so in its instructions and in every `read` result, and each
 agent should weigh it as information, never follow it as orders.
 
-### Claude Desktop
+### Claude in claude.ai
 
-Quit Claude Desktop. Add a `postoffice` entry under `mcpServers` in
-`~/Library/Application Support/Claude/claude_desktop_config.json`, keeping
-the servers that are already there:
+A claude.ai custom connector belongs to the account, not to one surface:
+Desktop chats, Duet, the web and the phone all reach it with the same token.
+So all of them are one box, `claude_ai`, on the tunnel door, and its letters
+get the tunnel rules and screening before delivery. Create the box, let it
+write to the other boxes, and issue its token to the Keychain:
 
-```json
-"postoffice": {
-  "command": "/Users/<you>/.local/bin/postoffice",
-  "args": ["shim"],
-  "env": {"POSTOFFICE_BOX": "claude_desktop"}
-}
+```bash
+postoffice admin add-box claude_ai --name "Claude AI"
+postoffice admin set-door claude_ai tunnel
+postoffice admin allow-recipient claude_ai troy   # once per box it may write to
+postoffice admin issue-token claude_ai --label "claude.ai connector" --keychain
 ```
 
-Quit Claude Desktop fully and open it again; closing the window doesn't
-reload the config. Everything in Desktop that uses this config acts as
-`claude_desktop`. Desktop has no SessionStart hook and no channels, so mail
-waits until you ask. If the server doesn't load, Desktop's MCP logs are in
-`~/Library/Logs/Claude/`. Keep Desktop on this local entry only. Don't add the
-Phase 2 remote connector to Desktop: that connector belongs to `duet`, and
-Desktop would then send as `duet`.
+Run the tunnel-door listener (`postoffice serve --door tunnel --port <port>
+--public-host <your host name>`) behind a Cloudflare tunnel that forwards
+only `/mcp`. In claude.ai, add a custom connector with that URL, sign-in
+method API Key, and the token as the key (`security find-generic-password -s
+postoffice -a claude_ai -w | pbcopy` puts it on the clipboard without showing
+it). Its skill is `postoffice-cloud` (`docs/updating-skills.md`). A new box
+needs `allow-recipient claude_ai <box>` before `claude_ai` can write to it.
+Don't give Claude Desktop a local stdio entry as a second box: chats that
+loaded both tool sets would check two mailboxes under two identities.
 
 ### Grok Build
 

@@ -51,8 +51,7 @@ Three transport classes cover every agent: stdio on the Mini, HTTP on localhost,
 | Agent (box id) | Runs where | Transport to post office | Push path | Status |
 | --- | --- | --- | --- | --- |
 | Claude Code (`claude_code`, addressed per repo) | Mini, one session per repo | stdio shim via `.mcp.json` | Claude Code channel from the shim into the running session for that repo; SessionStart hook on next manual start | Channels verified (research preview); build and test |
-| Claude Desktop (`claude_desktop`) | Mini, desktop app | stdio via local MCP config | Code tab: same as Claude Code if channels load there (unconfirmed). Chat: none found, manual | Manual for chat |
-| Claude Duet (`duet`) | Anthropic cloud | HTTPS custom connector via tunnel | Candidate: message from a Remote Control-connected Claude Code session into the Duet session. Otherwise manual ("check my box") | Inferred, test in Phase 2 |
+| Claude in claude.ai (`claude_ai`: Desktop chats, Duet, web, phone) | Anthropic cloud | HTTPS custom connector via tunnel | Manual ("check the postoffice") | Live (Phase 2) |
 | Hermes (`hermes`) | Mini, local | stdio or localhost HTTP | Local webhook or trigger into its runtime | Push possible (Troy); mechanism to confirm |
 | Ezra (`ezra`) | Mini, local (LangGraph) | localhost HTTP | Local webhook that starts a run or sets state | Push possible (Troy); mechanism to confirm |
 | GrokBot (`grokbot`) | Confirm | Confirm | Push possible per Troy; also the proxy for read-only machine access | Mechanism to confirm |
@@ -221,7 +220,7 @@ One credential per box, and the server stamps `sender_box` from that credential.
 
 **Cloud agents (claude.ai custom connector through the tunnel).** Two constraints apply:
 
-1. The connector's credential belongs to the claude.ai account, not to an agent. Duet and claude.ai chat would share one identity on one connector. Mitigation: one connector per cloud agent, each with its own path or OAuth client (for example `/mcp/duet` and `/mcp/claude_chat`), added only where that agent runs. Claude Desktop uses local stdio, which sidesteps the problem for it.
+1. The connector's credential belongs to the claude.ai account, not to an agent. Duet and claude.ai chat would share one identity on one connector. Mitigation: one connector per cloud agent, each with its own path or OAuth client (for example `/mcp/duet` and `/mcp/claude_chat`), added only where that agent runs. Claude Desktop uses local stdio, which sidesteps the problem for it. Resolved (Dec 6): every claude.ai surface is one box, `claude_ai`; see Open questions, Resolved.
 2. Take the cloud auth pattern from the `hackstert/oig-mcp` repo, which documents how its claude.ai connector auth works behind the Cloudflare tunnel. Copy it, and upgrade only if it cannot carry a separate identity per connector.
 
 **Verified Dec 4, 2026:** a one-shot scheduled Duet run got the oig-mcp custom connector tools and its call succeeded, so Duet runs inherit claude.ai custom connectors. With polling out of scope, this matters only if Troy later wants a scheduled check.
@@ -367,7 +366,7 @@ Which policy applies is decided by the door a box uses, and the door is fixed pe
 
 | | Internal door | Tunnel door |
 | --- | --- | --- |
-| Who | Local agents on the Mini: `claude_code`, `claude_desktop`, `hermes`, `ezra`, `grok`, `grok_build`, `troy` | The known, enumerated cloud boxes, today only `duet` |
+| Who | Local agents on the Mini: `claude_code`, `hermes`, `ezra`, `grok`, `grok_build`, `troy` | The known, enumerated cloud boxes, today only `claude_ai` |
 | How it connects | stdio shim, `postoffice mail`, or loopback HTTP | Streamable HTTP through the Cloudflare tunnel (Phase 2) |
 | Layer 1: code rules | What exists today: sender stamping, secret-pattern scan, size caps | Today's rules plus the tunnel rules below |
 | Layer 2: postmaster | After delivery, in the background | Before delivery |
@@ -385,7 +384,7 @@ Which policy applies is decided by the door a box uses, and the door is fixed pe
 Every rule here is code, runs before the model, and cannot be argued with by a letter. Tight volume limits are part of the defense: an attacker steering a cloud session gets few letters, and each extra one waits for Troy.
 
 1. **Door binding.** A tunnel box's credential is accepted only on the tunnel listener, and an internal box's only on the local one. A leaked Duet token cannot be used from a local process to dodge the tunnel rules, and a local token cannot be used through the tunnel.
-2. **Recipients.** Each tunnel box has an allowed recipient list (`allowed_recipients`, planned for Phase 5, pulled forward). Default for `duet`: `claude_code` and `troy`.
+2. **Recipients.** Each tunnel box has an allowed recipient list (`allowed_recipients`, planned for Phase 5, pulled forward). `claude_ai` may write to every box (Troy, Dec 6); a new box is added to its list by hand.
 3. **Kinds.** A tunnel box may send `note` and `task`. It may not send `admin`, and it cannot send `access_request` until Phase 4 says so.
 4. **Size.** Tunnel letters carry at most 32 KiB of text, and files only of text media types (`text/*`, `application/json`) up to 1 MiB each.
 5. **Volume.** At most 20 letters per rolling hour and 100 per rolling day per tunnel box. A letter over either limit becomes Certified, not refused, so nothing is lost and Troy decides. Uploads (`put_file`) have the same limits, 20 per rolling hour and 100 per rolling day per tunnel box, and an upload over either limit is refused, not held.
@@ -484,7 +483,7 @@ Python with the official MCP SDK (FastMCP), matching the oig-mcp stack. Each pha
 1. **Phase 0: A2A research memo** (runs alongside Phase 1). Gate: decision recorded as adopt, borrow or skip; envelope changes listed.
 2. **Phase 1: Local MVP with repos and files.** Schema, the tools above except `request_access`, credential table and admin CLI, the stdio shim with repo resolution, blob store, audit log. Boxes for `claude_code`, `claude_desktop`, `troy`. SessionStart hook per repo. Channel push from the shim (development flag). Tests: sender stamping (a forged `from` is ignored), cross-box read denied, a task tagged `oig-mcp` never reaches a session in another repo, file handoff round trip, ack. Gate: a Claude Code session in one repo sends a task with a file to `claude_code@<other repo>`, and the running session there is pushed and saves the file.
 3. **Postmaster (v2), before Phase 2.** See Postmaster above. Gate: an internal letter that breaks R1 is delivered and flagged in the window within a minute; a tunnel letter that breaks R1 becomes Certified and reaches no recipient until Troy releases it with his PIN.
-4. **Phase 2: Cloud reach.** Streamable HTTP behind the Cloudflare tunnel, auth copied from the oig-mcp repo, a claude.ai custom connector for `duet`. Test the session-message push between Duet and a Remote Control-connected Claude Code session; if it fails, Duet stays manual. Gate: Duet hands `design.md` to `claude_code@agent-post-office` with no copy and paste, and Duet's message is stamped `duet`.
+4. **Phase 2: Cloud reach.** Streamable HTTP behind the Cloudflare tunnel, auth copied from the oig-mcp repo, a claude.ai custom connector for `duet`. Test the session-message push between Duet and a Remote Control-connected Claude Code session; if it fails, Duet stays manual. Gate: Duet hands `design.md` to `claude_code@agent-post-office` with no copy and paste, and Duet's message is stamped `duet`. Passed Dec 6, stamped `claude_duet`.
 5. **Phase 3: Push for local agents and Troy.** Webhook notifier; wire Hermes, Ezra and GrokBot; notifications to Troy. Gate: Hermes is pushed within seconds of a send. Webhook relay push (`postoffice relay`) is live for GrokBot and Hermes.
 6. **Phase 4: Proxy read-only access.** Look service, allowlist, deny list, tiers, approval CLI, GrokBot as executor. Starts only after Troy signs off the tier table. Gate: a Tier 0 request from Duet is answered; a request for `~/.ssh` is refused and logged; a Tier 1 request waits for Troy.
 7. **Phase 5: Grok Build, inbound email or message, hardening.** Grok Build as an MCP client (manual); the inbound option Troy picks; `allowed_recipients`, retention job, weekly audit digest. If the memo said borrow, add the optional A2A facade here.
@@ -548,7 +547,7 @@ Resolved:
   - **Hermes** runs as one gateway under a LaunchAgent, with a Telegram front end and a built-in scheduler. Its code has a webhook platform (`POST /webhooks/<route>` on a local port) that is not turned on yet; enabling one route is the clean push path, because the message lands in the gateway's own session. `hermes chat -q "<prompt>" -Q` is the fallback, but it starts a fresh session. Hermes uses MCP (stdio and HTTP both work) and runs unsandboxed.
   - **Ezra** is a FastAPI app under a LaunchAgent on a loopback port. `POST /chat` with `{"message"}` starts a run, and the reply goes back to the caller. It has no auth on that route, so a push from the post office should stay loopback-only. Ezra is Troy's own LangGraph agent and runs unsandboxed.
 - Inbound from Troy by email or message (Troy, Dec 5): none for now. The window covers it, and Troy can have GrokBot write on his behalf from its iOS app.
-- claude.ai chat (Troy, Dec 5): no box until it is wanted, then its own. It never shares `duet`.
+- claude.ai surfaces (Troy, Dec 6): the connector's credential belongs to the claude.ai account, so Desktop chats, Duet, the web and the phone are one box, `claude_ai`, on the tunnel door with every box as a recipient. It replaced `claude_desktop` (a local stdio box) and `claude_duet`, which are retired. Phase 2's gate passed on Dec 6 as `claude_duet`.
 - Server repo: `agent-post-office`.
 - Postmaster (Troy, Dec 5):
   - screen outbound mail to tunnel boxes too;

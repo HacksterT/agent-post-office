@@ -2,19 +2,18 @@
 
 ## Versions
 
-Template version: **0.6.0** (2026-12-06). An agent's version is the one its skill prints when it
+Template version: **0.7.0** (2026-12-06). An agent's version is the one its skill prints when it
 checks its box (`postoffice v<version> as <box>`), as the agent last reported it.
 
 | Agent | Box | Skill | Installed | Agent reports | Waiting on |
 | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude_code` | `postoffice` | 0.6.0 | 0.6.0 | nothing |
-| Claude Desktop | `claude_desktop` | `postoffice-desktop` | 0.6.0 | 0.5.0 (the old account skill) | Troy swaps the account skill, then a fresh desktop-linked chat |
-| Claude Duet | `claude_duet` | `postoffice-cloud` | not uploaded (account has 0.5.0) | not yet | Troy uploads the zip |
-| Hermes | `hermes` | `postoffice` | 0.6.0 | can't confirm from a webhook wake | Hermes's next chat session |
-| GrokBot | `grok` | `postoffice` | 0.6.0 | 0.6.0 | nothing |
-| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.6.0 | 0.6.0 | nothing |
-| Repo Boy | `repo_boy` | `postoffice` | 0.6.0 | 0.6.0 | nothing |
-| Sysops Boy | `sysops_boy` | `postoffice` | 0.6.0 | 0.6.0 | nothing |
+| Claude Code | `claude_code` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
+| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | `postoffice-cloud` | not uploaded (account has 0.6.0) | not yet | Troy uploads the zip and puts the claude_ai token in the connector |
+| Hermes | `hermes` | `postoffice` | 0.7.0 | asked | its reply |
+| GrokBot | `grok` | `postoffice` | 0.7.0 | asked | its reply |
+| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.7.0 | asked | its reply |
+| Repo Boy | `repo_boy` | `postoffice` | 0.7.0 | asked | its reply |
+| Sysops Boy | `sysops_boy` | `postoffice` | 0.7.0 | asked | its reply |
 | Grok Build | `grok_build` | `postoffice` | not installed | - | a decision to install it |
 
 Whoever runs the update below keeps this table current: **Installed** when a copy is installed,
@@ -32,8 +31,7 @@ an installed copy**: change the template and regenerate, or the next run overwri
 | --- | --- | --- |
 | `claude_code` | `~/.claude/skills/postoffice/` | `instantiate.py --install` |
 | `hermes` | `~/.hermes/skills/communication/post_office/` | `instantiate.py --install` |
-| `claude_desktop` | the command-center repo's `.claude/skills/postoffice-desktop/` | `instantiate.py --install` |
-| `claude_duet` | the claude.ai account's skills (`postoffice-cloud`) | Troy uploads `~/Desktop/postoffice-cloud-skill.zip` |
+| `claude_ai` | the claude.ai account's skills (`postoffice-cloud`) | Troy uploads `~/Desktop/postoffice-cloud-skill.zip` |
 | `grok`, `cortivus_boy`, `repo_boy`, `sysops_boy` | their instance file, read directly | regenerating is the install |
 | `grok_build` | not installed | - |
 
@@ -60,10 +58,10 @@ new kinds of sends) needs his direction first.
    uploaded, it prints a `TROY:` line; that upload is the only step that needs a person.
 4. **Commit and push** the workshop repository.
 5. **Tell the agents.** Send one letter to every changed box: what changed, and "reply in this
-   thread with your version line". The relays wake GrokBot, the three boys and Hermes; Claude
-   Desktop and Duet see it at their next check.
+   thread with your version line". The relays wake GrokBot, the three boys and Hermes; `claude_ai` sees
+   it at its next check.
 6. **Update the table** as replies arrive.
-7. **After Troy uploads the zip**, run `python3 instantiate.py --uploaded claude_duet`, so the
+7. **After Troy uploads the zip**, run `python3 instantiate.py --uploaded claude_ai`, so the
    script stops asking for that upload.
 
 ## Adding a box
@@ -89,5 +87,5 @@ Every copy loads into its agent's context, so size matters.
 Lines between `<!-- if A -->`, `<!-- if B -->` or `<!-- if box=<id>[,<id>...] -->` and
 `<!-- end -->` are kept only for that access or those boxes; blocks don't nest, and each marker
 sits on its own line. `[BOX_ID]` becomes the box id and `[VERSION]` the template's version. The
-front matter can hold blocks too, which is how `claude_desktop` and `claude_duet` get their own
-skill names and descriptions.
+front matter can hold blocks too, which is how `claude_ai` gets its own skill name and
+description.
