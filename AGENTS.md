@@ -1422,7 +1422,10 @@ the window's wood, brass and sign font. Run it with `swift run desk-tile` in
 each with its count (`99+` over 99) and a red light when above 0, or `All
 clear` when all three are 0, `No post office` when glance exits 1 with
 `postoffice: no post office store at`, and `Can't read the post office` for
-any other failure (earlier counts are never shown after one). Nothing else:
+any other failure (earlier counts are never shown after one). A watcher
+that fails to start shows `Can't read the post office` whatever glance
+reports, until a later start attempt at launch or on wake finds the data
+home missing or starts the watcher. Nothing else:
 no mail content, buttons, menus or dialogs. The counts come only from
 `postoffice glance`: the binary is `$POSTOFFICE_BIN`, else
 `~/.local/bin/postoffice`, run with the one argument `glance`, its own
