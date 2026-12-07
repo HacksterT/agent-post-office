@@ -82,7 +82,9 @@ body {
 
 [id="compose-open"],
 [id="admin-open"],
-[id="admin-close"] {
+[id="admin-close"],
+[id="counter-open"],
+[id="counter-close"] {
   padding: 0.35rem 0.8rem;
   border: 2px solid var(--brass-ink);
   background: var(--paper);
@@ -125,6 +127,46 @@ body {
 }
 
 [id="certified-count"][hidden] {
+  display: none;
+}
+
+/* The open counter: a red pill while tunnel mail goes through unheld. It
+   takes its own row above the strip, open or closed, so the title row keeps
+   its buttons where they are. */
+[id="counter"] {
+  flex-basis: 100%;
+  order: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 0.4rem;
+}
+
+[id="counter-status"] {
+  margin: 0;
+  font-size: 1rem;
+}
+
+/* Space follows each item, so a hidden pill leaves no gap and wrapped lines
+   start at the edge. */
+[id="counter"] button {
+  margin-right: 0.75rem;
+}
+
+[id="counter-pill"] {
+  display: inline-block;
+  padding: 0.15rem 0.65rem;
+  margin-right: 0.75rem;
+  border-radius: 999px;
+  background: var(--stamp-red);
+  color: var(--paper);
+}
+
+[id="counter"][hidden],
+[id="counter-pill"][hidden],
+[id="counter-open"][hidden],
+[id="counter-close"][hidden],
+[id="counter-message"][hidden] {
   display: none;
 }
 
@@ -311,6 +353,7 @@ body {
 /* What needs Troy: a strip under the plate, two names to a column. */
 [id="attention"] {
   flex-basis: 100%;
+  order: 2;
   display: flex;
   align-items: center;
   min-height: 2rem;
@@ -1045,6 +1088,10 @@ body {
   overflow-wrap: anywhere;
 }
 
+[id="counter-message"] {
+  margin: 0;
+}
+
 .table-wrap {
   margin-top: 0.75rem;
   overflow-x: auto;
@@ -1137,7 +1184,8 @@ body {
   font-size: 1rem;
 }
 
-[id="release"] {
+[id="release"],
+[id="counter-dialog"] {
   width: min(32rem, calc(100vw - 2rem));
   margin: auto;
   padding: 1.25rem 1.4rem 1.25rem;
@@ -1147,28 +1195,33 @@ body {
   font-family: var(--font);
 }
 
-[id="release"]::backdrop {
+[id="release"]::backdrop,
+[id="counter-dialog"]::backdrop {
   background: var(--ink);
 }
 
-[id="release-title"] {
+[id="release-title"],
+[id="counter-title"] {
   margin: 0 0 0.35rem;
   font-size: 1.15rem;
   overflow-wrap: anywhere;
 }
 
-[id="release-letter"] {
+[id="release-letter"],
+[id="counter-warning"] {
   margin: 0 0 0.75rem;
   overflow-wrap: anywhere;
 }
 
-[id="release-form"] {
+[id="release-form"],
+[id="counter-form"] {
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
 }
 
-[id="release-pin"] {
+[id="release-pin"],
+[id="counter-pin"] {
   width: 6rem;
   padding: 0.3rem 0.45rem;
   border: 1px solid var(--ink);
@@ -1179,7 +1232,8 @@ body {
   letter-spacing: 0.3em;
 }
 
-[id="release-signature"] {
+[id="release-signature"],
+[id="counter-signature"] {
   max-width: 16rem;
   margin: 0.15rem 0 0;
   padding-top: 0.3rem;
@@ -1190,14 +1244,16 @@ body {
   font-style: italic;
 }
 
-[id="release-message"] {
+[id="release-message"],
+[id="counter-dialog-message"] {
   margin: 0.25rem 0 0;
   padding: 0.45rem 0.6rem;
   border: 2px solid var(--stamp-red);
   overflow-wrap: anywhere;
 }
 
-[id="release-actions"] {
+[id="release-actions"],
+[id="counter-actions"] {
   display: flex;
   gap: 0.5rem;
   justify-content: flex-end;
@@ -1205,7 +1261,9 @@ body {
 }
 
 [id="release-yes"],
-[id="release-cancel"] {
+[id="release-cancel"],
+[id="counter-yes"],
+[id="counter-cancel"] {
   padding: 0.25rem 0.6rem;
   border: 1px solid var(--ink);
   background: var(--paper);
@@ -1215,7 +1273,8 @@ body {
   cursor: pointer;
 }
 
-[id="release-yes"]:disabled {
+[id="release-yes"]:disabled,
+[id="counter-yes"]:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }

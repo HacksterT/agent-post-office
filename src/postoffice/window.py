@@ -26,7 +26,10 @@ return a token: an issued token goes only to the Keychain and/or the box's
 token file, and responses carry its 8-character hash prefix. The Certified
 routes list held letters on the read-only connection, and release (with the
 PIN from the POST body, never kept) or reject one through `admin`, whose
-functions write their own transaction and audit row.
+functions write their own transaction and audit row. `GET /api/counter`
+reads the open counter's closing time on the read-only connection; the
+counter routes open it with the PIN (from the POST body, never kept) or close
+it through `counter`, whose rows carry ` via=window`.
 """
 
 import hmac
@@ -59,7 +62,18 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from postoffice import admin, audit, auth, db, ids, mail, screening_log, shim, token
+from postoffice import (
+    admin,
+    audit,
+    auth,
+    counter,
+    db,
+    ids,
+    mail,
+    screening_log,
+    shim,
+    token,
+)
 from postoffice.server import header_values
 
 T = TypeVar("T")
@@ -951,6 +965,53 @@ def build_window_app(
 
         return await admin_result(run)
 
+    def counter_state(request: Request) -> Response:
+        with closing(read_only(home)) as conn:
+            until = counter.open_until(conn)
+        return JSONResponse({"open_until": until})
+
+    async def admin_open_counter(request: Request) -> Response:
+        """Open the counter with `{pin}`; the PIN is never echoed."""
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+        pin_text = fields.get("pin")
+        if not isinstance(pin_text, str):
+            return JSONResponse({"error": PIN_STRING}, 400)
+
+        def run() -> dict[str, Any]:
+            conn = db.connect(home)
+            try:
+                until = counter.open_counter(conn, pin_text, via="window")
+            except admin.WrongPin:
+                raise admin.Refused(WRONG_PIN) from None
+            except admin.PinLocked as locked:
+                raise admin.Refused(
+                    f"The PIN is locked until {locked.until}."
+                ) from None
+            finally:
+                conn.close()
+            return {"open_until": until}
+
+        return await admin_result(run)
+
+    async def admin_close_counter(request: Request) -> Response:
+        """Close the counter; the body's fields are ignored."""
+        fields = await admin_fields(request, csrf)
+        if isinstance(fields, Response):
+            return fields
+
+        def run() -> dict[str, Any]:
+            conn = db.connect(home)
+            try:
+                with conn:
+                    closed = counter.close_counter(conn, via="window")
+            finally:
+                conn.close()
+            return {"closed": closed}
+
+        return await admin_result(run)
+
     async def admin_review(request: Request) -> Response:
         """Mark a flagged letter reviewed with `{mark}` (agree or too-strict)."""
         fields = await admin_fields(request, csrf)
@@ -1035,6 +1096,9 @@ def build_window_app(
                 admin_reject,
                 methods=["POST"],
             ),
+            Route("/api/counter", counter_state, methods=["GET"]),
+            Route("/api/admin/counter/open", admin_open_counter, methods=["POST"]),
+            Route("/api/admin/counter/close", admin_close_counter, methods=["POST"]),
             Mount("/static", StaticFiles(directory=STATIC_DIR)),
         ]
     )
