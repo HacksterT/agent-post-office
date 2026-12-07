@@ -208,11 +208,14 @@ postmaster flags, could not screen (the model down or the postmaster off) or
 that is over the tunnel volume limits becomes Certified: it is stored, but no
 recipient sees it until you release it, and a Certified alert reaches you.
 
-In the window, the plate shows `Certified <n>` and the Certified tray above
-the columns lists each held letter: sender, recipients, kind, repo, summary,
-rules, the postmaster's reason and the message id. Release asks for your PIN
-in the page; Reject asks you to confirm, and a rejected letter is never
-delivered.
+In the window, the plate shows a green `Certified <n>` pill only while at
+least one letter is Certified, and nothing when there are none. The Certified
+tray above the columns lists each held letter: sender, recipients, kind,
+repo, summary, rules, the postmaster's reason and the message id. Release
+opens a signature step in the page: a dialog headed `Sign for this letter`
+names the letter and takes your 4-digit PIN, with the line
+`Your PIN is your signature.` under the field. Reject asks you to confirm,
+and a rejected letter is never delivered.
 
 In Terminal:
 
