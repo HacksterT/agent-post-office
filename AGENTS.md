@@ -1370,6 +1370,34 @@ answers 200 with `"ok": true`; invalid JSON, an unknown event, or a missing
 env file or key exits 1 before any request. It prints nothing on stdout and
 at most one fixed line on stderr, and never polls or sets a webhook.
 
+## Desk tile
+
+`apps/desk-tile/` is a SwiftPM package (Command Line Tools only, no Xcode):
+the `DeskTileCore` library holds every piece that needs no AppKit, and the
+`desk-tile` executable draws one 158 by 158 point tile on the desktop, in
+the window's wood, brass and sign font. Run it with `swift run desk-tile` in
+`apps/desk-tile/`. It shows three rows, `In line`, `Flagged` and `To sign`,
+each with its count (`99+` over 99) and a red light when above 0, or `All
+clear` when all three are 0, `No post office` when glance exits 1 with
+`postoffice: no post office store at`, and `Can't read the post office` for
+any other failure (earlier counts are never shown after one). Nothing else:
+no mail content, buttons, menus or dialogs. The counts come only from
+`postoffice glance`: the binary is `$POSTOFFICE_BIN`, else
+`~/.local/bin/postoffice`, run with the one argument `glance`, its own
+environment, no shell and a 10-second limit, off the main thread. The data
+home is `$POSTOFFICE_HOME`, else `~/PostOffice`. It refreshes at launch, on
+wake and on FSEvents file events in the data home for `postoffice.db` or
+`postoffice.db-wal` only (`-shm` changes on a read-only open, so it would
+let glance trigger itself), throttled to one run a second: a change runs
+glance 1 second later and changes before that join it, one run at a time.
+There is no timer: with the store idle, glance never runs. It is an
+accessory app (no Dock icon or menu bar) in a non-activating panel just above
+the desktop icons, on every Space, dragged by its background; its origin is
+saved in the `postoffice.desk-tile` defaults suite and restored at launch,
+falling back to the main screen's top-right corner when off every screen.
+Starting the window from the tile, the `.app` bundle and the install are
+F09-S03.
+
 ## Validation
 
 ```bash
@@ -1384,6 +1412,14 @@ factory's self-checks, then `uv run --locked ruff check .`,
 `factory/checks.sh` and is listed here. GitHub Actions
 (`.github/workflows/ci.yml`) runs the same script on every push to `main` and
 every pull request.
+
+The desk tile's checks run through pytest, since `factory/checks.sh` is a
+protected factory file: on macOS with `swift` on the PATH,
+`tests/test_desk_tile.py` runs `swift build -c release` and then `swift test`
+in `apps/desk-tile/` (naming the toolchain's Swift Testing macro folder with
+`-Xswiftc -plugin-path`, which the default build system sometimes leaves out
+on an incremental build); elsewhere, CI's Linux runner included, the module
+is skipped with `the desk tile needs macOS and swift`.
 
 ## Conventions
 
