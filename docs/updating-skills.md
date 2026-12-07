@@ -8,12 +8,12 @@ checks its box (`postoffice v<version> as <box>`), as the agent last reported it
 | Agent | Box | Skill | Installed | Agent reports | Waiting on |
 | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude_code` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
-| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | `postoffice-cloud` | not uploaded (account has 0.6.0) | not yet | Troy uploads the zip and puts the claude_ai token in the connector |
-| Hermes | `hermes` | `postoffice` | 0.7.0 | asked | its reply |
-| GrokBot | `grok` | `postoffice` | 0.7.0 | asked | its reply |
-| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.7.0 | asked | its reply |
-| Repo Boy | `repo_boy` | `postoffice` | 0.7.0 | asked | its reply |
-| Sysops Boy | `sysops_boy` | `postoffice` | 0.7.0 | asked | its reply |
+| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | `postoffice-cloud` | not uploaded (account has 0.6.0) | connector works; version not yet | Troy uploads the zip |
+| Hermes | `hermes` | `postoffice` | 0.7.0 | can't confirm from a webhook wake | Hermes's next chat session |
+| GrokBot | `grok` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
+| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
+| Repo Boy | `repo_boy` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
+| Sysops Boy | `sysops_boy` | `postoffice` | 0.7.0 | 0.7.0 | nothing |
 | Grok Build | `grok_build` | `postoffice` | not installed | - | a decision to install it |
 
 Whoever runs the update below keeps this table current: **Installed** when a copy is installed,
