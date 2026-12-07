@@ -617,7 +617,8 @@ def create_app(
                     message_id=message_id,
                     detail=f"hour={counts[0]} day={counts[1]}",
                 )
-            if screener.held(conn, message_id):
+            # Over the limit is held and Certified even while the counter is open.
+            if counts is not None or screener.held(conn, message_id):
                 holds.append(screener.hold(conn, message_id, counts is not None))
                 return result
             queued.append(postmaster.queue(conn, message_id))

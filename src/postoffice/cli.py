@@ -3,7 +3,8 @@
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
 changes nothing and writes no row, except that `set-pin`'s wrong current PIN
-and `release`'s wrong PIN still commit their `pin_fail` count.
+and `release`'s and `open-counter`'s wrong PIN still commit their `pin_fail`
+count.
 """
 
 import argparse
@@ -29,6 +30,7 @@ from postoffice import (
     auth,
     client,
     config,
+    counter,
     db,
     hook,
     pin,
@@ -432,6 +434,39 @@ def release(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         raise Refused("no PIN entered")
     admin.release_certified(conn, message_id, entered)
     print(f"released {message_id}")
+    return 0
+
+
+def open_counter(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Open the counter with the PIN, typed at the terminal only."""
+    state = pin.status(conn)
+    if not state.is_set:
+        raise Refused(pin.NOT_SET)
+    if not has_terminal():
+        raise Refused(
+            "open-counter needs a terminal: run postoffice admin open-counter"
+            " yourself in a terminal"
+        )
+    if state.locked_until is not None:
+        raise Refused(f"PIN entry is locked until {state.locked_until}")
+    entered = read_pin("PIN: ")
+    if not entered:
+        raise Refused("no PIN entered")
+    until = counter.open_counter(conn, entered)
+    print(f"counter open until {until}")
+    return 0
+
+
+def close_counter(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Close the counter; no PIN, since closing only makes the post office stricter."""
+    print("counter closed" if counter.close_counter(conn) else "counter was not open")
+    return 0
+
+
+def counter_status(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    """Print whether the counter is open; writes no audit row."""
+    until = counter.open_until(conn)
+    print("closed" if until is None else f"open until {until}")
     return 0
 
 
@@ -913,6 +948,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cmd.add_argument("message_id")
     cmd.set_defaults(handler=reject)
+
+    cmd = commands.add_parser(
+        "open-counter",
+        help="let tunnel mail through unheld for 60 minutes, with the PIN typed"
+        " at the terminal",
+    )
+    cmd.set_defaults(handler=open_counter)
+
+    cmd = commands.add_parser(
+        "close-counter", help="close the open counter, so tunnel mail is held again"
+    )
+    cmd.set_defaults(handler=close_counter)
+
+    cmd = commands.add_parser(
+        "counter-status", help="show whether the counter is open, and until when"
+    )
+    cmd.set_defaults(handler=counter_status)
 
     cmd = groups.add_parser("serve", help="run the MCP server on localhost")
     cmd.add_argument(

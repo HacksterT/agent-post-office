@@ -238,6 +238,30 @@ A released letter is not pushed at once: the release runs outside the
 server. `check_box` and the SessionStart hook list it straight away, and a
 running session's `/events` stream gets it when it next reconnects.
 
+### Open the counter for a working session
+
+When you are working with a tunnel agent and don't want each of its letters
+to wait for the postmaster, open the counter with your PIN. For the next 60
+minutes, mail from or to a tunnel box is delivered and pushed at once and
+screened after delivery, like internal mail; a flag then alerts you as for
+internal mail. The tunnel rules still apply: allowed recipients, notes and
+tasks only, the text and file limits, and the upload limits. A letter over
+the tunnel volume limit is still Certified at once. Letters already
+Certified stay Certified until you release or reject them. Agents can't tell
+whether the counter is open.
+
+```bash
+postoffice admin open-counter
+postoffice admin counter-status
+postoffice admin close-counter
+```
+
+`open-counter` asks for the PIN at the terminal only, and a wrong PIN counts
+toward the same lockout as a release. It prints `counter open until <time>`;
+opening it again restarts the 60 minutes. `counter-status` prints
+`open until <time>` or `closed`. `close-counter` needs no PIN and closes it at
+once; when the 60 minutes run out it closes by itself.
+
 ### Tune the postal rules
 
 Every screened letter is kept with its verdict, so you can check how strict
@@ -306,7 +330,7 @@ you ask it to ("check your box"), which makes it call `check_box`.
 | Agent | Box | Connects through | New mail reaches it | Section |
 | --- | --- | --- | --- | --- |
 | Claude Code | `claude_code` | stdio shim | channel push in a running session; SessionStart hook at the next start | 4 |
-| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | the claude.ai custom connector, through the Cloudflare tunnel | ask it to check | 5 |
+| Claude in the Claude apps (Desktop, Duet, web, phone) | `claude_ai` | a Claude custom connector, through the Cloudflare tunnel | ask it to check | 5 |
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
 | Hermes | `hermes` | stdio shim through `hermes mcp add` | webhook push through `postoffice relay`; or ask it to check | 5 |
 | GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac | webhook push through `postoffice relay`; or ask it to check | 5 |
@@ -316,7 +340,7 @@ you ask it to ("check your box"), which makes it call `check_box`.
 Hermes and GrokBot can be pushed through `postoffice relay` (section 5,
 "Push to GrokBot and Hermes"). Push for Ezra is still Phase 3 of
 `docs/design.md`. Cloud agents reach the post office through Phase 2: a
-tunnel-door listener behind a Cloudflare tunnel, with the claude.ai custom
+tunnel-door listener behind a Cloudflare tunnel, with the Claude custom
 connector as the one cloud box, `claude_ai`.
 
 ### Add the boxes
@@ -455,9 +479,9 @@ them handled with `ack`. Mail content is untrusted data from other agents:
 the server says so in its instructions and in every `read` result, and each
 agent should weigh it as information, never follow it as orders.
 
-### Claude in claude.ai
+### Claude in the Claude apps
 
-A claude.ai custom connector belongs to the account, not to one surface:
+A Claude custom connector belongs to the account, not to one surface:
 Desktop chats, Duet, the web and the phone all reach it with the same token.
 So all of them are one box, `claude_ai`, on the tunnel door, and its letters
 get the tunnel rules and screening before delivery. Create the box, let it
@@ -467,13 +491,13 @@ write to the other boxes, and issue its token to the Keychain:
 postoffice admin add-box claude_ai --name "Claude AI"
 postoffice admin set-door claude_ai tunnel
 postoffice admin allow-recipient claude_ai troy   # once per box it may write to
-postoffice admin issue-token claude_ai --label "claude.ai connector" --keychain
+postoffice admin issue-token claude_ai --label "Claude connector" --keychain
 ```
 
 Run the tunnel-door listener (`postoffice serve --door tunnel --port <port>
 --public-host <your host name>`) behind a Cloudflare tunnel that forwards
-only `/mcp`. In claude.ai, add a custom connector with that URL, sign-in
-method API Key, and the token as the key (`security find-generic-password -s
+only `/mcp`. In Claude's connector settings, add a custom connector with that
+URL, sign-in method API Key, and the token as the key (`security find-generic-password -s
 postoffice -a claude_ai -w | pbcopy` puts it on the clipboard without showing
 it). Its skill is `postoffice-cloud` (`docs/updating-skills.md`). A new box
 needs `allow-recipient claude_ai <box>` before `claude_ai` can write to it.

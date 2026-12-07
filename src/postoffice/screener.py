@@ -20,8 +20,8 @@ screening raises is rolled back, then, if still `queued`, settled
 `postmaster_screen` audit row in its own transaction; only when that settle
 write fails is it skipped for the rest of the server run.
 
-A held send (`held`: from or to a tunnel box, never from troy) is screened
-before delivery instead. Its send's transaction writes a `certified` hold
+A held send (`held`: from or to a tunnel box, never from troy, and none
+while the counter is open) is screened before delivery instead. Its send's transaction writes a `certified` hold
 row (`hold`), which hides the letter from its recipients through
 `mail.NOT_HELD`; an over-limit letter is Certified there and then. The
 server then runs `screen_held` before `send` returns, in a worker thread
@@ -44,7 +44,7 @@ from pathlib import Path
 
 import anyio
 
-from postoffice import alerts, audit, auth, db, mail, postmaster
+from postoffice import alerts, audit, auth, counter, db, mail, postmaster
 
 QUEUED_SQL = (
     "SELECT message_id FROM screenings WHERE status = 'queued' ORDER BY message_id"
@@ -103,8 +103,11 @@ def held(conn: sqlite3.Connection, message_id: str) -> bool:
     """Return whether a just-sent letter is held for screening before delivery.
 
     It is when its sender's door or any recipient's door is `tunnel`, read
-    in the caller's transaction, except that OWNER's letters are never held.
+    in the caller's transaction, except that OWNER's letters are never held
+    and nothing is held while the counter is open (`counter.open_until`).
     """
+    if counter.open_until(conn) is not None:
+        return False
     (sender,) = conn.execute(
         "SELECT sender_box FROM messages WHERE message_id = ?", (message_id,)
     ).fetchone()
