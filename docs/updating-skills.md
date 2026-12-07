@@ -14,7 +14,7 @@ checks its box (`postoffice v<version> as <box>`), as the agent last reported it
 | Cortivus Boy | `cortivus_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
 | Repo Boy | `repo_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
 | Sysops Boy | `sysops_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
-| Grok Build | `grok_build` | `postoffice` | not installed | - | a decision to install it |
+| Grok Build | `grok_build` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
 
 Whoever runs the update below keeps this table current: **Installed** when a copy is installed,
 **Agent reports** when the agent replies with its version line. Troy reads only the table.
@@ -33,7 +33,7 @@ an installed copy**: change the template and regenerate, or the next run overwri
 | `hermes` | `~/.hermes/skills/communication/post_office/` | `instantiate.py --install` |
 | `claude_ai` | the claude.ai account's skills (`postoffice-cloud`) | Troy uploads `skills/postoffice-cloud.zip` from this repository |
 | `grok`, `cortivus_boy`, `repo_boy`, `sysops_boy` | their instance file, read directly | regenerating is the install |
-| `grok_build` | not installed | - |
+| `grok_build` | `~/.grok/skills/postoffice/` | `instantiate.py --install` |
 
 ## The update, start to finish
 
