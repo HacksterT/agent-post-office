@@ -355,7 +355,8 @@ edges meet the columns, each box with a light dot, fading into the wood with
 a mask); the columns and idle row sit above them. The focus ring is
 `--paper` on wood (the column row and everything in a column) and ink
 (`--brass-ink`) on paper and brass.
-The plate (`position: sticky`, top 0) holds the title, "Write a letter", the
+The plate (`position: sticky`, top 0) holds the title with the band name
+`Gideon’s Band` under it (`#band`, in the serif `--font`, italic), "Write a letter", the
 Certified pill and "Back office", then a row with the open counter control
 (see below), and under them the attention strip
 (`<nav id="attention" aria-label="Needs attention">`): only what is waiting,

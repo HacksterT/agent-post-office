@@ -859,6 +859,18 @@ def test_static_routes_send_the_csp(tmp_path: Path):
         assert admin.content == client.get("/").content
 
 
+def test_plate_names_the_band_under_the_title():
+    html = _read("index.html")
+    plate = re.search(r'<header id="plate">.*?</header>', html, re.DOTALL)
+    assert plate is not None
+    assert (
+        '<div id="masthead">\n<h1>Agent Post Office</h1>\n'
+        '<p id="band">Gideon’s Band</p>\n</div>' in plate[0]
+    )
+    rule = _own_rule(_read("window.css"), '[id="band"]')
+    assert "font-family: var(--font);" in rule
+
+
 def test_index_html_has_the_postmaster_column_and_release_dialog():
     html = _read("index.html")
     plate = re.search(r'<header id="plate">.*?</header>', html, re.DOTALL)
