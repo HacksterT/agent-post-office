@@ -68,6 +68,15 @@ body {
   letter-spacing: 0.06em;
 }
 
+/* The agents' name for themselves, engraved under the title. */
+[id="band"] {
+  margin: 0.1rem 0 0;
+  font-family: var(--font);
+  font-size: 0.95rem;
+  font-style: italic;
+  letter-spacing: 0.08em;
+}
+
 [id="pen"] {
   display: flex;
   flex-wrap: wrap;
