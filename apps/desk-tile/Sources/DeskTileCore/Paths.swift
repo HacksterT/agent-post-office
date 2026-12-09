@@ -1,21 +1,17 @@
 import Foundation
 
-/// Where the glance binary and the data home are, from an environment.
+/// Where the postoffice binary is, from an environment. The data home is not
+/// worked out here: `HomeLookup` asks the binary's `postoffice home`.
 public struct TilePaths: Equatable, Sendable {
     public let glanceBinary: String
-    public let dataHome: String
 
-    /// `$POSTOFFICE_BIN`, else `<HOME>/.local/bin/postoffice`; `$POSTOFFICE_HOME`,
-    /// else `<HOME>/PostOffice`, as `config.data_home()` does. An empty value
+    /// `$POSTOFFICE_BIN`, else `<HOME>/.local/bin/postoffice`. An empty value
     /// counts as unset.
     public init(environment: [String: String]) {
         let home = nonEmpty(environment["HOME"]) ?? NSHomeDirectory()
         glanceBinary =
             nonEmpty(environment["POSTOFFICE_BIN"])
             ?? (home as NSString).appendingPathComponent(".local/bin/postoffice")
-        dataHome =
-            nonEmpty(environment["POSTOFFICE_HOME"])
-            ?? (home as NSString).appendingPathComponent("PostOffice")
     }
 }
 

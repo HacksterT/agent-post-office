@@ -2,9 +2,10 @@ import AppKit
 import DeskTileCore
 
 /// Wires the tile together: the window and its saved place, the data-home
-/// watcher, the throttle and glance, and the window child. Glance runs at
-/// launch, on wake and after a change to `postoffice.db` or
-/// `postoffice.db-wal`; never on a schedule.
+/// lookup and watcher, the throttle and glance, and the window child. Glance
+/// runs at launch, on wake and after a change to `postoffice.db` or
+/// `postoffice.db-wal`; never on a schedule. The data home comes from
+/// `postoffice home`, asked at launch and on wake until it answers.
 @MainActor
 final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     /// Long enough for the child's SIGTERM, then its SIGKILL 5 seconds later.
@@ -18,6 +19,10 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private var watcher: Watcher?
     private var watchedHome: String?
     private var watcherState = WatcherState()
+    /// The data home `postoffice home` gave, kept for the life of the process.
+    private var dataHome: String?
+    private var lookingUpHome = false
+    private var lastOutcome: GlanceOutcome?
     private var supervisor: WindowSupervisor?
 
     func start() {
@@ -51,30 +56,52 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
         }
         supervisor.start()
 
-        startWatching()
+        lookUpHome()
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(didWake),
             name: NSWorkspace.didWakeNotification, object: nil)
         throttle?.refreshNow()
     }
 
+    /// Asks `postoffice home` off the main thread, one lookup at a time. A
+    /// path is kept and watched; a failed lookup records a failed watcher
+    /// start, so the tile shows `Can't read the post office` at once, and is
+    /// tried again on wake. Either way the latest glance outcome is shown
+    /// again under the new watcher state.
+    private func lookUpHome() {
+        guard !lookingUpHome else { return }
+        lookingUpHome = true
+        HomeLookup.runInBackground(binary: paths.glanceBinary) { [weak self] home in
+            guard let self else { return }
+            self.lookingUpHome = false
+            if let home {
+                self.dataHome = home
+                self.startWatching()
+            } else {
+                self.watcherState.record(.failed)
+            }
+            if let outcome = self.lastOutcome { self.show(outcome) }
+        }
+    }
+
     /// Watches the data home when it exists; a missing one is not a failure
     /// (glance then says there is no post office) and is tried again on wake.
     /// Every call records its result, so only the latest attempt can fail.
     private func startWatching() {
+        guard let dataHome else { return }
         guard watcher?.isRunning != true else {
             watcherState.record(.alreadyRunning)
             return
         }
         var isFolder: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: paths.dataHome, isDirectory: &isFolder),
+        guard FileManager.default.fileExists(atPath: dataHome, isDirectory: &isFolder),
             isFolder.boolValue
         else {
             watcherState.record(.dataHomeMissing)
             return
         }
         // FSEvents reports real paths, so compare against the real data home.
-        let home = realPath(paths.dataHome)
+        let home = realPath(dataHome)
         let watcher = Watcher { [weak self] path in
             guard let self, let home = self.watchedHome,
                 isRelevantChange(path: path, dataHome: home)
@@ -88,11 +115,16 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     }
 
     @objc private func didWake(_ note: Notification) {
-        startWatching()
+        if dataHome == nil {
+            lookUpHome()
+        } else {
+            startWatching()
+        }
         throttle?.refreshNow()
     }
 
     private func show(_ outcome: GlanceOutcome) {
+        lastOutcome = outcome
         view.state = watcherState.display(outcome)
     }
 
