@@ -1,15 +1,17 @@
 #!/bin/bash
-# Start (or restart) the post office window and open it in the browser.
+# Start the desk tile, which runs the post office window, and have it open the
+# window in the browser.
 #
 # On demand by design: the window is the owner's view and is not needed for
-# mail delivery, so it runs only when this is run and stays up until
-# scripts/window-stop.sh or a reboot. The server (postoffice serve) is a
-# separate service; this script checks it but never starts it.
+# mail delivery, so the tile runs only when this is run (or the app is opened)
+# and stays up until its ×, scripts/window-stop.sh or a reboot. The server
+# (postoffice serve) is a separate service; this script checks it but never
+# starts it.
 #
-# Every start makes a new launch key that lives only in the window's memory.
-# The script reads the launch link from the window's stdout through a private
-# temporary file, deletes the file, and opens the link, so the key is never
-# left on disk or printed. Restarting ends any open browser session.
+# The tile owns the window and its launch key, which lives only in the tile's
+# memory. This script never sees the key: it launches the installed app with
+# --open-window, or sends a running tile SIGUSR1, and the tile opens the keyed
+# link itself once its window is serving.
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,8 +24,16 @@ if [ -z "$DATA_HOME" ]; then
 fi
 PORT="${POSTOFFICE_WINDOW_PORT:-7312}"
 SERVER="${POSTOFFICE_URL:-http://127.0.0.1:7311/mcp}"
-LOG="$DATA_HOME/window.log"
-PIDFILE="$DATA_HOME/window.pid"
+APP="$HOME/Applications/Desk Tile.app"
+TILE="$APP/Contents/MacOS/desk-tile"
+
+# A running tile is a process whose command line holds the installed
+# executable's path under this HOME, never one found by name alone.
+tile_pids() {
+    ps -axo pid=,command= | while read -r pid cmd; do
+        case "$cmd" in *"$TILE"*) echo "$pid" ;; esac
+    done
+}
 
 if [ ! -f "$DATA_HOME/postoffice.db" ]; then
     echo "❌ No post office store at $DATA_HOME."
@@ -31,7 +41,10 @@ if [ ! -f "$DATA_HOME/postoffice.db" ]; then
     exit 1
 fi
 
-POSTOFFICE_WINDOW_PORT="$PORT" "$REPO/scripts/window-stop.sh" --quiet || exit 1
+if [ ! -x "$TILE" ]; then
+    echo "❌ Desk Tile is not installed at $APP. Run scripts/install-desk-tile.sh first."
+    exit 1
+fi
 
 if curl -sf -m 3 "${SERVER%/mcp}/healthz" >/dev/null 2>&1; then
     echo "• Post office server is up at ${SERVER%/mcp}"
@@ -40,40 +53,19 @@ else
     echo "   The window will show mail, but sending as troy will fail until it runs."
 fi
 
-umask 077
-LINKFILE="$(mktemp -t postoffice-window)" || exit 1
-nohup "${PO[@]}" window --port "$PORT" > "$LINKFILE" 2>> "$LOG" &
-PID=$!
-echo "$PID" > "$PIDFILE"
-
-echo -n "• Waiting for the window"
-LINK=""
-for _ in $(seq 1 60); do
-    LINK="$(sed -n 's/^Post office window: //p' "$LINKFILE" 2>/dev/null | head -1)"
-    [ -n "$LINK" ] && break
-    kill -0 "$PID" 2>/dev/null || break
-    echo -n "."; sleep 0.25
-done
-rm -f "$LINKFILE"
-echo
-
-if [ -z "$LINK" ]; then
-    echo "❌ The window did not start on port $PORT. Log: $LOG"
-    tail -5 "$LOG" 2>/dev/null
-    kill "$PID" 2>/dev/null
-    rm -f "$PIDFILE"
-    exit 1
-fi
-
-for _ in $(seq 1 40); do
-    curl -s -o /dev/null -m 2 "http://127.0.0.1:$PORT/" 2>/dev/null && break
-    sleep 0.25
-done
-
-if open "$LINK" 2>/dev/null; then
-    echo "✅ Post office window is UP at http://127.0.0.1:$PORT (opened in your browser)."
+PIDS="$(tile_pids)"
+if [ -n "$PIDS" ]; then
+    for pid in $PIDS; do
+        kill -USR1 "$pid" 2>/dev/null
+    done
+    echo "✅ Desk tile is running: it opens the window in your browser."
 else
-    echo "✅ Post office window is UP. Open this link to sign in: $LINK"
+    POSTOFFICE_WINDOW_PORT="$PORT" "$REPO/scripts/window-stop.sh" --quiet || exit 1
+    if ! open "$APP" --args --open-window; then
+        echo "❌ Could not start the desk tile at $APP."
+        exit 1
+    fi
+    echo "✅ Desk tile started: it opens the window in your browser once it is serving."
 fi
-echo "   Stop it with scripts/window-stop.sh. Restarting needs the new link."
+echo "   Stop it with scripts/window-stop.sh."
 exit 0

@@ -4,6 +4,7 @@ ignore and deny rules, and the window scripts that ask `postoffice home`."""
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -187,25 +188,89 @@ def test_agents_may_reach_the_data_folder_but_never_env():
 # The window scripts ask `postoffice home` for the data home.
 
 STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_CALLS"
 [ "$1" = home ] && [ $# -eq 1 ] || exit 3
 [ -n "$STUB_FAIL" ] && exit 1
 printf '%s\\n' "$STUB_HOME"
 """
 
 
+# The stub `open` records its arguments and starts nothing.
+OPEN_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> "$OPEN_CALLS"
+"""
+
+
 @pytest.fixture
 def stub_env(tmp_path, user_home):
-    """An environment whose PATH starts with a stub `postoffice`."""
+    """An environment whose PATH starts with a stub `postoffice` and `open`,
+    each recording its arguments outside the data home and `HOME`."""
     stubs = tmp_path / "stubs"
     stubs.mkdir()
-    stub = stubs / "postoffice"
-    stub.write_text(STUB)
-    stub.chmod(0o755)
+    for name, text in (("postoffice", STUB), ("open", OPEN_STUB)):
+        stub = stubs / name
+        stub.write_text(text)
+        stub.chmod(0o755)
     return {
         "HOME": str(user_home),
         "PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
         "POSTOFFICE_WINDOW_PORT": str(free_port()),
+        "POSTOFFICE_URL": f"http://127.0.0.1:{free_port()}/mcp",
+        "STUB_CALLS": str(stubs / "postoffice.calls"),
+        "OPEN_CALLS": str(stubs / "open.calls"),
     }
+
+
+def calls(path: str) -> list[str]:
+    calls_file = Path(path)
+    return calls_file.read_text().splitlines() if calls_file.exists() else []
+
+
+def tile_path(user_home: Path) -> Path:
+    return (
+        user_home
+        / "Applications"
+        / "Desk Tile.app"
+        / "Contents"
+        / "MacOS"
+        / "desk-tile"
+    )
+
+
+def install_tile(user_home: Path, text: str) -> Path:
+    """Puts an executable script at the installed tile's path."""
+    tile = tile_path(user_home)
+    tile.parent.mkdir(parents=True)
+    tile.write_text(text)
+    tile.chmod(0o755)
+    return tile
+
+
+def start_stand_in(tile: Path, ready: Path) -> subprocess.Popen[bytes]:
+    """Runs the stand-in tile and waits until its traps are set."""
+    process = subprocess.Popen([str(tile)])
+    deadline = time.monotonic() + 10
+    while not ready.exists():
+        assert process.poll() is None
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    return process
+
+
+def wait_for(path: Path) -> bool:
+    deadline = time.monotonic() + 10
+    while not path.exists():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def store_home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "postoffice.db").write_bytes(b"")
+    return home
 
 
 def run_script(name: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -274,3 +339,110 @@ def test_the_scripts_stop_when_postoffice_home_fails(user_home, stub_env, name):
     assert result.stdout.count("\n") == 1
     assert "Cannot find the data home" in result.stdout
     assert files_in(user_home) == []
+
+
+def test_window_start_refuses_without_the_desk_tile(tmp_path, user_home, stub_env):
+    home = store_home(tmp_path)
+    result = run_script("window-start.sh", {**stub_env, "STUB_HOME": str(home)})
+    assert result.returncode == 1
+    app = user_home / "Applications" / "Desk Tile.app"
+    refusal = (
+        f"❌ Desk Tile is not installed at {app}. "
+        "Run scripts/install-desk-tile.sh first."
+    )
+    assert result.stdout.splitlines() == [refusal]
+    assert calls(stub_env["OPEN_CALLS"]) == []
+    assert calls(stub_env["STUB_CALLS"]) == ["home"]
+    assert files_in(home) == [home / "postoffice.db"]
+    assert files_in(user_home) == []
+
+
+def test_window_start_launches_the_desk_tile_to_open_the_window(
+    tmp_path, user_home, stub_env
+):
+    home = store_home(tmp_path)
+    install_tile(user_home, "#!/bin/sh\nexit 0\n")
+    result = run_script("window-start.sh", {**stub_env, "STUB_HOME": str(home)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    app = user_home / "Applications" / "Desk Tile.app"
+    assert calls(stub_env["OPEN_CALLS"]) == [f"{app} --args --open-window"]
+    assert set(calls(stub_env["STUB_CALLS"])) == {"home"}
+    assert files_in(home) == [home / "postoffice.db"]
+    assert (
+        "✅ Desk tile started: it opens the window in your browser once it is serving."
+        in result.stdout
+    )
+    assert result.stdout.splitlines()[-1] == "   Stop it with scripts/window-stop.sh."
+
+
+def test_window_start_asks_a_running_desk_tile_to_open_the_window(
+    tmp_path, user_home, stub_env
+):
+    home = store_home(tmp_path)
+    ready = tmp_path / "ready"
+    usr1 = tmp_path / "usr1"
+    tile = install_tile(
+        user_home,
+        f"""#!/bin/sh
+trap 'echo usr1 >> "{usr1}"' USR1
+trap 'exit 0' TERM
+: > "{ready}"
+while :; do sleep 0.1; done
+""",
+    )
+    process = start_stand_in(tile, ready)
+    try:
+        result = run_script("window-start.sh", {**stub_env, "STUB_HOME": str(home)})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert wait_for(usr1)
+        assert process.poll() is None
+        assert calls(stub_env["OPEN_CALLS"]) == []
+        assert (
+            "✅ Desk tile is running: it opens the window in your browser."
+            in result.stdout
+        )
+        assert files_in(home) == [home / "postoffice.db"]
+    finally:
+        process.kill()
+        process.wait()
+
+
+def test_window_stop_quits_a_running_desk_tile(tmp_path, user_home, stub_env):
+    home = tmp_path / "home"
+    home.mkdir()
+    ready = tmp_path / "ready"
+    tile = install_tile(
+        user_home,
+        f"""#!/bin/sh
+trap 'exit 0' TERM
+: > "{ready}"
+while :; do sleep 0.1; done
+""",
+    )
+    process = start_stand_in(tile, ready)
+    try:
+        result = run_script("window-stop.sh", {**stub_env, "STUB_HOME": str(home)})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert process.wait(timeout=10) == 0
+        assert "✅ Desk tile and its window stopped." in result.stdout
+    finally:
+        process.kill()
+        process.wait()
+
+
+def test_the_window_scripts_find_the_tile_only_by_its_installed_path():
+    for name in ("window-start.sh", "window-stop.sh"):
+        text = (SCRIPTS / name).read_text()
+        assert '"$HOME/Applications/Desk Tile.app' in text
+        assert "/Contents/MacOS/desk-tile" in text
+        assert "pgrep" not in text
+        assert "pkill" not in text
+        assert "killall" not in text
+
+
+def test_window_start_runs_no_window_of_its_own():
+    text = (SCRIPTS / "window-start.sh").read_text()
+    for gone in ("postoffice window", "window.pid", "mktemp", "?key"):
+        assert gone not in text
+    assert "--open-window" in text
+    assert "USR1" in text
