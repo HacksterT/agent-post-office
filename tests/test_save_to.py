@@ -354,6 +354,53 @@ def test_home_postoffice_inside_the_repo_is_refused(repo, tmp_path, monkeypatch)
     assert snapshot(repo) == before
 
 
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize(
+    "save_to",
+    [
+        "STORE/postoffice.db",
+        "Store/postal-rules.md",
+        "STORE/blobs/abc",
+        "STORE/new.md",
+    ],
+)
+def test_a_case_variant_of_the_data_home_is_refused(
+    repo, monkeypatch, overwrite, save_to
+):
+    home = repo / "store"
+    fill_store(home)
+    monkeypatch.setenv("POSTOFFICE_HOME", str(home))
+    before = snapshot(repo)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, save_to, b"mailed", overwrite=overwrite)
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize(
+    "save_to", ["postoffice/postal-rules.md", "POSTOFFICE/postal-rules.md"]
+)
+def test_a_case_variant_of_home_postoffice_is_refused(
+    repo, tmp_path, monkeypatch, save_to
+):
+    monkeypatch.setenv("HOME", str(repo))
+    monkeypatch.setenv("POSTOFFICE_HOME", str(tmp_path / "elsewhere"))
+    fill_store(repo / "PostOffice")
+    before = snapshot(repo)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, save_to, b"mailed", overwrite=True)
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_data_home_spelled_in_another_case_is_refused(repo, monkeypatch, overwrite):
+    fill_store(repo / "nest" / "store")
+    monkeypatch.setenv("POSTOFFICE_HOME", str(repo / "Nest" / "store"))
+    before = snapshot(repo)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, "nest/store/postoffice.db", b"mailed", overwrite=overwrite)
+    assert snapshot(repo) == before
+
+
 def test_paths_next_to_the_store_save(repo, monkeypatch):
     monkeypatch.setenv("POSTOFFICE_HOME", str(repo / "store"))
     (repo / "docs" / "data").mkdir()

@@ -497,6 +497,7 @@ async def test_get_file_save_to_refused(url, repo_a, wired, save_to, words):
         "data/postoffice.db",
         "data/window.pid",
         "store/postal-rules.md",
+        "STORE/postal-rules.md",
         "docs/link/postal-rules.md",
     ],
 )

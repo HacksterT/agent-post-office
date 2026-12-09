@@ -307,16 +307,21 @@ def in_store(root: str, target: str, relative: str) -> bool:
     That is `data/` at the top level (a checkout's data home, whatever this
     process resolves), or any path inside the real data home or the real
     `~/PostOffice` when that folder lies inside the repo top level `root`.
-    The folders' paths are only computed: neither is opened or read.
+    The folders' paths are only computed: neither is opened or read. Names in
+    both checks are compared as `folded_parts` returns them, so a case variant
+    of the data home is refused as a case-insensitive APFS volume would match it.
     """
     if folded_parts(relative)[0] in STORE_DIRS:
         return True
     homes = [config.data_home()]
     with contextlib.suppress(RuntimeError):
         homes.append(config.legacy_home())
+    folded_root = folded_parts(root)
+    folded_target = folded_parts(target)
     for home in map(os.path.realpath, homes):
-        if os.path.commonpath([root, home]) == root and (
-            os.path.commonpath([home, target]) == home
+        folded_home = folded_parts(home)
+        if folded_home[: len(folded_root)] == folded_root and (
+            folded_target[: len(folded_home)] == folded_home
         ):
             return True
     return False
