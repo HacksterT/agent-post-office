@@ -7,6 +7,7 @@ events; the in-process server gives the end-to-end and reconnect cases.
 
 import json
 import os
+import random
 import re
 from collections.abc import AsyncIterator
 from typing import Any
@@ -443,3 +444,66 @@ async def test_follow_events_returns_unread_when_refused():
     assert seen[0]["content-type"].startswith("text/event-stream")
     assert data == []
     assert calls == []
+
+
+def answers(statuses: list[int], requests: list[int]) -> Starlette:
+    """An app whose /events answers each status in turn; a 200 is an empty stream."""
+
+    async def events(request: Request) -> Response:
+        status = statuses[len(requests)]
+        requests.append(status)
+        if status != 200:
+            return Response(status_code=status)
+        return StreamingResponse(
+            iter([b": hello\n\n"]),
+            media_type="text/event-stream",
+            headers={"X-Postoffice-Box": "claude_code"},
+        )
+
+    return Starlette(routes=[Route("/events", events)])
+
+
+@pytest.mark.parametrize("with_callback", [True, False])
+@pytest.mark.anyio
+async def test_follow_events_reports_each_401_and_keeps_its_backoff(
+    with_callback, monkeypatch
+):
+    # 401, an accepted 200 that ends, 500, 401, then a refused 200 to return.
+    statuses = [401, 200, 500, 401, 200]
+    requests: list[int] = []
+    calls: list[str] = []
+    waits: list[float] = []
+    accepted = iter([True, False])
+    real_sleep = anyio.sleep
+
+    async def sleep(delay: float) -> None:
+        waits.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(random, "uniform", lambda low, high: high)
+    monkeypatch.setattr(anyio, "sleep", sleep)
+
+    async def on_data(value: str) -> None:
+        calls.append("data")
+
+    def on_unauthorized() -> None:
+        calls.append(f"401 after {len(requests)}")
+
+    with serve(answers(statuses, requests)) as base:
+        with anyio.fail_after(10):
+            await follow_events(
+                f"{base}/events",
+                {"Authorization": f"Bearer {STUB_TOKEN}"},
+                on_data,
+                on_open=lambda: calls.append("open"),
+                on_end=lambda: calls.append("end"),
+                accept=lambda headers: next(accepted),
+                on_unauthorized=on_unauthorized if with_callback else None,
+            )
+    assert requests == statuses
+    expected = ["open", "end"]
+    if with_callback:
+        expected = ["401 after 1", "open", "end", "401 after 4"]
+    assert calls == expected
+    # The delay resets after the accepted 200, then doubles: the same either way.
+    assert waits == [1, 1, 2, 4]

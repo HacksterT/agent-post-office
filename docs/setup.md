@@ -741,6 +741,24 @@ the script without `POSTOFFICE_TOKEN` in its environment and writes
 nothing to the store. A script that fails or runs past 10 seconds adds the
 log line `alert failed`, and the relay goes on relaying.
 
+**A Telegram note when the relay goes down.** The same
+`POSTOFFICE_ALERT_COMMAND` also sends one `relay_down` alert, `Post office:
+relay down for grok. Its agent is not being woken; see the relay's log.`,
+when the relay refuses to start (any `refusing ...`, secret file or `no
+token` line), refuses its stream (`refusing a troy token` or `refusing the
+stream`), or has its token refused by the server (a 401, as after `postoffice
+admin revoke`; the relay keeps retrying). `KeepAlive` restarts a relay that
+exits every few seconds, so the relay remembers the failure it last alerted
+for in `~/.config/postoffice/<box>.relay-down` (mode 0600, one fixed id such
+as `no_token` or `token_refused`): you get one message per failure, not one
+per restart, and a different failure sends a new one. The file is deleted
+once the relay connects again, so the next failure alerts. Delete it by hand
+(`rm ~/.config/postoffice/grok.relay-down`) to have the same failure alert
+again. A marker that is not a private file of yours, or a
+`~/.config/postoffice` folder writable by group or other, stops the alert
+rather than risk one every restart. Without `POSTOFFICE_ALERT_COMMAND` the
+relay neither alerts nor touches the file.
+
 ## 6. Open the window
 
 The window is your view of every box's mail, and it lets you write as

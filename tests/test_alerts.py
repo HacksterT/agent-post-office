@@ -113,6 +113,12 @@ def test_alert_rejects_an_unknown_event():
         assert alert(1, event).event == event
 
 
+def test_relay_down_is_an_event():
+    assert "relay_down" in alerts.EVENTS
+    item = alerts.Alert("relay_down", None, None, ["grok"], None, None, [])
+    assert item.recipients == ["grok"]
+
+
 def test_letter_event_reads_only_headers(conn):
     sent = send_direct(
         conn,
@@ -450,6 +456,17 @@ def header(**fields: Any) -> dict[str, Any]:
     }
 
 
+RELAY_DOWN = {
+    "event": "relay_down",
+    "message_id": None,
+    "sender": None,
+    "recipients": ["grok"],
+    "kind": None,
+    "repo": None,
+    "rules": [],
+}
+
+
 def run_script(
     api: BotApi,
     env: Path,
@@ -575,6 +592,21 @@ def test_the_script_sends_one_flagged_message(bot_api, env_file):
             (
                 "Post office: wake dropped 20261205T000000Z-abc from claude_code to"
                 " grok kind note repo none rules none\n"
+                "3 alerts since the last message; this is the latest."
+            ),
+        ),
+        (
+            RELAY_DOWN,
+            (
+                "Post office: relay down for grok. Its agent is not being woken;"
+                " see the relay's log."
+            ),
+        ),
+        (
+            {**RELAY_DOWN, "count": 3},
+            (
+                "Post office: relay down for grok. Its agent is not being woken;"
+                " see the relay's log.\n"
                 "3 alerts since the last message; this is the latest."
             ),
         ),

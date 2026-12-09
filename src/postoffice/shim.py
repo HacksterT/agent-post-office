@@ -814,6 +814,7 @@ async def follow_events(
     on_open: Callable[[], None] | None = None,
     on_end: Callable[[], None] | None = None,
     accept: Callable[[httpx.Headers], bool] | None = None,
+    on_unauthorized: Callable[[], None] | None = None,
 ) -> None:
     """Follow the server's /events stream at `url`, for good, or until refused.
 
@@ -823,6 +824,8 @@ async def follow_events(
     opens with status 200, before anything else; when it returns false the
     stream is closed unread, neither `on_open` nor `on_end` is called, and
     `follow_events` returns. Without it, `follow_events` never returns.
+    `on_unauthorized`, when given, is called once for each response with
+    status 401, before the wait below; the shim passes none.
     Every failure, including a 401, is swallowed (its text may name the
     URL) and followed by a wait of the current delay times a random
     factor in [0.5, 1.0]. The delay starts at 1 s, doubles up to 60 s and
@@ -846,6 +849,8 @@ async def follow_events(
                     if on_open is not None:
                         on_open()
                     await read_events(response.aiter_lines(), on_data)
+                elif response.status_code == 401 and on_unauthorized is not None:
+                    on_unauthorized()
         if opened and on_end is not None:
             on_end()
         await anyio.sleep(delay * random.uniform(0.5, 1.0))
