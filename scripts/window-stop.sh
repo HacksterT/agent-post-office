@@ -3,7 +3,14 @@
 # --quiet prints nothing when there was nothing to stop (used by window-start.sh).
 set -u
 
-DATA_HOME="${POSTOFFICE_HOME:-$HOME/PostOffice}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/postoffice-home.sh
+. "$REPO/scripts/postoffice-home.sh"
+DATA_HOME="$("${PO[@]}" home 2>/dev/null)" || DATA_HOME=""
+if [ -z "$DATA_HOME" ]; then
+    echo "❌ Cannot find the data home: postoffice home failed."
+    exit 1
+fi
 PORT="${POSTOFFICE_WINDOW_PORT:-7312}"
 PIDFILE="$DATA_HOME/window.pid"
 QUIET=0
