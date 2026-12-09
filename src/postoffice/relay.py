@@ -29,6 +29,18 @@ the relay's own `alerts.Alerter`, which runs `$POSTOFFICE_ALERT_COMMAND`
 in a worker thread under the server alerter's rules and 5-minute collapse,
 without `POSTOFFICE_TOKEN` in its environment; a failed run prints one
 fixed line and writes no store. Nothing more is done for the letter.
+
+A start-up refusal, a stream refusal and a 401 from `/events` each raise one
+`relay_down` alert naming only the box, through the same rules: a start-up
+or stream refusal runs the command once, synchronously, before exit 2, and
+a 401 hands the alert to the running alerter while the relay keeps
+retrying. The marker `~/.config/postoffice/<box>.relay-down` (mode 0600,
+under the token file's folder checks) holds the fixed id of the failure
+last alerted for, so launchd's restarts don't repeat the alert; the same
+failure alerts once, a different one alerts again, and an accepted stream
+that opens with 200 deletes the marker. An unusable marker or folder, or an
+invalid box id, raises no alert. With `$POSTOFFICE_ALERT_COMMAND` unset or
+empty nothing is run and no marker is touched.
 Stderr gets one fixed line per state change and never the webhook URL, the
 key, the secret file path, the token or the server URL; stdout stays
 empty. The relay reads no `.env` and no data home, makes no tool call, and
@@ -36,6 +48,7 @@ once started exits only on a refused stream.
 """
 
 import argparse
+import contextlib
 import hashlib
 import hmac
 import json
@@ -44,10 +57,12 @@ import math
 import os
 import stat
 import sys
+import tempfile
 import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -76,10 +91,19 @@ UNUSABLE = (
 )
 BAD_SHAPE = "the secret file must hold exactly url, key and auth (bearer or hmac-v2)"
 BAD_URL = "the webhook url must be https://, or http:// to 127.0.0.1, ::1 or localhost"
+# The `relay_down` marker, `<box>.relay-down` in the token file folder.
+MARKER_SUFFIX = ".relay-down"
+MARKER_MAX_BYTES = 64
+# The failure id of each stream refusal.
+STREAM_FAILURES = {TROY_TOKEN: "stream_troy", NO_BOX: "stream_no_box"}
 
 
 class Failed(Exception):
-    """A start-up refusal; the message is the fixed text after `postoffice relay: `."""
+    """A start-up refusal: the fixed text after `postoffice relay: ` and its failure id."""
+
+    def __init__(self, text: str, failure: str):
+        super().__init__(text)
+        self.failure = failure
 
 
 @dataclass(frozen=True)
@@ -134,7 +158,7 @@ def read_secret_file(path: str) -> str:
                 or info.st_mode & 0o077
                 or info.st_size > SECRET_FILE_MAX_BYTES
             ):
-                raise Failed(UNUSABLE)
+                raise Failed(UNUSABLE, "secret_unusable")
             chunks = []
             size = 0
             while size < SECRET_FILE_MAX_BYTES and (
@@ -146,7 +170,7 @@ def read_secret_file(path: str) -> str:
             os.close(fd)
         return b"".join(chunks).decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        raise Failed(UNUSABLE) from exc
+        raise Failed(UNUSABLE, "secret_unusable") from exc
 
 
 def parse_secret(text: str) -> Webhook:
@@ -154,9 +178,9 @@ def parse_secret(text: str) -> Webhook:
     try:
         secret = json.loads(text)
     except ValueError as exc:
-        raise Failed(BAD_SHAPE) from exc
+        raise Failed(BAD_SHAPE, "secret_shape") from exc
     if not isinstance(secret, dict) or set(secret) != {"url", "key", "auth"}:
-        raise Failed(BAD_SHAPE)
+        raise Failed(BAD_SHAPE, "secret_shape")
     url, key, auth = secret["url"], secret["key"], secret["auth"]
     if not (
         isinstance(url, str)
@@ -165,9 +189,9 @@ def parse_secret(text: str) -> Webhook:
         and all("!" <= char <= "~" for char in key)
         and auth in AUTH_SCHEMES
     ):
-        raise Failed(BAD_SHAPE)
+        raise Failed(BAD_SHAPE, "secret_shape")
     if not webhook_url_ok(url):
-        raise Failed(BAD_URL)
+        raise Failed(BAD_URL, "secret_url")
     return Webhook(url, key, auth)
 
 
@@ -350,6 +374,153 @@ async def deliver(webhook: Webhook, box: str, post: Post) -> bool:
     return False
 
 
+def relay_alerter() -> alerts.Alerter:
+    """Return an alerter with no store whose command never sees the box token."""
+    return alerts.Alerter(
+        None,
+        on_failed=lambda alert, detail: say("alert failed"),
+        withheld_env=("POSTOFFICE_TOKEN",),
+    )
+
+
+def open_marker_folder(create: bool) -> tuple[Path, int] | None:
+    """Return the token file folder and a descriptor for it, or None.
+
+    The folder is opened without following a symlink and must be owned by
+    the user and not writable by group or other, as for the token file. With
+    `create`, a missing folder is created at 0700 with its parents; an
+    existing one is never chmodded. No home folder, a failed check or any
+    OSError gives None.
+    """
+    try:
+        folder = token.token_dir()
+    except RuntimeError:
+        return None
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        try:
+            dir_fd = os.open(folder, flags)
+        except FileNotFoundError:
+            if not create:
+                return None
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            dir_fd = os.open(folder, flags)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(dir_fd)
+    except OSError:
+        info = None
+    if info is None or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        os.close(dir_fd)
+        return None
+    return folder, dir_fd
+
+
+def read_marker(name: str, dir_fd: int) -> str | None:
+    """Return the marker's first line, `""` for a missing marker, or None if unusable.
+
+    The marker is opened relative to `dir_fd` without following a symlink
+    and without blocking, and must be a regular file owned by the user with
+    no group or other bits and at most `MARKER_MAX_BYTES` by `fstat`; reads
+    stop at that many bytes, and the bytes must be strict UTF-8.
+    """
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or info.st_size > MARKER_MAX_BYTES
+        ):
+            return None
+        chunks = []
+        size = 0
+        while size < MARKER_MAX_BYTES and (
+            chunk := os.read(fd, MARKER_MAX_BYTES - size)
+        ):
+            chunks.append(chunk)
+            size += len(chunk)
+        text = b"".join(chunks).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
+    return text.split("\n", 1)[0]
+
+
+def write_marker(path: Path, failure: str) -> None:
+    """Write `failure` and a newline to `path` at 0600 by atomic replace."""
+    fd, temp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as file:
+            file.write(failure + "\n")
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
+
+
+def relay_down(box: str, failure: str) -> alerts.Alert | None:
+    """Return the `relay_down` alert to deliver for `failure`, or None.
+
+    None, with nothing opened, when `$POSTOFFICE_ALERT_COMMAND` is unset or
+    empty or `box` is not a valid box id; None, with nothing written, when
+    the folder or the marker is unusable or the marker already names
+    `failure`. Otherwise `failure` is written to the marker first, and a
+    failed write gives None.
+    """
+    if not os.environ.get(alerts.COMMAND_VAR) or not ids.valid_name(box):
+        return None
+    opened = open_marker_folder(create=True)
+    if opened is None:
+        return None
+    folder, dir_fd = opened
+    name = f"{box}{MARKER_SUFFIX}"
+    try:
+        current = read_marker(name, dir_fd)
+    finally:
+        os.close(dir_fd)
+    if current is None or current == failure:
+        return None
+    try:
+        write_marker(folder / name, failure)
+    except OSError:
+        return None
+    return alerts.Alert("relay_down", None, None, [box], None, None, [])
+
+
+def clear_marker(box: str) -> None:
+    """Delete the box's marker, when the command is set and the folder is usable."""
+    if not os.environ.get(alerts.COMMAND_VAR) or not ids.valid_name(box):
+        return
+    opened = open_marker_folder(create=False)
+    if opened is None:
+        return
+    _, dir_fd = opened
+    try:
+        with contextlib.suppress(OSError):
+            os.unlink(f"{box}{MARKER_SUFFIX}", dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
+def alert_now(box: str, failure: str) -> None:
+    """Deliver the `relay_down` alert for `failure` once, now, before exit."""
+    alert = relay_down(box, failure)
+    if alert is not None:
+        once = relay_alerter()
+        once.hand_in(alert)
+        once.dispatch()
+
+
 class Relay:
     """One relay's state: the collapse window and the queue of due POSTs."""
 
@@ -365,11 +536,7 @@ class Relay:
         # The fixed text of the stream refusal that ended the relay, if any.
         self.refusal: str | None = None
         # Its own alerter: no store, and the box token never reaches the command.
-        self.alerter = alerts.Alerter(
-            None,
-            on_failed=lambda alert, detail: say("alert failed"),
-            withheld_env=("POSTOFFICE_TOKEN",),
-        )
+        self.alerter = relay_alerter()
 
     def accept(self, headers: httpx.Headers) -> bool:
         """Return whether a 200 stream's box may be relayed, noting the refusal if not."""
@@ -379,6 +546,17 @@ class Relay:
         elif box is None or not ids.valid_name(box):
             self.refusal = NO_BOX
         return self.refusal is None
+
+    def on_open(self) -> None:
+        """Note an accepted stream: print `connected` and clear the marker."""
+        say("connected")
+        clear_marker(self.box)
+
+    def token_refused(self) -> None:
+        """Hand the alerter one `relay_down` alert for a 401, unless already alerted."""
+        alert = relay_down(self.box, "token_refused")
+        if alert is not None:
+            self.alerter.hand_in(alert)
 
     async def on_data(self, data: str) -> None:
         """Hand one event to the collapser; never waits on a POST."""
@@ -434,9 +612,10 @@ class Relay:
                 events_url,
                 headers,
                 self.on_data,
-                on_open=lambda: say("connected"),
+                on_open=self.on_open,
                 on_end=lambda: say("stream lost"),
                 accept=self.accept,
+                on_unauthorized=self.token_refused,
             )
             tasks.cancel_scope.cancel()
         return self.refusal
@@ -449,18 +628,26 @@ def start(server: str | None, secret_file: str) -> tuple[str, dict[str, str], We
     """
     # The relay never relays troy's mail.
     if token.box_id() == "troy":
-        raise Failed("refusing the troy box: the relay never relays troy's mail")
+        raise Failed(
+            "refusing the troy box: the relay never relays troy's mail", "troy_box"
+        )
     url = os.environ.get("POSTOFFICE_URL") or shim.DEFAULT_URL
     if server is not None and shim.strip_userinfo(server) != shim.strip_userinfo(url):
-        raise Failed("refusing --server: it is not the configured server URL")
+        raise Failed(
+            "refusing --server: it is not the configured server URL", "other_server"
+        )
     if not client.loopback(url):
-        raise Failed("refusing to send the token to a server off this machine")
+        raise Failed(
+            "refusing to send the token to a server off this machine",
+            "server_off_machine",
+        )
     webhook = parse_secret(read_secret_file(secret_file))
     token_value = token.load_token()
     if token_value is None:
         raise Failed(
             "no token (set POSTOFFICE_TOKEN, or run:"
-            f" postoffice admin issue-token {token.box_id()} --keychain)"
+            f" postoffice admin issue-token {token.box_id()} --keychain)",
+            "no_token",
         )
     events_url = urljoin(shim.strip_userinfo(url), "events")
     return events_url, {"Authorization": f"Bearer {token_value}"}, webhook
@@ -475,10 +662,12 @@ def main(args: argparse.Namespace) -> int:
         events_url, headers, webhook = start(args.server, args.secret_file)
     except Failed as failure:
         say(str(failure))
+        alert_now(token.box_id(), failure.failure)
         return 2
     relay = Relay(webhook, token.box_id())
     refusal = anyio.run(relay.run, events_url, headers)
     if refusal is None:
         return 0
     say(refusal)
+    alert_now(relay.box, STREAM_FAILURES[refusal])
     return 2

@@ -19,9 +19,12 @@ detail; its output is discarded and nothing retries. Nothing here logs or
 prints, and nothing here reads `.env`.
 
 `postoffice relay` runs its own unregistered alerter for `wake_dropped`
-alerts: it has no home, its `on_failed` callback replaces the failure row
-(the relay prints one fixed line), so it never opens a store, and it runs
-the command without `POSTOFFICE_TOKEN` in its environment.
+and `relay_down` alerts: it has no home, its `on_failed` callback replaces
+the failure row (the relay prints one fixed line), so it never opens a
+store, and it runs the command without `POSTOFFICE_TOKEN` in its
+environment. A `relay_down` alert names only the relay's box in
+`recipients`; the relay delivers it once per failure, remembered in its
+`<box>.relay-down` marker (see `relay`).
 """
 
 import contextlib
@@ -39,7 +42,7 @@ import anyio
 
 from postoffice import audit, db
 
-EVENTS = ("flagged", "certified", "pin_lockout", "wake_dropped")
+EVENTS = ("flagged", "certified", "pin_lockout", "wake_dropped", "relay_down")
 COMMAND_VAR = "POSTOFFICE_ALERT_COMMAND"
 WINDOW_SECONDS = 300
 COMMAND_TIMEOUT_SECONDS = 10

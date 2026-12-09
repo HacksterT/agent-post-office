@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -39,6 +40,7 @@ from tests.helpers import (
     add_repo,
     audit_entries,
     call,
+    free_port,
     git_init,
     issue,
     mcp_session,
@@ -86,7 +88,9 @@ class Hit:
 class FakeWebhook:
     """Records each request; `/hook` answers `status`, `/cookie` sets a cookie.
 
-    `/events` streams `events`, naming `box` in `X-Postoffice-Box` when set.
+    `/events` streams `events`, naming `box` in `X-Postoffice-Box` when set,
+    while `events_status` is 200; any other `events_status` ends an open
+    stream and answers new requests with that status.
     """
 
     status: int = 200
@@ -94,6 +98,7 @@ class FakeWebhook:
     events: list[bytes] = field(default_factory=list)
     box: str | None = None
     base: str = ""
+    events_status: int = 200
 
     def paths(self, path: str) -> list[Hit]:
         return [hit for hit in self.hits if hit.path == path]
@@ -124,11 +129,14 @@ class FakeWebhook:
 
         async def stream(request: Request) -> Response:
             await record(request)
+            if self.events_status != 200:
+                return Response(status_code=self.events_status)
 
             async def body() -> AsyncIterator[bytes]:
                 for chunk in self.events:
                     yield chunk
-                await anyio.sleep_forever()
+                while self.events_status == 200:
+                    await anyio.sleep(0.05)
 
             headers = {} if self.box is None else {"X-Postoffice-Box": self.box}
             return StreamingResponse(
@@ -1222,3 +1230,504 @@ async def test_revoke_ends_the_stream_and_reconnects_with_backoff(
     assert stderr.out == ""
     assert_clean(stderr.err, grok_token, str(path), hook, url)
     assert webhook.hits == []
+
+
+# The relay_down alert
+
+RELAY_DOWN_KEYS = [
+    "event",
+    "message_id",
+    "sender",
+    "recipients",
+    "kind",
+    "repo",
+    "rules",
+    "count",
+]
+OTHER_SERVER = "http://127.0.0.1:1/mcp"
+OFF_MACHINE = "http://192.0.2.1:7311/mcp"
+STARTUP = {
+    "troy box": (
+        "troy_box",
+        "postoffice relay: refusing the troy box: the relay never relays troy's mail",
+    ),
+    "other server": (
+        "other_server",
+        "postoffice relay: refusing --server: it is not the configured server URL",
+    ),
+    "server off this machine": (
+        "server_off_machine",
+        "postoffice relay: refusing to send the token to a server off this machine",
+    ),
+    "unusable secret file": ("secret_unusable", UNUSABLE),
+    "bad shape": ("secret_shape", BAD_SHAPE),
+    "bad url": ("secret_url", BAD_URL),
+    "no token": (
+        "no_token",
+        (
+            "postoffice relay: no token (set POSTOFFICE_TOKEN, or run:"
+            " postoffice admin issue-token grok --keychain)"
+        ),
+    ),
+}
+
+
+def marker(box: str = "grok") -> Path:
+    return Path.home() / ".config" / "postoffice" / f"{box}.relay-down"
+
+
+def down_line(box: str = "grok") -> str:
+    """The exact stdin line of one `relay_down` run for `box`."""
+    line = {
+        "event": "relay_down",
+        "message_id": None,
+        "sender": None,
+        "recipients": [box],
+        "kind": None,
+        "repo": None,
+        "rules": [],
+        "count": 1,
+    }
+    return json.dumps(line) + "\n"
+
+
+def assert_marker(failure: str, box: str = "grok") -> None:
+    """The marker holds `failure` at mode 0600, alone in its folder."""
+    path = marker(box)
+    assert stat.S_ISREG(path.lstat().st_mode)
+    assert stat.S_IMODE(path.lstat().st_mode) == 0o600
+    assert path.read_text() == f"{failure}\n"
+    assert os.listdir(path.parent) == [path.name]
+
+
+def put_marker(content: str | bytes, box: str = "grok", mode: int = 0o600) -> Path:
+    folder = marker(box).parent
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return write_secret(marker(box), content, mode)
+
+
+def home_snapshot() -> dict[str, Any]:
+    """Every path under HOME with its mode, and a file's bytes or a link's target."""
+    snapshot: dict[str, Any] = {}
+    home = Path.home()
+    for root, dirs, files in os.walk(home):
+        for name in dirs + files:
+            path = Path(root, name)
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                content: Any = os.readlink(path)
+            elif stat.S_ISREG(info.st_mode):
+                content = path.read_bytes()
+            else:
+                content = None
+            snapshot[str(path.relative_to(home))] = (info.st_mode, content)
+    return snapshot
+
+
+def startup_case(
+    case: str, tmp_path: Path, base: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[str], str, list[str]]:
+    """Set up the start-up refusal `case`.
+
+    Returns the relay's arguments, the box and the strings that must never
+    show: the secret file's path, the webhook url and the server URLs.
+    """
+    box = "troy" if case == "troy box" else "grok"
+    monkeypatch.setenv("POSTOFFICE_BOX", box)
+    if case == "no token":
+        monkeypatch.delenv("POSTOFFICE_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("POSTOFFICE_TOKEN", TOKEN)
+    configured = OFF_MACHINE if case == "server off this machine" else f"{base}/mcp"
+    monkeypatch.setenv("POSTOFFICE_URL", configured)
+    hook = f"{base}/hook"
+    path = tmp_path / f"secret-{case.replace(' ', '-')}.json"
+    if not path.exists():
+        content = {
+            "bad shape": "url = nope",
+            "bad url": secret_json("http://192.0.2.10/hook"),
+        }.get(case, secret_json(hook))
+        write_secret(path, content, 0o640 if case == "unusable secret file" else 0o600)
+    argv = ["--secret-file", str(path)]
+    if case == "other server":
+        argv = ["--server", OTHER_SERVER, *argv]
+    return argv, box, [str(path), hook, base, configured, OTHER_SERVER]
+
+
+@pytest.mark.parametrize("case", list(STARTUP))
+def test_a_startup_refusal_alerts_once_and_writes_the_marker(
+    case, tmp_path, webhook, capsys, monkeypatch, security_log
+):
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    argv, box, secrets = startup_case(case, tmp_path, webhook.base, monkeypatch)
+    failure, expected = STARTUP[case]
+    line = refused(capsys, argv)
+    assert line == expected
+    [run] = stub.runs()
+    assert run["token"] is False
+    assert run["stdin"] == down_line(box)
+    [sent] = stub.lines()
+    assert list(sent) == RELAY_DOWN_KEYS
+    assert_marker(failure, box)
+    assert stat.S_IMODE(marker(box).parent.stat().st_mode) == 0o700
+    if case == "troy box":
+        assert not security_log.exists()
+    assert webhook.hits == []
+    for text in (line, stub.log.read_text(), marker(box).read_text()):
+        assert_clean(text, *secrets)
+
+
+def test_a_repeated_startup_refusal_alerts_once_and_a_new_one_again(
+    tmp_path, webhook, capsys, monkeypatch
+):
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    for _ in range(2):
+        argv, _, _ = startup_case(
+            "server off this machine", tmp_path, webhook.base, monkeypatch
+        )
+        refused(capsys, argv)
+    assert len(stub.runs()) == 1
+    assert_marker("server_off_machine")
+    argv, _, _ = startup_case("bad shape", tmp_path, webhook.base, monkeypatch)
+    assert refused(capsys, argv) == BAD_SHAPE
+    assert [run["stdin"] for run in stub.runs()] == [down_line()] * 2
+    assert_marker("secret_shape")
+
+
+def test_an_existing_folder_is_never_chmodded(tmp_path, webhook, capsys, monkeypatch):
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    folder = marker().parent
+    folder.mkdir(parents=True)
+    folder.chmod(0o755)
+    argv, _, _ = startup_case(
+        "server off this machine", tmp_path, webhook.base, monkeypatch
+    )
+    refused(capsys, argv)
+    assert len(stub.runs()) == 1
+    assert_marker("server_off_machine")
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o755
+
+
+def test_no_home_folder_raises_no_alert(monkeypatch):
+    monkeypatch.setenv(alerts.COMMAND_VAR, "/bin/true")
+
+    def no_home() -> Path:
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr("postoffice.token.token_dir", no_home)
+    assert relay.relay_down("grok", "no_token") is None
+    relay.clear_marker("grok")
+
+
+def stream_env(webhook: FakeWebhook, command: str | None) -> dict[str, str]:
+    env = {
+        **os.environ,
+        "POSTOFFICE_BOX": "grok",
+        "POSTOFFICE_TOKEN": TOKEN,
+        "POSTOFFICE_URL": f"{webhook.base}/mcp",
+    }
+    if command is not None:
+        env[alerts.COMMAND_VAR] = command
+    return env
+
+
+STREAM_REFUSALS = [("troy", "stream_troy", TROY_TOKEN), (None, "stream_no_box", NO_BOX)]
+
+
+@pytest.mark.parametrize("named, failure, line", STREAM_REFUSALS)
+def test_a_stream_refusal_alerts_once_across_restarts(
+    named, failure, line, tmp_path, webhook
+):
+    stub = Command(tmp_path)
+    webhook.box = named
+    hook = f"{webhook.base}/hook"
+    env = stream_env(webhook, str(stub.path))
+    for _ in range(2):
+        code, out, err, path = relay_until_exit(tmp_path, env, hook)
+        path.unlink()
+        assert (code, out, err) == (2, "", f"{line}\n")
+        assert len(stub.runs()) == 1
+    assert len(webhook.paths("/events")) == 2
+    assert webhook.paths("/hook") == []
+    [run] = stub.runs()
+    assert run["token"] is False
+    assert run["stdin"] == down_line()
+    assert_marker(failure)
+    for text in (err, stub.log.read_text(), marker().read_text()):
+        assert_clean(text, str(path), hook, webhook.base)
+
+
+@pytest.mark.parametrize("named, failure, line", STREAM_REFUSALS)
+@pytest.mark.parametrize("before", ["token_refused", "same"])
+def test_a_refused_200_stream_never_clears_the_marker(
+    before, named, failure, line, tmp_path, webhook
+):
+    stub = Command(tmp_path)
+    put_marker(f"{failure if before == 'same' else before}\n")
+    webhook.box = named
+    hook = f"{webhook.base}/hook"
+    code, out, err, path = relay_until_exit(
+        tmp_path, stream_env(webhook, str(stub.path)), hook
+    )
+    assert (code, out, err) == (2, "", f"{line}\n")
+    assert_marker(failure)
+    assert len(stub.runs()) == (0 if before == "same" else 1)
+    logged = stub.log.read_text() if stub.log.exists() else ""
+    for text in (err, logged, marker().read_text()):
+        assert_clean(text, str(path), hook, webhook.base)
+
+
+def short_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shim, "BACKOFF_START_SECONDS", 0.05)
+    monkeypatch.setattr(shim, "BACKOFF_MAX_SECONDS", 0.1)
+    monkeypatch.setattr(alerts, "DISPATCH_INTERVAL_SECONDS", 0.05)
+
+
+def fake_relay(webhook: FakeWebhook) -> relay.Relay:
+    return relay.Relay(relay.Webhook(f"{webhook.base}/hook", KEY, "bearer"), "grok")
+
+
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.mark.anyio
+async def test_a_401_alerts_once_and_an_accepted_stream_clears_the_marker(
+    tmp_path, webhook, capsys, monkeypatch
+):
+    short_backoff(monkeypatch)
+    monkeypatch.setattr(alerts, "WINDOW_SECONDS", 0.5)
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    webhook.events_status = 401
+    stderr = Stderr(capsys)
+    ended = False
+
+    async def run() -> None:
+        nonlocal ended
+        await fake_relay(webhook).run(f"{webhook.base}/events", AUTH)
+        ended = True
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(run)
+        await wait_hits(webhook, "/events", 4)
+        await wait_runs(stub, 1)
+        # Past the alert window: repeated 401s raise nothing more.
+        await anyio.sleep(0.8)
+        assert len(webhook.paths("/events")) >= 6
+        assert len(stub.runs()) == 1
+        assert_marker("token_refused")
+        assert not ended
+        webhook.box = "grok"
+        webhook.events_status = 200
+        await stderr.wait_for("connected")
+        assert not marker().exists()
+        webhook.events_status = 401
+        await stderr.wait_for("stream lost")
+        await wait_runs(stub, 2)
+        assert_marker("token_refused")
+        assert not ended
+        tasks.cancel_scope.cancel()
+    assert [run["stdin"] for run in stub.runs()] == [down_line()] * 2
+    assert all(run["token"] is False for run in stub.runs())
+    stderr.read()
+    assert stderr.err.splitlines() == [
+        "postoffice relay: connected",
+        "postoffice relay: stream lost",
+    ]
+    assert stderr.out == ""
+    for text in (stderr.err, stub.log.read_text(), marker().read_text()):
+        assert_clean(text, webhook.base)
+    assert webhook.paths("/hook") == []
+
+
+@pytest.mark.parametrize("case", ["500", "unreachable"])
+@pytest.mark.anyio
+async def test_other_stream_failures_raise_no_alert(
+    case, tmp_path, webhook, capsys, monkeypatch
+):
+    short_backoff(monkeypatch)
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    webhook.events_status = 500
+    events_url = (
+        f"{webhook.base}/events"
+        if case == "500"
+        else f"http://127.0.0.1:{free_port()}/events"
+    )
+    stderr = Stderr(capsys)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(fake_relay(webhook).run, events_url, AUTH)
+        if case == "500":
+            await wait_hits(webhook, "/events", 4)
+        await anyio.sleep(1)
+        tasks.cancel_scope.cancel()
+    assert stub.runs() == []
+    assert not (Path.home() / ".config").exists()
+    stderr.read()
+    assert (stderr.out, stderr.err) == ("", "")
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("command", [None, ""])
+def test_without_a_command_a_startup_refusal_touches_nothing(
+    command, existing, tmp_path, webhook, capsys, monkeypatch
+):
+    if command is not None:
+        monkeypatch.setenv(alerts.COMMAND_VAR, command)
+    if existing:
+        put_marker("token_refused\n")
+    before = home_snapshot()
+    argv, _, _ = startup_case(
+        "server off this machine", tmp_path, webhook.base, monkeypatch
+    )
+    assert refused(capsys, argv) == STARTUP["server off this machine"][1]
+    assert home_snapshot() == before
+    assert (Path.home() / ".config").exists() is existing
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("command", [None, ""])
+def test_without_a_command_a_stream_refusal_touches_nothing(
+    command, existing, tmp_path, webhook
+):
+    if existing:
+        put_marker("token_refused\n")
+    before = home_snapshot()
+    webhook.box = "troy"
+    code, out, err, _ = relay_until_exit(
+        tmp_path, stream_env(webhook, command), f"{webhook.base}/hook"
+    )
+    assert (code, out, err) == (2, "", f"{TROY_TOKEN}\n")
+    assert home_snapshot() == before
+    assert (Path.home() / ".config").exists() is existing
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("command", [None, ""])
+@pytest.mark.anyio
+async def test_without_a_command_a_401_touches_nothing(
+    command, existing, webhook, capsys, monkeypatch
+):
+    short_backoff(monkeypatch)
+    if command is not None:
+        monkeypatch.setenv(alerts.COMMAND_VAR, command)
+    if existing:
+        put_marker("token_refused\n")
+    before = home_snapshot()
+    webhook.events_status = 401
+    stderr = Stderr(capsys)
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(fake_relay(webhook).run, f"{webhook.base}/events", AUTH)
+        await wait_hits(webhook, "/events", 4)
+        assert home_snapshot() == before
+        # An accepted stream clears no marker either.
+        webhook.box = "grok"
+        webhook.events_status = 200
+        await stderr.wait_for("connected")
+        tasks.cancel_scope.cancel()
+    assert home_snapshot() == before
+    assert (Path.home() / ".config").exists() is existing
+    stderr.read()
+    assert stderr.err == "postoffice relay: connected\n"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "marker symlink",
+        "marker mode 0644",
+        "marker over 64 bytes",
+        "marker not UTF-8",
+        "folder group-writable",
+        "folder symlink",
+        "invalid box",
+    ],
+)
+def test_an_unusable_marker_or_folder_raises_no_alert(
+    case, tmp_path, webhook, capsys, monkeypatch
+):
+    stub = Command(tmp_path)
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    folder = marker().parent
+    if case == "marker symlink":
+        put_marker("token_refused\n", box="other")
+        marker().symlink_to(marker("other"))
+    elif case == "marker mode 0644":
+        put_marker("token_refused\n", mode=0o644)
+    elif case == "marker over 64 bytes":
+        put_marker("token_refused\n" + "x" * 64)
+    elif case == "marker not UTF-8":
+        put_marker(b"\xfftoken_refused\n")
+    elif case == "folder group-writable":
+        put_marker("token_refused\n")
+        folder.chmod(0o770)
+    elif case == "folder symlink":
+        real = Path.home() / "real-postoffice"
+        real.mkdir(mode=0o700)
+        write_secret(real / "grok.relay-down", "token_refused\n")
+        folder.parent.mkdir(mode=0o700)
+        folder.symlink_to(real)
+    before = home_snapshot()
+    argv, _, _ = startup_case(
+        "server off this machine", tmp_path, webhook.base, monkeypatch
+    )
+    if case == "invalid box":
+        monkeypatch.setenv("POSTOFFICE_BOX", "Grok!")
+    assert refused(capsys, argv) == STARTUP["server off this machine"][1]
+    assert stub.runs() == []
+    assert home_snapshot() == before
+
+
+def test_a_failed_alert_after_a_startup_refusal_prints_one_line(
+    tmp_path, webhook, capsys, monkeypatch
+):
+    stub = Command(tmp_path, "sys.stdout.write('zebra'); sys.exit(3)\n")
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    argv, _, secrets = startup_case(
+        "server off this machine", tmp_path, webhook.base, monkeypatch
+    )
+    code = cli.main(["relay", *argv])
+    out = capsys.readouterr()
+    assert code == 2
+    assert out.out == ""
+    assert out.err.splitlines() == [
+        STARTUP["server off this machine"][1],
+        "postoffice relay: alert failed",
+    ]
+    assert "zebra" not in out.err
+    assert len(stub.runs()) == 1
+    assert_marker("server_off_machine")
+    assert_clean(out.err, *secrets)
+
+
+@pytest.mark.anyio
+async def test_a_failed_alert_after_a_401_keeps_the_relay_running(
+    tmp_path, webhook, capsys, monkeypatch
+):
+    short_backoff(monkeypatch)
+    stub = Command(tmp_path, "sys.exit(3)\n")
+    monkeypatch.setenv(alerts.COMMAND_VAR, str(stub.path))
+    webhook.events_status = 401
+    stderr = Stderr(capsys)
+    ended = False
+
+    async def run() -> None:
+        nonlocal ended
+        await fake_relay(webhook).run(f"{webhook.base}/events", AUTH)
+        ended = True
+
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(run)
+        await stderr.wait_for("alert failed")
+        hits = len(webhook.paths("/events"))
+        await wait_hits(webhook, "/events", hits + 3)
+        assert not ended
+        tasks.cancel_scope.cancel()
+    assert len(stub.runs()) == 1
+    assert_marker("token_refused")
+    stderr.read()
+    assert stderr.err == "postoffice relay: alert failed\n"
+    assert_clean(stderr.err, webhook.base)
