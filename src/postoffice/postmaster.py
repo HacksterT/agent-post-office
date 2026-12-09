@@ -438,7 +438,7 @@ def screen(
         existing[0] not in replaceable or (without_reason and existing[1] is not None)
     ):
         raise Refused(SETTLED)
-    home = Path(home) if home is not None else config.data_home()
+    home = Path(home) if home is not None else config.store_home()
     try:
         letter = read_letter(conn, message_id, home)
         too_long = len(quote_letter(letter).encode()) > LETTER_MAX_BYTES

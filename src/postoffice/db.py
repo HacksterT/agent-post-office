@@ -53,6 +53,9 @@ def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
 def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     """Open the store in `home` (default: the data home), creating it if missing.
 
+    With no `home`, `config.store_home()` refuses with `StrandedStore`, before
+    anything is created, while the live store is still in ~/PostOffice.
+
     On every open the home is made 0700 and postoffice.db with its -wal and
     -shm files 0600, tightening looser modes; a failed chmod raises. The
     database file is created 0600 before SQLite opens it.
@@ -72,7 +75,7 @@ def connect(home: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     unchanged. All of these run in the same transaction that sets
     user_version.
     """
-    home = Path(home) if home is not None else config.data_home()
+    home = Path(home) if home is not None else config.store_home()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(home, 0o700)
     path = home / "postoffice.db"

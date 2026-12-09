@@ -150,7 +150,7 @@ def test_help_lists_the_subcommands():
         [POSTOFFICE, "--help"], capture_output=True, text=True, check=False
     )
     assert (
-        "{admin,serve,window,glance,shim,hook,setup,mail,postmaster,relay}"
+        "{admin,serve,window,glance,home,shim,hook,setup,mail,postmaster,relay}"
         in top.stdout
     )
 

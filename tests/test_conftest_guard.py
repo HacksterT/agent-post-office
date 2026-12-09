@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from postoffice import db
+from postoffice import config, db
 
 OUTSIDE = Path("/nonexistent-postoffice-guard")
 
@@ -33,8 +33,23 @@ def test_postoffice_home_outside_fails(monkeypatch):
 
 def test_home_fallback_outside_fails(monkeypatch):
     monkeypatch.delenv("POSTOFFICE_HOME")
+    monkeypatch.setattr(config, "checkout_root", lambda package_dir: None)
     monkeypatch.setenv("HOME", str(OUTSIDE / "user"))
     assert_refused(OUTSIDE / "user" / "PostOffice")
+
+
+def test_checkout_data_outside_fails(monkeypatch):
+    monkeypatch.delenv("POSTOFFICE_HOME")
+    monkeypatch.setattr(config, "checkout_root", lambda package_dir: OUTSIDE)
+    assert_refused(OUTSIDE / "data")
+
+
+def test_this_checkouts_data_fails(monkeypatch):
+    monkeypatch.delenv("POSTOFFICE_HOME")
+    data = Path(__file__).resolve().parent.parent / "data"
+    existed = data.exists()
+    assert_refused(data)
+    assert data.exists() == existed
 
 
 def test_guard_survives_monkeypatch_undo(monkeypatch):
