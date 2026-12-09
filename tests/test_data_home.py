@@ -446,3 +446,71 @@ def test_window_start_runs_no_window_of_its_own():
         assert gone not in text
     assert "--open-window" in text
     assert "USR1" in text
+
+
+LISTENER = """import os, socket, sys, time
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", int(os.environ["POSTOFFICE_WINDOW_PORT"])))
+server.listen()
+open(sys.argv[2], "w").close()
+time.sleep(60)
+"""
+
+
+def start_listener(
+    tmp_path: Path, env: dict[str, str], name: str
+) -> subprocess.Popen[bytes]:
+    """Listens on the window port from a process whose command line is
+    `python3 <tmp>/<name> window <ready>`."""
+    script = tmp_path / name
+    script.write_text(LISTENER)
+    ready = tmp_path / "listening"
+    process = subprocess.Popen(
+        [shutil.which("python3") or "python3", str(script), "window", str(ready)],
+        env=env,
+    )
+    deadline = time.monotonic() + 10
+    while not ready.exists():
+        assert process.poll() is None
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    return process
+
+
+def test_window_stop_stops_a_window_listening_on_the_port(tmp_path, stub_env):
+    home = tmp_path / "home"
+    home.mkdir()
+    window = start_listener(tmp_path, stub_env, "postoffice")
+    try:
+        result = run_script("window-stop.sh", {**stub_env, "STUB_HOME": str(home)})
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert window.wait(timeout=10) != 0
+        assert "✅ Post office window stopped." in result.stdout
+    finally:
+        window.kill()
+        window.wait()
+
+
+def test_window_stop_leaves_another_listener_and_says_so(tmp_path, stub_env):
+    home = tmp_path / "home"
+    home.mkdir()
+    other = start_listener(tmp_path, stub_env, "something-else")
+    try:
+        result = run_script("window-stop.sh", {**stub_env, "STUB_HOME": str(home)})
+        assert result.returncode == 1
+        port = stub_env["POSTOFFICE_WINDOW_PORT"]
+        assert f"Something else is still listening on port {port}:" in result.stdout
+        assert other.poll() is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_window_stop_never_lets_lsof_scan_every_process():
+    text = (SCRIPTS / "window-stop.sh").read_text()
+    calls = [line for line in text.splitlines() if "lsof " in line and "#" not in line]
+    assert calls
+    for line in calls:
+        assert "lsof -b -w -n -P -a -p " in line
+    assert "lsof" not in (SCRIPTS / "window-start.sh").read_text()

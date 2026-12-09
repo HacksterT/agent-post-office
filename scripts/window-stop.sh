@@ -50,21 +50,41 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
     kill "$(cat "$PIDFILE")" 2>/dev/null && stopped=1
 fi
 rm -f "$PIDFILE"
+# lsof must never inspect unrelated processes: asking the kernel for the open
+# files of a process stuck on a slow or hung network mount (an SMB share)
+# blocks lsof for seconds or minutes, and -b only avoids stat, lstat and
+# readlink, not that lookup. So lsof looks only at the `postoffice window`
+# processes found with ps (-a -p), with -b (skip those blocking calls), -w (no
+# warnings about them; -b does not change a TCP lookup), -n and -P (no host or
+# port name lookups). Whether the port is still held is a connect to it.
+window_pids() {
+    ps -axo pid=,command= | while read -r pid cmd; do
+        case "$cmd" in *"postoffice window"*) echo "$pid" ;; esac
+    done
+}
+
+# True while something accepts connections on the port, on 127.0.0.1 or ::1.
+port_held() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null \
+        || (exec 3<>"/dev/tcp/::1/$PORT") 2>/dev/null
+}
+
 # Also catch a window started by hand (postoffice window) on this port.
-for pid in $(lsof -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null); do
-    if ps -o command= -p "$pid" | grep -q "postoffice window"; then
+CANDIDATES="$(window_pids | paste -sd, -)"
+if [ -n "$CANDIDATES" ]; then
+    for pid in $(lsof -b -w -n -P -a -p "$CANDIDATES" -ti "tcp:$PORT" -sTCP:LISTEN 2>/dev/null); do
         kill "$pid" 2>/dev/null && stopped=1
-    fi
-done
+    done
+fi
 
 for _ in $(seq 1 20); do
-    lsof -ti "tcp:$PORT" -sTCP:LISTEN >/dev/null 2>&1 || break
+    port_held || break
     sleep 0.25
 done
 
-if lsof -ti "tcp:$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+if port_held; then
     echo "⚠️  Something else is still listening on port $PORT:"
-    lsof -i "tcp:$PORT" -sTCP:LISTEN
+    netstat -anv -p tcp 2>/dev/null | grep LISTEN | grep "[.:]$PORT "
     exit 1
 fi
 if [ $quit_tile -eq 1 ]; then

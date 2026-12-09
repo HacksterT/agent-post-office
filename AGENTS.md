@@ -1608,9 +1608,13 @@ launches the app with `open <app> --args --open-window`. It never runs
 `postoffice window`, writes `window.pid` or sees a launch link.
 `scripts/window-stop.sh` sends each running tile SIGTERM and waits up to 10
 seconds for it to be gone (`⚠️  The desk tile did not quit.`, exit 1,
-otherwise), then stops a stray window through `window.pid` and the port as
-before, and prints `✅ Desk tile and its window stopped. (The post office
-server keeps running.)` when it quit a tile.
+otherwise), then stops a stray window through `window.pid` and the port,
+and prints `✅ Desk tile and its window stopped. (The post office
+server keeps running.)` when it quit a tile. Its port lookup never lets lsof
+scan every process, since one process stuck on a slow network mount stalls
+such a scan for minutes: lsof (`-b -w -n -P -a -p`) looks only at the
+`postoffice window` processes `ps` finds, and whether the port is still held
+is a connect to it on 127.0.0.1 or ::1.
 
 ## Validation
 
