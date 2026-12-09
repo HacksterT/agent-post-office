@@ -176,11 +176,10 @@ def test_nothing_in_the_data_folder_is_tracked():
     assert result.stdout == ""
 
 
-def test_agents_are_denied_the_data_folder():
+def test_agents_may_reach_the_data_folder_but_never_env():
     settings = json.loads((REPO / ".claude" / "settings.json").read_text())
     deny = settings["permissions"]["deny"]
-    for rule in ("Read(**/data/**)", "Edit(**/data/**)", "Write(**/data/**)"):
-        assert rule in deny
+    assert not [rule for rule in deny if "data/" in rule]
     for rule in ("Read(**/.env)", "Edit(**/.env)", "Write(**/.env)"):
         assert rule in deny
 
