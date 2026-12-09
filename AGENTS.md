@@ -805,8 +805,10 @@ after symlinks are resolved, any path inside the real data home or the real
 legacy `PostOffice` folder in the home directory when that folder lies
 inside the repo, refused with `save_to
 <path> is refused: the post office's data home is protected (data/ at the
-top level, and the data home inside the repo)`; the shim only computes those
-paths and never opens them) and `overwrite` (default false); without `save_to`, files over 64 KB (65536 bytes) are
+top level, and the data home inside the repo)`; the store check compares
+names case-insensitively, as a case-insensitive APFS volume compares them, so
+a case variant of the data home inside the repo is refused too; the shim only
+computes those paths and never opens them) and `overwrite` (default false); without `save_to`, files over 64 KB (65536 bytes) are
 refused inline. `overwrite` replaces an
 existing file's content and drops its execute, setuid, setgid and sticky bits
 (its mode is masked with 0o644), while new files get the usual mode. It
