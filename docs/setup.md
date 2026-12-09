@@ -25,11 +25,21 @@ uv puts the command in `~/.local/bin`. If your shell can't find it, run
 
 Start the server by hand to try it. It serves MCP at `/mcp` on
 `127.0.0.1:7311` by default, binds to loopback only, and keeps its store in
-`~/PostOffice` (or `$POSTOFFICE_HOME`):
+the data home: `$POSTOFFICE_HOME` if set, else `<checkout>/data` (the
+editable install from section 1 runs from the checkout), else the
+`PostOffice` folder in your home directory for an install that is not a
+checkout. `postoffice home` prints the one in
+use:
 
 ```bash
+postoffice home
 postoffice serve
 ```
+
+`<checkout>/data` holds the live store, the files handed over, the postal
+rules and the logs. It is git-ignored: never stage or commit it, and never
+run `git clean -x` or `git clean -X` (or `git stash --all`) in the checkout,
+because they delete or move away ignored files, the live store included.
 
 From another terminal, check that it answers:
 
@@ -43,8 +53,9 @@ The answer is `{"ok": true}`.
 
 To keep the server running, install a LaunchAgent yourself. This example
 starts `postoffice serve` at login and restarts it if it exits. Replace
-`<you>` with your user name in every path, then save it as
-`~/Library/LaunchAgents/postoffice.plist`:
+`<you>` with your user name and `<checkout>` with the absolute path of your
+checkout in every path (launchd needs absolute paths: no `~` or variables),
+then save it as `~/Library/LaunchAgents/postoffice.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -62,9 +73,9 @@ starts `postoffice serve` at login and restarts it if it exits. Replace
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/Users/<you>/PostOffice/serve.log</string>
+  <string><checkout>/data/serve.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/<you>/PostOffice/serve.log</string>
+  <string><checkout>/data/serve.log</string>
 </dict>
 </plist>
 ```
@@ -74,13 +85,57 @@ the file without it. launchd doesn't create the log's directory, so make
 sure it exists, then check and load the file:
 
 ```bash
-mkdir -p ~/PostOffice
+mkdir -m 700 -p <checkout>/data
 plutil -lint ~/Library/LaunchAgents/postoffice.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/postoffice.plist
 curl http://127.0.0.1:7311/healthz
 ```
 
 To stop it, run `launchctl bootout gui/$(id -u)/postoffice`.
+
+### Move the store into the checkout
+
+Before the data home moved into the checkout, the store lived in
+`~/PostOffice`. After a pull that brings the move, every command that opens
+the store (`postoffice admin`, `serve`, `window`, `glance` and `postoffice
+postmaster`) refuses, and creates nothing, while `<checkout>/data` has no
+store and `~/PostOffice` still has one:
+
+```text
+postoffice: the store is still in /Users/<you>/PostOffice, but the data home is now <checkout>/data: move it as docs/setup.md describes, or set POSTOFFICE_HOME=/Users/<you>/PostOffice
+```
+
+A LaunchAgent that restarts in that state keeps failing until the store is
+moved. To keep a service on the old store until then, give it
+`POSTOFFICE_HOME=/Users/<you>/PostOffice` in its `EnvironmentVariables`.
+Move the store once, in this order:
+
+1. Stop everything that uses the store: the server, the tunnel listener,
+   the relays and the desk tile with `launchctl bootout` for each of their
+   LaunchAgents (for example `launchctl bootout gui/$(id -u)/postoffice`),
+   and the window with `<checkout>/scripts/window-stop.sh`.
+2. Update the checkout (`git pull` in `<checkout>`).
+3. Make the new folder private and move everything into it with `mv`: the
+   store with its `-wal` and `-shm` files, `blobs/`, `postal-rules.md`, the
+   logs and `window.pid`:
+
+   ```bash
+   mkdir -m 700 <checkout>/data
+   mv ~/PostOffice/* <checkout>/data/
+   ```
+
+4. Check the modes: the folder 0700, `postoffice.db` and `postal-rules.md`
+   0600 (`ls -la <checkout>/data`; fix them with `chmod 700` and `chmod 600`).
+5. Edit every LaunchAgent in `~/Library/LaunchAgents` whose
+   `StandardOutPath` or `StandardErrorPath` points into `~/PostOffice`, so
+   it names `<checkout>/data/...` with the full absolute path.
+6. Start everything again with `launchctl bootstrap gui/$(id -u) <plist>`
+   for each LaunchAgent; the desk tile starts the window.
+7. Check: `postoffice home` prints `<checkout>/data`, a letter sent from one
+   box reaches another, and the logs grow in `<checkout>/data`, not in
+   `~/PostOffice`.
+8. A day later, once nothing has written to it, remove the empty
+   `~/PostOffice` with `rmdir ~/PostOffice`.
 
 ### Turn on the postmaster
 
@@ -90,8 +145,8 @@ home and a model served by Ollama on this machine. Copy the starter rules
 and make them private:
 
 ```bash
-cp docs/postal-rules.example.md ~/PostOffice/postal-rules.md
-chmod 600 ~/PostOffice/postal-rules.md
+cp docs/postal-rules.example.md <checkout>/data/postal-rules.md
+chmod 600 <checkout>/data/postal-rules.md
 ```
 
 Then give `postoffice serve` the model's URL and name by adding an
@@ -194,7 +249,7 @@ one:
 
 ```bash
 launchctl bootout gui/$(id -u)/postoffice
-sqlite3 ~/PostOffice/postoffice.db "DELETE FROM settings WHERE key = 'pin_hash'"
+sqlite3 <checkout>/data/postoffice.db "DELETE FROM settings WHERE key = 'pin_hash'"
 postoffice admin set-pin
 ```
 
@@ -305,7 +360,7 @@ anything.
 4. Edit the rules that fire too often or too seldom:
 
    ```bash
-   nano ~/PostOffice/postal-rules.md
+   nano <checkout>/data/postal-rules.md
    ```
 
 5. Let mail come in, then run `postoffice postmaster stats` again and compare
@@ -686,9 +741,9 @@ path, then save this as `~/Library/LaunchAgents/postoffice-relay-grok.plist`:
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>/Users/<you>/PostOffice/relay-grok.log</string>
+  <string><checkout>/data/relay-grok.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/<you>/PostOffice/relay-grok.log</string>
+  <string><checkout>/data/relay-grok.log</string>
 </dict>
 </plist>
 ```
@@ -753,12 +808,15 @@ start it when you want it and stop it when you're done, or let the desk tile
 <checkout>/scripts/window-stop.sh
 ```
 
+Both scripts ask `postoffice home` for the data home, so they follow
+`$POSTOFFICE_HOME` and the checkout as the post office does; when that
+command can't be found or fails, they print one line and stop.
 `window-start.sh` checks the store and the server first. It restarts a
 window that is already running, then opens the new launch link in your
 browser. The launch key lives only in the window's memory: the script never
 prints the key or leaves it on disk, and a restart ends any open browser
 session. `window-stop.sh` stops the window and leaves the server running.
-The window logs to `~/PostOffice/window.log`. To start and stop the window
+The window logs to `<checkout>/data/window.log`. To start and stop the window
 by double-click, put a `.command` file that calls the script on your Desktop.
 `postoffice glance` prints the in-line, flagged and to-sign counts as one
 JSON line without opening the window.
@@ -798,7 +856,9 @@ pulling changes: it replaces the app and the agent cleanly.
 The tile shows three counts, `In line`, `Flagged` and `To sign`, with a red
 light by each one above 0, or `All clear` when all three are 0. It shows
 `No post office` when there is no store yet and `Can't read the post office`
-for any other failure. A footer under them says `Window stopped` while the
+for any other failure, including when `postoffice home` gives it no data
+home. The tile asks `postoffice home` where the data home is and watches it
+for changes. A footer under them says `Window stopped` while the
 window is down (the tile restarts it, waiting 1 second at first and up to 60)
 or `Window running elsewhere` when another window holds port 7312. Drag the
 tile to move it; it remembers its place.
@@ -855,7 +915,7 @@ current checkout.
 
 **Check the server.** `curl http://127.0.0.1:7311/healthz` returns
 `{"ok": true}` when the server runs. With the LaunchAgent, its log is
-`/Users/<you>/PostOffice/serve.log`.
+`<checkout>/data/serve.log`.
 
 **Check the hook.** Run it by hand in a repo:
 

@@ -34,8 +34,44 @@ No env files are needed yet.
 
 ## Data home
 
-The store lives in the data home: `$POSTOFFICE_HOME` if set, otherwise
-`~/PostOffice`. It holds `postoffice.db` and `blobs/`, the files handed
+The store lives in the data home, which `config.data_home()` alone decides:
+`$POSTOFFICE_HOME` when it is set and not empty; otherwise `<root>/data`
+when the package runs from a checkout (its folder is `<root>/src/postoffice`
+and `<root>` holds `pyproject.toml` and `.git`, a folder or a worktree's
+file; `config.checkout_root` checks the layout and runs no git), which is
+true of the editable install, `uv sync` and a job worktree; otherwise, for
+any other install such as a wheel, `~/PostOffice`. Resolving it creates,
+opens and runs nothing. `postoffice home` prints it with a newline and exits
+0, opening no store, creating nothing and writing no audit row; it takes no
+options. `scripts/window-start.sh` and `scripts/window-stop.sh` (which find
+the command through `scripts/postoffice-home.sh` and print one line and exit
+1 when it is missing, fails or prints nothing) and the desk tile get the
+path from `postoffice home` and never hard-code it.
+
+Every command that opens the store resolves it with `config.store_home()`
+(`db.connect` with no home, `postmaster.screen`'s default, `serve`, `window`,
+`glance`, every `admin` command and `postmaster check|log|review|stats`).
+It refuses with `config.StrandedStore` while `$POSTOFFICE_HOME` is unset or
+empty, the default is the checkout's `data/`, `<root>/data/postoffice.db`
+is not a file and the legacy `~/PostOffice/postoffice.db` is, so a pull
+never quietly starts an empty store. `cli.main` prints `postoffice: the
+store is still in <legacy>, but the data home is now <new>: move it as
+docs/setup.md describes, or set POSTOFFICE_HOME=<legacy>` on stderr,
+nothing on stdout, exits 1 and creates nothing in either folder; `serve`
+refuses before the app is built and `window` after its host and server URL
+checks. `postoffice home`, `shim`, `hook`, `mail`, `relay` and `setup` never
+refuse. The move itself is "Move the store into the checkout" in
+`docs/setup.md`.
+
+`/data/` is git-ignored (anchored to the root, so it covers a worktree's own
+`data/` too) and is never staged or committed; `.claude/settings.json`
+denies agents `Read`, `Edit` and `Write` on `**/data/**`, ruff excludes
+`./data`, and mypy and pytest never reach it. Because the live store is an
+ignored folder in the main checkout, `git clean -x` or `git clean -X` there
+deletes it and `git stash --all` moves it away: never run them in the main
+checkout.
+
+The data home holds `postoffice.db` and `blobs/`, the files handed
 over with `put_file`: one file per blob, named by the sha256 of its content.
 `blobs.put` makes `blobs/` 0700 and each blob file 0600. A filesystem
 error in the blob store reaches the caller only as `file store unavailable`,
@@ -316,7 +352,8 @@ window sends only to a post office server on this machine (127.0.0.1, ::1 or
 localhost)` (`<no host>` when the URL has none or cannot be parsed); nothing
 starts and nothing is written.
 
-It refuses to start when the data home has no `postoffice.db`, printing
+After those checks it refuses a stranded store (see Data home), then refuses
+to start when the data home has no `postoffice.db`, printing
 `No post office store at <home>. Run postoffice serve or postoffice admin first.`
 and creating nothing. At start it prints one line, `Post office window:
 http://<host>:<port>/?key=<key>`, with an IPv6 host in brackets, and writes
@@ -700,7 +737,8 @@ counts match the window's. It opens the store only through the window's
 `mode=ro` helper and writes nothing: no audit row, no mode change. It needs
 no token, Keychain item or server, and prints no mail content. With no
 `postoffice.db` in the data home it prints `postoffice: no post office store
-at <home>` on stderr, nothing on stdout, exits 1 and creates nothing.
+at <home>` on stderr, nothing on stdout, exits 1 and creates nothing. A
+stranded store (see Data home) is refused first, with that refusal's text.
 
 ## Shim
 
@@ -1425,8 +1463,8 @@ clear` when all three are 0, `No post office` when glance exits 1 with
 `postoffice: no post office store at`, and `Can't read the post office` for
 any other failure (earlier counts are never shown after one). A watcher
 that fails to start shows `Can't read the post office` whatever glance
-reports, until a later start attempt at launch or on wake finds the data
-home missing or starts the watcher. Nothing else:
+reports, until a later start attempt at launch or on wake, after a home
+lookup that gave a path, finds the data home missing or starts the watcher. Nothing else:
 no mail content, menus or dialogs, and nothing drawn as a button. The tile
 itself is one accessibility element with the button role, labelled `Post
 office`, whose value is the shown state as text (the three rows as `In line
@@ -1439,7 +1477,14 @@ stopped. The counts come only from
 `postoffice glance`: the binary is `$POSTOFFICE_BIN`, else
 `~/.local/bin/postoffice`, run with the one argument `glance`, its own
 environment, no shell and a 10-second limit, off the main thread. The data
-home is `$POSTOFFICE_HOME`, else `~/PostOffice`. It refreshes at launch, on
+home comes only from the same binary's `postoffice home` (`HomeLookup`,
+with GlanceRunner's process rules and the one argument `home`), run off the
+main thread at launch and again on wake while no home is known; its answer
+counts only on exit 0 with stdout that, minus one trailing newline, is a
+non-empty absolute path with no newline or NUL, and is then kept for the
+life of the process. A failed lookup counts as a failed watcher start, so
+the tile shows `Can't read the post office` at once; it never guesses a
+path. It refreshes at launch, on
 wake and on FSEvents file events in the data home for `postoffice.db` or
 `postoffice.db-wal` only (`-shm` changes on a read-only open, so it would
 let glance trigger itself), throttled to one run a second: a change runs
