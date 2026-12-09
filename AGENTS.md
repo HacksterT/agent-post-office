@@ -799,8 +799,14 @@ comes first.
 the repo and outside any `.git` directory, at any depth, and refused, with or
 without `overwrite`, for agent and tool configuration files: `.mcp.json`,
 `.husky/` and `.github/workflows/` at the top level, and `.envrc`,
-`.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth) and `overwrite`
-(default false); without `save_to`, files over 64 KB (65536 bytes) are
+`.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth, and for the post
+office's store: `data/` at the top level, whatever the data home is, and,
+after symlinks are resolved, any path inside the real data home or the real
+legacy `PostOffice` folder in the home directory when that folder lies
+inside the repo, refused with `save_to
+<path> is refused: the post office's data home is protected (data/ at the
+top level, and the data home inside the repo)`; the shim only computes those
+paths and never opens them) and `overwrite` (default false); without `save_to`, files over 64 KB (65536 bytes) are
 refused inline. `overwrite` replaces an
 existing file's content and drops its execute, setuid, setgid and sticky bits
 (its mode is masked with 0o644), while new files get the usual mode. It
@@ -919,7 +925,8 @@ stdin with `--file -`, as UTF-8; no option or argument takes body text.
 Without `--save-to`, `get-file` refuses a file over 65536 bytes inline;
 `--save-to` and `--overwrite` follow the shim's `save_to` rules (path
 relative to the repo top level, confined to the repo, outside `.git`,
-configuration files refused, `--overwrite` to replace a file), checked
+configuration files and the post office's store refused, `--overwrite` to
+replace a file), checked
 before the call and written after it, printing `{"saved_to", "size_bytes"}`.
 
 Output is one JSON object on one line of stdout, with non-ASCII and control
