@@ -1006,6 +1006,41 @@ absolute path, can't start, exits non-zero or times out prints `postoffice
 relay: alert failed` instead; nothing retries and relaying goes on. With
 the variable unset or empty nothing is run or printed.
 
+The relay also raises one `relay_down` alert (`message_id`, `sender`,
+`kind` and `repo` null, `recipients` `[<the relay's box>]`, `rules` `[]`)
+when it can't wake its agent: after printing a start-up refusal, after
+printing a stream refusal, and on each 401 from `/events`. A start-up or
+stream refusal delivers it synchronously through a one-shot alerter with the
+same failure line and withheld `POSTOFFICE_TOKEN`, then exits 2 as before; a
+401 hands it to the relay's running alerter (5-minute collapse) while the
+relay keeps retrying with its usual backoff. Other non-200 answers and an
+unreachable server alert nothing. `shim.follow_events` reports each 401
+through its `on_unauthorized` callback, which only the relay passes. So that
+launchd's restarts don't alert every minute, the relay remembers the failure
+it last alerted for in the marker `~/.config/postoffice/<box>.relay-down`:
+one fixed id and a newline, `troy_box`, `other_server`,
+`server_off_machine`, `secret_unusable`, `secret_shape`, `secret_url`,
+`no_token`, `stream_troy`, `stream_no_box` or `token_refused`. With
+`$POSTOFFICE_ALERT_COMMAND` unset or empty nothing is run and no folder or
+marker is opened, created, read, written or deleted. Otherwise a box that is
+not a valid box id, or no home folder, raises no alert; the folder is opened
+without following a symlink and must be owned by the user and not writable by
+group or other (a missing one is created at 0700 with its parents; an
+existing one is never chmodded); the marker is read relative to it without
+following a symlink and without blocking, and must be a regular file owned by
+the user with no group or other bits, at most 64 bytes, strict UTF-8. A
+folder or marker that fails a check raises no alert and writes nothing. A
+marker whose first line is the failure's id raises no alert; any other
+content, or none, is replaced by the id at mode 0600 through a temporary file
+in the folder and `os.replace`, and only then is the alert delivered (a
+failed write raises none). A failed command prints `postoffice relay: alert
+failed` and leaves the refusal line, the exit code and the marker as they
+are. When a stream opens with 200 and is accepted (`connected`), the relay
+deletes the marker if the command is set and the folder passes its checks,
+so the next failure alerts again; a refused 200 stream never deletes it. The
+marker holds only the id, never the token, the webhook url or key, the secret
+file path or the server URL.
+
 Stdout stays empty. Stderr gets one fixed line per state change:
 `postoffice relay: connected` when a stream opens with 200,
 `postoffice relay: stream lost` when an opened stream ends or fails (failed
@@ -1340,13 +1375,13 @@ no audit row included.
 ### Alerts
 
 `src/postoffice/alerts.py` alerts the owner outside the window. An alert has
-an `event` (`flagged`, `certified`, `pin_lockout` or `wake_dropped`; any
-other is a `ValueError`) and headers only: message id, sender, recipients (sorted,
+an `event` (`flagged`, `certified`, `pin_lockout`, `wake_dropped` or
+`relay_down`; any other is a `ValueError`) and headers only: message id, sender, recipients (sorted,
 `box` or `box@repo`), kind, repo and rule ids, read by `letter_event` from
 the letter's headers, never its summary, parts or files. `flagged` has the
 screening worker as its caller, `certified` the held send (`screener.certify`),
-`pin_lockout` `pin.verify` and `wake_dropped` `postoffice relay` (see Relay),
-whose own alerter has no home and a failure callback in place of the store,
+`pin_lockout` `pin.verify`, and `wake_dropped` and `relay_down` `postoffice
+relay` (see Relay), whose own alerter has no home and a failure callback in place of the store,
 so it writes no `postmaster_alert` or `postmaster_alert_failed` row. `record_alert(conn, alert)` writes one
 `postmaster_alert` audit row with no box and the alert's message id in the
 caller's transaction (detail `rules=<ids>` for `flagged`, `event=<event>
@@ -1407,8 +1442,10 @@ is read and before any request. The text is
 `Post office: <flagged|Certified|PIN locked|wake dropped> <message_id> from <sender> to
 <recipients> kind <kind> repo <repo> rules <ids>` (`none` for a null field
 or an empty list), plus `Open the post office window and enter your PIN to
-release it.` for `certified` and `<count> alerts since the last message;
-this is the latest.` for a `count` over 1. It exits 0 only when the API
+release it.` for `certified`; a `relay_down` alert is instead `Post office:
+relay down for <recipients>. Its agent is not being woken; see the relay's
+log.`. Either gets `<count> alerts since the last message; this is the
+latest.` for a `count` over 1. It exits 0 only when the API
 answers 200 with `"ok": true`; invalid JSON, an unknown event, or a missing
 env file or key exits 1 before any request. It prints nothing on stdout and
 at most one fixed line on stderr, and never polls or sets a webhook.
