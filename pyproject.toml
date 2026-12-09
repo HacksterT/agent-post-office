@@ -41,4 +41,4 @@ disallow_incomplete_defs = false
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-exclude = [".worktrees"]
+extend-exclude = [".worktrees", "./data"]

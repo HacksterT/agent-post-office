@@ -2,6 +2,9 @@
 /factory/jobs/
 /.worktrees/
 
+# The data home of a checkout: the live store, blobs, postal rules and logs
+/data/
+
 # Secrets and local config
 .env
 .env.*
