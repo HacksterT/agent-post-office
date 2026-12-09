@@ -3,7 +3,10 @@
     "deny": [
       "Read(**/.env)",
       "Edit(**/.env)",
-      "Write(**/.env)"
+      "Write(**/.env)",
+      "Read(**/data/**)",
+      "Edit(**/data/**)",
+      "Write(**/data/**)"
     ],
     "allow": [
       "Bash(uv export:*)",

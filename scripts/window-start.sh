@@ -13,7 +13,13 @@
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-DATA_HOME="${POSTOFFICE_HOME:-$HOME/PostOffice}"
+# shellcheck source=scripts/postoffice-home.sh
+. "$REPO/scripts/postoffice-home.sh"
+DATA_HOME="$("${PO[@]}" home 2>/dev/null)" || DATA_HOME=""
+if [ -z "$DATA_HOME" ]; then
+    echo "❌ Cannot find the data home: postoffice home failed."
+    exit 1
+fi
 PORT="${POSTOFFICE_WINDOW_PORT:-7312}"
 SERVER="${POSTOFFICE_URL:-http://127.0.0.1:7311/mcp}"
 LOG="$DATA_HOME/window.log"
@@ -22,17 +28,6 @@ PIDFILE="$DATA_HOME/window.pid"
 if [ ! -f "$DATA_HOME/postoffice.db" ]; then
     echo "❌ No post office store at $DATA_HOME."
     echo "   Run postoffice serve or postoffice admin first (see docs/setup.md)."
-    exit 1
-fi
-
-if command -v postoffice >/dev/null 2>&1; then
-    PO=(postoffice)
-elif [ -x "$HOME/.local/bin/postoffice" ]; then
-    PO=("$HOME/.local/bin/postoffice")
-elif command -v uv >/dev/null 2>&1; then
-    PO=(uv --directory "$REPO" run --quiet postoffice)
-else
-    echo "❌ Cannot find postoffice or uv. Install with: uv tool install --editable $REPO"
     exit 1
 fi
 

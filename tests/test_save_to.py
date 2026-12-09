@@ -298,6 +298,77 @@ def test_ordinary_paths_next_to_protected_ones_save(repo):
         assert save(repo, save_to, b"saved").read_bytes() == b"saved"
 
 
+STORE_FILES = ("postal-rules.md", "postoffice.db", "window.pid", "blobs/abc")
+
+
+def fill_store(home: Path) -> None:
+    (home / "blobs").mkdir(parents=True)
+    for name in STORE_FILES:
+        (home / name).write_bytes(b"live\n")
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("name", STORE_FILES)
+def test_top_level_data_is_refused(repo, overwrite, name):
+    fill_store(repo / "data")
+    before = snapshot(repo)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, f"data/{name}", b"mailed", overwrite=overwrite)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, f"DATA/{name}", b"mailed", overwrite=overwrite)
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize("name", [*STORE_FILES, "new.md"])
+def test_a_data_home_inside_the_repo_is_refused(repo, monkeypatch, overwrite, name):
+    home = repo / "store"
+    fill_store(home)
+    monkeypatch.setenv("POSTOFFICE_HOME", str(home))
+    before = snapshot(repo)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, f"store/{name}", b"mailed", overwrite=overwrite)
+    assert snapshot(repo) == before
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_a_symlink_into_the_data_home_is_refused(repo, monkeypatch, overwrite):
+    home = repo / "store"
+    fill_store(home)
+    monkeypatch.setenv("POSTOFFICE_HOME", str(home))
+    (repo / "docs" / "link").symlink_to(home)
+    before = snapshot(repo)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, "docs/link/postal-rules.md", b"mailed", overwrite=overwrite)
+    assert snapshot(repo) == before
+
+
+def test_home_postoffice_inside_the_repo_is_refused(repo, tmp_path, monkeypatch):
+    # A home folder that is itself a git repo holds ~/PostOffice.
+    monkeypatch.setenv("HOME", str(repo))
+    monkeypatch.setenv("POSTOFFICE_HOME", str(tmp_path / "elsewhere"))
+    fill_store(repo / "PostOffice")
+    before = snapshot(repo)
+    with pytest.raises(SaveError, match="data home is protected"):
+        save(repo, "PostOffice/postal-rules.md", b"mailed", overwrite=True)
+    assert snapshot(repo) == before
+
+
+def test_paths_next_to_the_store_save(repo, monkeypatch):
+    monkeypatch.setenv("POSTOFFICE_HOME", str(repo / "store"))
+    (repo / "docs" / "data").mkdir()
+    (repo / "store2").mkdir()
+    for save_to in ("docs/data/x.md", "store2/x.md", "data.md", "docs/store.md"):
+        assert save(repo, save_to, b"saved").read_bytes() == b"saved"
+
+
+def test_a_repo_inside_the_data_home_saves(tmp_path):
+    # The tests' own layout: POSTOFFICE_HOME is tmp_path and the repo is in it.
+    repo = tmp_path / "inner"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    assert save(repo, "x.md", b"saved").read_bytes() == b"saved"
+
+
 def test_get_file_description_lists_the_protected_paths():
     (get_file,) = [tool for tool in fallback_tools() if tool.name == "get_file"]
     assert get_file.description is not None
@@ -316,6 +387,9 @@ def test_get_file_description_lists_the_protected_paths():
         description
     )
     assert "`.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth" in (
+        description
+    )
+    assert "`data/` at the top level, and the data home when it lies inside" in (
         description
     )
 

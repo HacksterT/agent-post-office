@@ -15,16 +15,10 @@ import Testing
                 == "/h/.local/bin/postoffice")
     }
 
-    @Test func postofficeHomeWins() {
+    @Test func postofficeHomeDoesNotChooseTheBinary() {
+        // The data home comes from `postoffice home`, never from TilePaths.
         let paths = TilePaths(environment: ["HOME": "/h", "POSTOFFICE_HOME": "/data/po"])
-        #expect(paths.dataHome == "/data/po")
-    }
-
-    @Test func unsetOrEmptyHomeGivesPostOfficeInHome() {
-        #expect(TilePaths(environment: ["HOME": "/h"]).dataHome == "/h/PostOffice")
-        #expect(
-            TilePaths(environment: ["HOME": "/h", "POSTOFFICE_HOME": ""]).dataHome
-                == "/h/PostOffice")
+        #expect(paths == TilePaths(environment: ["HOME": "/h"]))
     }
 }
 

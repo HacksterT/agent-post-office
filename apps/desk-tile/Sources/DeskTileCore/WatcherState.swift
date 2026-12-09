@@ -4,12 +4,14 @@ public enum WatcherStart: Equatable, Sendable {
     case dataHomeMissing
     case alreadyRunning
     case started
+    /// The watcher could not start, or `postoffice home` gave no data home.
     case failed
 }
 
 /// Whether the latest watcher start attempt failed. A failure shows
 /// `Can't read the post office` whatever glance reports, until a later
-/// attempt (at launch or on wake) ends any other way.
+/// attempt (at launch or on wake, after a home lookup that gave a path) ends
+/// any other way.
 public struct WatcherState: Equatable, Sendable {
     public private(set) var failed = false
 

@@ -71,7 +71,7 @@ from mcp.types import (
     ToolAnnotations,
 )
 
-from postoffice import events, ids, mail, server, token
+from postoffice import config, events, ids, mail, server, token
 
 DEFAULT_URL = "http://127.0.0.1:7311/mcp"
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
@@ -115,7 +115,9 @@ SAVE_TO_DOC = (
     " is replaced only with `overwrite: true`. Agent and tool configuration files are refused, with"
     " or without `overwrite`: `.mcp.json`, `.husky/` and `.github/workflows/`"
     " at the top level, and `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md`"
-    f" at any depth. Without `save_to`, files over {INLINE_MAX_BYTES}"
+    " at any depth. The post office's own store is refused too: `data/` at the"
+    " top level, and the data home when it lies inside the repo."
+    f" Without `save_to`, files over {INLINE_MAX_BYTES}"
     " bytes are not returned inline: fetch them with `save_to`."
 )
 PROTECTED_DIRS = ((".husky",), (".github", "workflows"))
@@ -126,6 +128,7 @@ PROTECTED_LIST = (
     ".mcp.json, .husky/ and .github/workflows/ at the top level;"
     " .envrc, .claude/, CLAUDE.md and AGENTS.md at any depth"
 )
+STORE_DIRS = ("data",)
 ELICIT_MESSAGE = "Which repo is this task for?"
 CANCELLED = "send cancelled: no repo chosen"
 CHANNEL_METHOD = "notifications/claude/channel"
@@ -298,6 +301,27 @@ def is_protected(relative: str) -> bool:
     return parts[-1] in PROTECTED_NAMES
 
 
+def in_store(root: str, target: str, relative: str) -> bool:
+    """Whether a checked `save_to` would write into the post office's store.
+
+    That is `data/` at the top level (a checkout's data home, whatever this
+    process resolves), or any path inside the real data home or the real
+    `~/PostOffice` when that folder lies inside the repo top level `root`.
+    The folders' paths are only computed: neither is opened or read.
+    """
+    if folded_parts(relative)[0] in STORE_DIRS:
+        return True
+    homes = [config.data_home()]
+    with contextlib.suppress(RuntimeError):
+        homes.append(config.legacy_home())
+    for home in map(os.path.realpath, homes):
+        if os.path.commonpath([root, home]) == root and (
+            os.path.commonpath([home, target]) == home
+        ):
+            return True
+    return False
+
+
 def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> SaveTarget:
     """Return where `save_to` writes, or raise SaveError.
 
@@ -306,7 +330,8 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> SaveTarge
     nor `save_to` as given may have a `.git` component at any depth; it must
     lie outside the protected agent and tool configuration files
     (`.mcp.json`, `.husky/` and `.github/workflows/` at the top level;
-    `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth), its parent
+    `.envrc`, `.claude/`, `CLAUDE.md` and `AGENTS.md` at any depth) and
+    outside the post office's store (`in_store`), its parent
     directory must exist, it must not be a directory, and it must not exist
     unless `overwrite` is true. The result holds the real top level and the
     checked path relative to it, taken from the real path, not `save_to`.
@@ -328,6 +353,11 @@ def resolve_save_to(top: str | None, save_to: str, overwrite: bool) -> SaveTarge
         raise SaveError(
             f"save_to {save_to} is refused: agent and tool configuration files"
             f" are protected ({PROTECTED_LIST})"
+        )
+    if in_store(root, target, relative):
+        raise SaveError(
+            f"save_to {save_to} is refused: the post office's data home is"
+            " protected (data/ at the top level, and the data home inside the repo)"
         )
     if not os.path.isdir(os.path.dirname(target)):
         raise SaveError(f"save_to {save_to}: parent directory doesn't exist")

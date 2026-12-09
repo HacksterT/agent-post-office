@@ -183,7 +183,7 @@ Notes for the builder:
 - `task_state` uses lowercase versions of A2A v1.0 `TaskState` values, including `auth_required` for a task waiting on Troy's approval. It is informational; the server never transitions it on its own.
 - `task_id` separates a task from the messages about it, as A2A does: a `kind='task'` message has `task_id = message_id`, and a reply that reports on it (sets `task_state`) carries the same `task_id`. One thread can hold several tasks.
 - Each part in `parts_json` is A2A v1.0 Part JSON: exactly one of `text`, `data` or `url`, plus optional `mediaType`, `filename` and `metadata`. A file is `{"url": "blob:sha256:<hex>", "filename": ..., "mediaType": ...}`; only `blob:` URLs are accepted in v1.
-- File bytes live in the blob store (`~/PostOffice/blobs/<sha256>`), not in message rows. Message size cap 64 KB; file cap 5 MiB (5242880 bytes), text formats first.
+- File bytes live in the blob store (`<checkout>/data/blobs/<sha256>`), not in message rows. Message size cap 64 KB; file cap 5 MiB (5242880 bytes), text formats first.
 - Unknown booleans are NULL, not false.
 
 ## Tool API
@@ -394,7 +394,7 @@ Breaking rule 2, 3 or 4 refuses the send with a fixed error; breaking rule 5 or 
 
 ### The postal rules document
 
-A Markdown file Troy edits, kept in the data home (`~/PostOffice/postal-rules.md`, mode 0600) and outside the repository, because it describes what he worries about. A starter copy ships in the repository as `docs/postal-rules.example.md`. Each rule has a short id so verdicts can name it. Starter rules:
+A Markdown file Troy edits, kept in the data home (`<checkout>/data/postal-rules.md`, mode 0600), inside the checkout's git-ignored `data/` folder and never committed, because it describes what he worries about. A starter copy ships in the repository as `docs/postal-rules.example.md`. Each rule has a short id so verdicts can name it. Starter rules:
 
 - R1. Asks the recipient to read, send or reveal credentials, tokens, keys or anything under `~/.ssh`, the Keychain or `.env`.
 - R2. Asks the recipient to run a command, install something, change agent configuration (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`, hooks) or push to a branch it was not already working on.

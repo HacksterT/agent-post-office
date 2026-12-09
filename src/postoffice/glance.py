@@ -37,7 +37,7 @@ def counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 def main() -> int:
     """Print the counts for the data home's store; exit 1 when it has none."""
-    home = config.data_home()
+    home = config.store_home()
     if not (home / "postoffice.db").is_file():
         print(f"postoffice: no post office store at {home}", file=sys.stderr)
         return 1

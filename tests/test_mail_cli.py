@@ -150,7 +150,7 @@ def test_help_lists_the_subcommands():
         [POSTOFFICE, "--help"], capture_output=True, text=True, check=False
     )
     assert (
-        "{admin,serve,window,glance,shim,hook,setup,mail,postmaster,relay}"
+        "{admin,serve,window,glance,home,shim,hook,setup,mail,postmaster,relay}"
         in top.stdout
     )
 
@@ -485,6 +485,35 @@ async def test_get_file_save_to_refused(url, repo_a, wired, save_to, words):
     before = snapshot(repo_a.parent)
     run = run_mail(wired, repo_a, "get-file", blob_id, "--save-to", save_to)
     assert words in refused(run)["error"]
+    assert snapshot(repo_a.parent) == before
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize(
+    "save_to",
+    [
+        "data/postal-rules.md",
+        "data/postoffice.db",
+        "data/window.pid",
+        "store/postal-rules.md",
+        "docs/link/postal-rules.md",
+    ],
+)
+async def test_get_file_save_to_the_data_home_is_refused(
+    url, repo_a, wired, save_to, overwrite
+):
+    for home in (repo_a / "data", repo_a / "store"):
+        home.mkdir()
+        for name in ("postal-rules.md", "postoffice.db", "window.pid"):
+            (home / name).write_text("live\n")
+    (repo_a / "docs" / "link").symlink_to(repo_a / "store")
+    wired.env["POSTOFFICE_HOME"] = str(repo_a / "store")
+    blob_id = await deliver_file(url, "mailed rules\n")
+    before = snapshot(repo_a.parent)
+    flags = ["--overwrite"] if overwrite else []
+    run = run_mail(wired, repo_a, "get-file", blob_id, "--save-to", save_to, *flags)
+    assert "data home is protected" in refused(run)["error"]
     assert snapshot(repo_a.parent) == before
 
 

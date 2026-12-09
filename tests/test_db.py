@@ -639,14 +639,85 @@ def test_connect_without_argument_uses_postoffice_home(tmp_path):
     assert (tmp_path / "postoffice.db").is_file()
 
 
-def test_data_home_defaults_to_home_postoffice(monkeypatch):
+def make_checkout(root: Path, git: str | None = "folder") -> Path:
+    """Lay out `<root>/src/postoffice` with pyproject.toml and, unless None, .git."""
+    package = root / "src" / "postoffice"
+    package.mkdir(parents=True)
+    (root / "pyproject.toml").write_text("[project]\n")
+    if git == "folder":
+        (root / ".git").mkdir()
+    elif git == "file":
+        (root / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")
+    return package
+
+
+def test_checkout_root_with_a_git_folder(tmp_path):
+    assert config.checkout_root(make_checkout(tmp_path)) == tmp_path
+
+
+def test_checkout_root_with_a_git_file_as_in_a_worktree(tmp_path):
+    assert config.checkout_root(make_checkout(tmp_path, git="file")) == tmp_path
+
+
+def test_checkout_root_without_git_is_none(tmp_path):
+    assert config.checkout_root(make_checkout(tmp_path, git=None)) is None
+
+
+def test_checkout_root_without_pyproject_is_none(tmp_path):
+    package = make_checkout(tmp_path)
+    (tmp_path / "pyproject.toml").unlink()
+    assert config.checkout_root(package) is None
+
+
+def test_checkout_root_of_an_installed_package_is_none(tmp_path):
+    package = tmp_path / "lib" / "python3.12" / "site-packages" / "postoffice"
+    package.mkdir(parents=True)
+    # Even with both markers two levels up, site-packages is not a checkout.
+    (tmp_path / "lib" / "python3.12" / "pyproject.toml").write_text("")
+    (tmp_path / "lib" / "python3.12" / ".git").mkdir()
+    assert config.checkout_root(package) is None
+
+
+def test_checkout_root_creates_nothing(tmp_path):
+    package = make_checkout(tmp_path)
+    before = sorted(tmp_path.rglob("*"))
+    config.checkout_root(package)
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def test_data_home_in_a_checkout_is_its_data_folder(tmp_path, monkeypatch):
     monkeypatch.delenv("POSTOFFICE_HOME")
+    monkeypatch.setattr(config, "checkout_root", lambda package_dir: tmp_path)
+    assert config.data_home() == tmp_path / "data"
+    assert not (tmp_path / "data").exists()
+
+
+def test_postoffice_home_wins_over_the_checkout(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "checkout_root", lambda package_dir: tmp_path)
+    monkeypatch.setenv("POSTOFFICE_HOME", str(tmp_path / "elsewhere"))
+    assert config.data_home() == tmp_path / "elsewhere"
+
+
+def test_data_home_outside_a_checkout_is_home_postoffice(monkeypatch):
+    monkeypatch.delenv("POSTOFFICE_HOME")
+    monkeypatch.setattr(config, "checkout_root", lambda package_dir: None)
     assert config.data_home() == Path.home() / "PostOffice"
 
 
-def test_data_home_ignores_empty_variable(monkeypatch):
+def test_data_home_ignores_empty_variable(tmp_path, monkeypatch):
     monkeypatch.setenv("POSTOFFICE_HOME", "")
+    monkeypatch.setattr(config, "checkout_root", lambda package_dir: None)
     assert config.data_home() == Path.home() / "PostOffice"
+    monkeypatch.setattr(config, "checkout_root", lambda package_dir: tmp_path)
+    assert config.data_home() == tmp_path / "data"
+
+
+def test_data_home_of_this_checkout_is_its_data_folder(monkeypatch):
+    monkeypatch.delenv("POSTOFFICE_HOME")
+    data = Path(__file__).resolve().parent.parent / "data"
+    existed = data.exists()
+    assert config.data_home() == data
+    assert data.exists() == existed
 
 
 def test_utc_now_format():

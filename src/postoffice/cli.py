@@ -1,4 +1,4 @@
-"""The postoffice command line: `admin ...`, `serve`, `window`, `glance`, `shim`, `hook`, `setup`, `mail`, `postmaster`, `relay`.
+"""The postoffice command line: `admin ...`, `serve`, `window`, `glance`, `home`, `shim`, `hook`, `setup`, `mail`, `postmaster`, `relay`.
 
 Admin commands exist only here, never as MCP tools. Each successful command
 writes one audit row in the same transaction as its change; a refused command
@@ -556,7 +556,8 @@ def serve(args: argparse.Namespace) -> int:
     if public_host is not None and args.door != "tunnel":
         print("postoffice: --public-host is only for --door tunnel", file=sys.stderr)
         return 1
-    app = server.create_app(config.data_home(), door=args.door, public_host=public_host)
+    home = config.store_home()
+    app = server.create_app(home, door=args.door, public_host=public_host)
     uvicorn.run(app, host=host, port=args.port)
     return 0
 
@@ -576,7 +577,7 @@ def run_window(args: argparse.Namespace) -> int:
         return 1
     if not loopback_server(url):
         return 1
-    home = config.data_home()
+    home = config.store_home()
     if not (home / "postoffice.db").is_file():
         print(
             f"No post office store at {home}."
@@ -820,7 +821,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     groups = parser.add_subparsers(
         dest="group",
-        metavar="{admin,serve,window,glance,shim,hook,setup,mail,postmaster,relay}",
+        metavar="{admin,serve,window,glance,home,shim,hook,setup,mail,postmaster,relay}",
     )
     admin = groups.add_parser(
         "admin", help="local administration: tokens, boxes, repos and the release PIN"
@@ -1014,6 +1015,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="print the counts of what waits on Troy (in line, flagged, to sign)"
         " as one JSON line; writes nothing",
     )
+    groups.add_parser(
+        "home",
+        help="print the data home (POSTOFFICE_HOME, else the checkout's data/,"
+        " else ~/PostOffice); opens and creates nothing",
+    )
 
     cmd = groups.add_parser(
         "shim",
@@ -1118,6 +1124,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        return dispatch(parser, args)
+    except config.StrandedStore as exc:
+        print(f"postoffice: {exc}", file=sys.stderr)
+        return 1
+
+
+def dispatch(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Run the command `args` names; a stranded store reaches `main`."""
     if args.group is None:
         parser.print_help()
         return 0
@@ -1127,6 +1142,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_window(args)
     if args.group == "glance":
         return glance.main()
+    if args.group == "home":
+        print(config.data_home())
+        return 0
     if args.group == "shim":
         return run_shim(args)
     if args.group == "hook":
