@@ -45,7 +45,9 @@ def test_the_script_is_valid_shell():
 
 
 @pytest.mark.skipif(platform.system() != "Darwin", reason="the install needs macOS")
-def test_installing_twice_gives_the_same_app_and_one_agent(tmp_path, user_home):
+def test_installing_twice_gives_the_same_app_and_removes_the_old_agent(
+    tmp_path, user_home
+):
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     write_executable(stubs / "swift", SWIFT_STUB)
@@ -60,7 +62,14 @@ def test_installing_twice_gives_the_same_app_and_one_agent(tmp_path, user_home):
         "DESK_TILE_TEST_BIN": str(bin_folder),
         "DESK_TILE_TEST_CALLS": str(calls),
     }
+    agents = user_home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    old_agent = agents / f"{LABEL}.plist"
+    old_agent.write_bytes(
+        plistlib.dumps({"Label": LABEL, "RunAtLoad": True, "KeepAlive": True})
+    )
 
+    app = user_home / "Applications" / "Desk Tile.app"
     snapshots = []
     for _ in range(2):
         result = subprocess.run(
@@ -74,8 +83,10 @@ def test_installing_twice_gives_the_same_app_and_one_agent(tmp_path, user_home):
         )
         assert result.returncode == 0, result.stdout + result.stderr
         assert result.stdout.strip().splitlines() == [
-            f"Desk tile installed: {user_home}/Applications/Desk Tile.app, loaded as {LABEL}"
+            f"Desk tile installed: {app}. Start it with scripts/window-start.sh."
         ]
+        assert not old_agent.exists()
+        assert list(agents.glob("*.plist")) == []
         snapshots.append(
             sorted(
                 (str(path.relative_to(user_home)), path.read_bytes())
@@ -84,8 +95,8 @@ def test_installing_twice_gives_the_same_app_and_one_agent(tmp_path, user_home):
             )
         )
     assert snapshots[0] == snapshots[1]
+    assert not (user_home / "Library" / "Logs").exists()
 
-    app = user_home / "Applications" / "Desk Tile.app"
     executable = app / "Contents" / "MacOS" / "desk-tile"
     assert executable.read_bytes() == b"#!/bin/sh\nexit 0\n"
     assert os.access(executable, os.X_OK)
@@ -99,21 +110,8 @@ def test_installing_twice_gives_the_same_app_and_one_agent(tmp_path, user_home):
         "LSUIElement": True,
     }
 
-    agent_path = user_home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
-    agent = plistlib.loads(agent_path.read_bytes())
-    log = f"{user_home}/Library/Logs/{LABEL}.log"
-    assert agent == {
-        "Label": LABEL,
-        "ProgramArguments": [str(executable)],
-        "RunAtLoad": True,
-        "KeepAlive": True,
-        "StandardOutPath": log,
-        "StandardErrorPath": log,
-    }
-    assert (user_home / "Library" / "Logs").is_dir()
-
     lint = subprocess.run(
-        ["plutil", "-lint", str(info_path), str(agent_path)],
+        ["plutil", "-lint", str(info_path)],
         check=False,
         capture_output=True,
         text=True,
@@ -122,7 +120,6 @@ def test_installing_twice_gives_the_same_app_and_one_agent(tmp_path, user_home):
 
     domain = f"gui/{os.getuid()}"
     recorded = calls.read_text().splitlines()
-    loads = [call for call in recorded if call.split()[0] in ("bootout", "bootstrap")]
-    one_install = [f"bootout {domain}/{LABEL}", f"bootstrap {domain} {agent_path}"]
-    assert loads == one_install * 2
-    assert {call.split()[0] for call in recorded} == {"bootout", "print", "bootstrap"}
+    unloads = [call for call in recorded if call.split()[0] != "print"]
+    assert unloads == [f"bootout {domain}/{LABEL}"] * 2
+    assert {call.split()[0] for call in recorded} == {"bootout", "print"}

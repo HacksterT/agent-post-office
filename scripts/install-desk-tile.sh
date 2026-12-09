@@ -1,7 +1,8 @@
 #!/bin/bash
-# Build the desk tile, wrap it in ~/Applications/Desk Tile.app and run it at
-# login with the postoffice-desk-tile LaunchAgent. Safe to run again: it
-# unloads the agent, replaces the app and the plist, and loads it once more.
+# Build the desk tile and wrap it in ~/Applications/Desk Tile.app. It never
+# starts the tile: scripts/window-start.sh does. The tile no longer runs at
+# login, so this unloads and deletes the postoffice-desk-tile LaunchAgent an
+# earlier install left. Safe to run again: it replaces the app each time.
 #
 # The tile starts its own postoffice window and keeps the launch link in
 # memory; this script never runs the window and never sees a launch key.
@@ -18,11 +19,6 @@ LABEL=postoffice-desk-tile
 DOMAIN="gui/$(id -u)"
 APP="$HOME/Applications/Desk Tile.app"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOG="$HOME/Library/Logs/$LABEL.log"
-
-xml() {
-    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
-}
 
 swift build -c release --package-path "$PACKAGE"
 BIN="$(swift build -c release --package-path "$PACKAGE" --show-bin-path)/desk-tile"
@@ -40,8 +36,9 @@ if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
     echo "install-desk-tile: $LABEL is still loaded after 10 seconds" >&2
     exit 1
 fi
+rm -f "$PLIST"
 
-mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+mkdir -p "$HOME/Applications"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$BIN" "$APP/Contents/MacOS/desk-tile"
@@ -65,32 +62,8 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
-cat > "$PLIST" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>$LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$(xml "$APP/Contents/MacOS/desk-tile")</string>
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>$(xml "$LOG")</string>
-  <key>StandardErrorPath</key>
-  <string>$(xml "$LOG")</string>
-</dict>
-</plist>
-EOF
-
-if ! lint="$(plutil -lint "$APP/Contents/Info.plist" "$PLIST")"; then
+if ! lint="$(plutil -lint "$APP/Contents/Info.plist")"; then
     echo "$lint" >&2
     exit 1
 fi
-launchctl bootstrap "$DOMAIN" "$PLIST"
-echo "Desk tile installed: $APP, loaded as $LABEL"
+echo "Desk tile installed: $APP. Start it with scripts/window-start.sh."
