@@ -5,7 +5,9 @@ import DeskTileCore
 /// lookup and watcher, the throttle and glance, and the window child. Glance
 /// runs at launch, on wake and after a change to `postoffice.db` or
 /// `postoffice.db-wal`; never on a schedule. The data home comes from
-/// `postoffice home`, asked at launch and on wake until it answers.
+/// `postoffice home`, asked at launch and on wake until it answers. An open
+/// request (`--open-window` or SIGUSR1) opens what a click would, once the
+/// window has something to open.
 @MainActor
 final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     /// Long enough for the child's SIGTERM, then its SIGKILL 5 seconds later.
@@ -24,6 +26,7 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private var lookingUpHome = false
     private var lastOutcome: GlanceOutcome?
     private var supervisor: WindowSupervisor?
+    private var openRequest = OpenRequest()
 
     func start() {
         let screens = NSScreen.screens
@@ -48,12 +51,16 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
 
         let supervisor = WindowSupervisor(
             launcher: ProcessWindowLauncher(binary: binary), scheduler: MainQueueScheduler(),
-            onChange: { [weak self] state in self?.view.footer = state.footer })
+            onChange: { [weak self] state in
+                guard let self else { return }
+                self.view.footer = state.footer
+                self.open(self.openRequest.stateChanged(to: state))
+            })
         self.supervisor = supervisor
         view.onClick = { [weak self] in
-            guard let target = self?.supervisor?.state.clickTarget else { return }
-            NSWorkspace.shared.open(target)
+            self?.open(self?.supervisor?.state.clickTarget)
         }
+        view.onQuit = { NSApplication.shared.terminate(nil) }
         supervisor.start()
 
         lookUpHome()
@@ -61,6 +68,17 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
             self, selector: #selector(didWake),
             name: NSWorkspace.didWakeNotification, object: nil)
         throttle?.refreshNow()
+    }
+
+    /// Opens the window in the browser as soon as it is serving (or held
+    /// elsewhere), once. Called before `start` it waits for the first child.
+    func requestOpenWindow() {
+        open(openRequest.request(state: supervisor?.state ?? .starting))
+    }
+
+    private func open(_ target: URL?) {
+        guard let target else { return }
+        NSWorkspace.shared.open(target)
     }
 
     /// Asks `postoffice home` off the main thread, one lookup at a time. A

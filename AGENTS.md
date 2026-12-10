@@ -1511,7 +1511,15 @@ any other failure (earlier counts are never shown after one). A watcher
 that fails to start shows `Can't read the post office` whatever glance
 reports, until a later start attempt at launch or on wake, after a home
 lookup that gave a path, finds the data home missing or starts the watcher. Nothing else:
-no mail content, menus or dialogs, and nothing drawn as a button. The tile
+no mail content, menus or dialogs, and one control: a `×` (U+00D7, brass,
+sign font, at most 14 points) in every state, centred in its 18 by 18 point
+hit rectangle whose top-right corner is 8 points in from the tile's top and
+right edges (`QuitButton` in `DeskTileCore`). A click that goes down and
+comes up on the × quits the tile through the normal quit path
+(`NSApplication.shared.terminate`, below) and never opens the window; one
+that goes down on the × and comes up off it does nothing; a press that moves
+more than 3 points drags the tile from the × as from anywhere else and quits
+nothing (`PressOutcome`). The tile
 itself is one accessibility element with the button role, labelled `Post
 office`, whose value is the shown state as text (the three rows as `In line
 3, Flagged 0, To sign 1`, or the status text) followed by `. <footer>` when a
@@ -1519,7 +1527,9 @@ footer shows (`In line 3, Flagged 0, To sign 1. Window stopped`; the footer
 alone before the first glance answer), updated when either changes, so
 VoiceOver reads it. A VoiceOver press calls the same handler as a click, so
 it opens what a click opens and nothing while the window is starting or
-stopped. The counts come only from
+stopped. The × is its own accessibility child of the tile, a button labelled
+`Quit desk tile` over the hit rectangle, whose press quits as a click on it
+does. The counts come only from
 `postoffice glance`: the binary is `$POSTOFFICE_BIN`, else
 `~/.local/bin/postoffice`, run with the one argument `glance`, its own
 environment, no shell and a 10-second limit, off the main thread. The data
@@ -1555,25 +1565,58 @@ port. A first stdout line that is not such a link ends the child. A click
 opens the target with `NSWorkspace.shared.open`: the keyed link while the
 child is serving, `http://127.0.0.1:7312/` without a key while the port is
 held by another window, and nothing while the child is starting or stopped.
+The tile also opens that target on request, once: with the launch argument
+`--open-window` anywhere in its arguments, or on `SIGUSR1` while it runs
+(both from `scripts/window-start.sh`; nothing else, no URL scheme, socket or
+file). A pending request (`OpenRequest` in `DeskTileCore`) fires at once
+when the window is serving or held elsewhere, else at the next change to
+either, opens that state's target with `NSWorkspace.shared.open` and is
+cleared; a second request while one is pending still opens once. A launch
+without `--open-window` (opening the app, `swift run desk-tile`) opens
+nothing until the tile is clicked.
 A child that exits is restarted after 1 second, doubling to 60, and the
 backoff goes back to 1 once a child is serving. Meanwhile a footer shows under
 the counts or the status text: `Window running elsewhere` when the child's
 stderr said `address already in use`, else `Window stopped` (no store, a
-crash, a kill). SIGTERM, SIGINT, SIGHUP and a normal quit stop the child
-(SIGTERM, then SIGKILL 5 seconds later) and wait for it to be gone, at most
-about 6 seconds, before the tile exits, so `launchctl bootout` and Ctrl-C
-leave no window behind; a tile killed with SIGKILL can leave its window
-running, and the next tile then shows `Window running elsewhere` until
-`scripts/window-stop.sh` stops it.
+crash, a kill). SIGTERM, SIGINT, SIGHUP and a normal quit (the ×) stop the
+child (SIGTERM, then SIGKILL 5 seconds later) and wait for it to be gone, at
+most about 6 seconds, before the tile exits 0, so `scripts/window-stop.sh`,
+the × and Ctrl-C leave no window behind; a tile killed with SIGKILL can leave
+its window running, and the next tile then shows `Window running elsewhere`
+until `scripts/window-stop.sh` then `scripts/window-start.sh` replace both.
 
-`scripts/install-desk-tile.sh` (macOS only) builds the release binary, unloads
-any loaded `postoffice-desk-tile` agent, replaces `~/Applications/Desk
-Tile.app` (bundle id `postoffice.desk-tile.app`, `LSUIElement` true, not
-signed), writes the LaunchAgent `~/Library/LaunchAgents/postoffice-desk-tile.plist`
-(label `postoffice-desk-tile`, `RunAtLoad` and `KeepAlive`, stdout and stderr
-to `~/Library/Logs/postoffice-desk-tile.log`), checks both plists with
-`plutil -lint` and loads it with `launchctl bootstrap`. It is safe to run
-again, and it never runs the window or sees a launch key.
+The tile no longer starts at login: it runs only when started, by
+`scripts/window-start.sh` or by opening the app. `scripts/install-desk-tile.sh`
+(macOS only) builds the release binary, unloads a loaded
+`postoffice-desk-tile` agent left by an older install (failing when it is
+still loaded after 10 seconds) and deletes its
+`~/Library/LaunchAgents/postoffice-desk-tile.plist`, replaces
+`~/Applications/Desk Tile.app` (bundle id `postoffice.desk-tile.app`,
+`LSUIElement` true, not signed), checks its Info.plist with `plutil -lint`
+and ends with `Desk tile installed: <app>. Start it with
+scripts/window-start.sh.`. It installs nothing that starts at login, never starts the tile,
+is safe to run again, and never runs the window or sees a launch key.
+
+Both window scripts find a running tile only by a command line that contains
+the installed executable, `$HOME/Applications/Desk
+Tile.app/Contents/MacOS/desk-tile`, never by process name or bundle id, so
+tests under a temporary `HOME` never reach the owner's tile.
+`scripts/window-start.sh` checks the data home and the store, then refuses
+with `❌ Desk Tile is not installed at <app>. Run scripts/install-desk-tile.sh
+first.` (exit 1, nothing started or written) when the executable is missing,
+then checks the server's `/healthz`. With a tile running it sends it
+`SIGUSR1` and stops nothing; otherwise it runs `window-stop.sh --quiet` and
+launches the app with `open <app> --args --open-window`. It never runs
+`postoffice window`, writes `window.pid` or sees a launch link.
+`scripts/window-stop.sh` sends each running tile SIGTERM and waits up to 10
+seconds for it to be gone (`⚠️  The desk tile did not quit.`, exit 1,
+otherwise), then stops a stray window through `window.pid` and the port,
+and prints `✅ Desk tile and its window stopped. (The post office
+server keeps running.)` when it quit a tile. Its port lookup never lets lsof
+scan every process, since one process stuck on a slow network mount stalls
+such a scan for minutes: lsof (`-b -w -n -P -a -p`) looks only at the
+`postoffice window` processes `ps` finds, and whether the port is still held
+is a connect to it on 127.0.0.1 or ::1.
 
 ## Validation
 
@@ -1600,8 +1643,11 @@ is skipped with `the desk tile needs macOS and swift`.
 `tests/test_install_desk_tile.py` checks `scripts/install-desk-tile.sh` with
 `shellcheck` when it is on the PATH, else `bash -n`, on every platform, and on
 macOS runs it twice with a temporary `HOME` and stub `swift` and `launchctl`,
-checking the bundle, both plists and that each `bootstrap` follows a
-`bootout`; it never touches the real `HOME` or launchd.
+an old agent plist placed first, checking the bundle, its Info.plist, that
+the plist is gone and that each run boots the agent out once and bootstraps
+nothing; it never touches the real `HOME` or launchd. The window script tests
+in `tests/test_data_home.py` run with stub `postoffice` and `open` commands
+and stand-in tiles under a temporary `HOME`.
 
 ## Conventions
 

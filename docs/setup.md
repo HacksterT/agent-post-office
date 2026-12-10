@@ -110,10 +110,10 @@ moved. To keep a service on the old store until then, give it
 `POSTOFFICE_HOME=/Users/<you>/PostOffice` in its `EnvironmentVariables`.
 Move the store once, in this order:
 
-1. Stop everything that uses the store: the server, the tunnel listener,
-   the relays and the desk tile with `launchctl bootout` for each of their
-   LaunchAgents (for example `launchctl bootout gui/$(id -u)/postoffice`),
-   and the window with `<checkout>/scripts/window-stop.sh`.
+1. Stop everything that uses the store: the server, the tunnel listener
+   and the relays with `launchctl bootout` for each of their LaunchAgents
+   (for example `launchctl bootout gui/$(id -u)/postoffice`), and the desk
+   tile and its window with `<checkout>/scripts/window-stop.sh`.
 2. Update the checkout (`git pull` in `<checkout>`).
 3. Make the new folder private and move everything into it with `mv`: the
    store with its `-wal` and `-shm` files, `blobs/`, `postal-rules.md`, the
@@ -130,7 +130,8 @@ Move the store once, in this order:
    `StandardOutPath` or `StandardErrorPath` points into `~/PostOffice`, so
    it names `<checkout>/data/...` with the full absolute path.
 6. Start everything again with `launchctl bootstrap gui/$(id -u) <plist>`
-   for each LaunchAgent; the desk tile starts the window.
+   for each LaunchAgent, then the desk tile and its window with
+   `<checkout>/scripts/window-start.sh`.
 7. Check: `postoffice home` prints `<checkout>/data`, a letter sent from one
    box reaches another, and the logs grow in `<checkout>/data`, not in
    `~/PostOffice`.
@@ -817,9 +818,9 @@ relay neither alerts nor touches the file.
 ## 6. Open the window
 
 The window is your view of every box's mail, and it lets you write as
-`troy`. Mail delivery doesn't need it, so it has no LaunchAgent of its own:
-start it when you want it and stop it when you're done, or let the desk tile
-(below) run it for you. It sends with the `troy` token from section 3:
+`troy`. Mail delivery doesn't need it, so nothing starts it at login: start
+it when you want it and stop it when you're done. The desk tile (below) runs
+it, so install the tile first. It sends with the `troy` token from section 3:
 
 ```bash
 <checkout>/scripts/window-start.sh
@@ -829,13 +830,17 @@ start it when you want it and stop it when you're done, or let the desk tile
 Both scripts ask `postoffice home` for the data home, so they follow
 `$POSTOFFICE_HOME` and the checkout as the post office does; when that
 command can't be found or fails, they print one line and stop.
-`window-start.sh` checks the store and the server first. It restarts a
-window that is already running, then opens the new launch link in your
-browser. The launch key lives only in the window's memory: the script never
-prints the key or leaves it on disk, and a restart ends any open browser
-session. `window-stop.sh` stops the window and leaves the server running.
-The window logs to `<checkout>/data/window.log`. To start and stop the window
-by double-click, put a `.command` file that calls the script on your Desktop.
+`window-start.sh` checks the store, that the desk tile is installed (it
+points you to `install-desk-tile.sh` when it isn't) and the server. It then
+starts the tile, which starts the window and opens it in your browser,
+signed in, once it is serving; when the tile already runs, the script only
+asks it to open the window again. The launch key lives only in the tile's
+memory: the script never sees it, prints it or leaves it on disk.
+`window-stop.sh` quits the tile, which stops its window, then stops any
+window left over from an older start; it leaves the server running. The
+tile reads the window's output only to tell its state, so there is no window
+log. To start and stop the window by double-click, put a `.command` file that
+calls the script on your Desktop.
 `postoffice glance` prints the in-line, flagged and to-sign counts as one
 JSON line without opening the window.
 
@@ -864,12 +869,19 @@ needs `~/.local/bin/postoffice` (section 1) and the Command Line Tools
 <checkout>/scripts/install-desk-tile.sh
 ```
 
-The script builds the tile, puts it in `~/Applications` as the app `Desk
-Tile` and loads the LaunchAgent
-`~/Library/LaunchAgents/postoffice-desk-tile.plist`, which starts it at login
-and restarts it if it exits. Its log is
-`~/Library/Logs/postoffice-desk-tile.log`. Run the script again after
-pulling changes: it replaces the app and the agent cleanly.
+The script builds the tile and puts it in `~/Applications` as the app
+`Desk Tile`. It doesn't start the tile, and nothing starts it at login: an
+older install's LaunchAgent (`postoffice-desk-tile`) is unloaded and its
+plist deleted, so a tile you quit stays quit. Run the script again after
+pulling changes: it replaces the app cleanly. Quit a running tile first
+(`window-stop.sh`) so the next start runs the new build.
+
+Start the tile with `<checkout>/scripts/window-start.sh`, which also opens
+the window in your browser, or by opening `Desk Tile` in `~/Applications`,
+which opens nothing until you click the tile. Quit it with the small × in
+its top-right corner or with `<checkout>/scripts/window-stop.sh`; either
+stops its window too. A press on the × that moves more than a few points
+drags the tile instead, and quits nothing.
 
 The tile shows three counts, `In line`, `Flagged` and `To sign`, with a red
 light by each one above 0, or `All clear` when all three are 0. It shows
@@ -882,22 +894,26 @@ or `Window running elsewhere` when another window holds port 7312. Drag the
 tile to move it; it remembers its place.
 
 The tile owns the window: it runs `postoffice window` itself and keeps the
-launch key in memory, so a click opens the counter already signed in. While
-the tile runs, don't use `window-start.sh`: a window started by hand takes
-the port, so the tile shows `Window running elsewhere` and a click opens the
-page without a key, which asks you to sign in. If the tile shows that and you
-started no window, run `<checkout>/scripts/window-stop.sh`; the tile takes
-the port back within 60 seconds.
+launch key in memory, so a click opens the counter already signed in. A
+window started some other way (`postoffice window` by hand, or one left
+running by a tile that was killed) takes the port, so the tile shows `Window
+running elsewhere` and a click opens the page without a key, which asks you
+to sign in. Run `<checkout>/scripts/window-stop.sh`, then
+`<checkout>/scripts/window-start.sh`.
 
-To remove it:
+To remove it, quit it and delete the app:
 
 ```bash
-launchctl bootout gui/$(id -u)/postoffice-desk-tile
-rm ~/Library/LaunchAgents/postoffice-desk-tile.plist
+<checkout>/scripts/window-stop.sh
 rm -r ~/Applications/"Desk Tile".app
-rm ~/Library/Logs/postoffice-desk-tile.log
 defaults delete postoffice.desk-tile   # optional: forgets its place
 ```
+
+An install from before the tile stopped starting at login also left
+`~/Library/Logs/postoffice-desk-tile.log`; delete it if it is there. Its
+LaunchAgent is removed when you run `install-desk-tile.sh` again; without
+that, remove it with `launchctl bootout gui/$(id -u)/postoffice-desk-tile`
+and `rm ~/Library/LaunchAgents/postoffice-desk-tile.plist`.
 
 ## 7. Teach each agent the postoffice skill
 
