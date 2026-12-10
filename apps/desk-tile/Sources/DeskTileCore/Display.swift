@@ -1,14 +1,24 @@
-/// One row of the tile: a label, its count as shown and its light.
+/// One row of the tile: a label, its count as shown and its light. A box row
+/// also carries its unopened count as shown, for VoiceOver.
 public struct DisplayRow: Equatable, Sendable {
     public let label: String
     public let count: String
     public let lit: Bool
+    public let unopened: String?
+
+    public init(label: String, count: String, lit: Bool, unopened: String? = nil) {
+        self.label = label
+        self.count = count
+        self.lit = lit
+        self.unopened = unopened
+    }
 }
 
-/// What the tile draws for a glance outcome.
+/// What the tile draws for a glance outcome: the three rows or `All clear`,
+/// each followed by one row per agent box; or a status text with no box rows.
 public enum DisplayState: Equatable, Sendable {
-    case allClear
-    case rows([DisplayRow])
+    case allClear(boxes: [DisplayRow])
+    case rows([DisplayRow], boxes: [DisplayRow])
     case noStore
     case failure
 
@@ -18,11 +28,17 @@ public enum DisplayState: Equatable, Sendable {
             let values = [
                 ("In line", counts.inLine), ("Flagged", counts.flagged), ("To sign", counts.toSign),
             ]
+            let boxes = counts.boxes.map {
+                DisplayRow(
+                    label: $0.displayName, count: formatCount($0.count), lit: $0.unopened > 0,
+                    unopened: formatCount($0.unopened))
+            }
             if values.allSatisfy({ $0.1 == 0 }) {
-                self = .allClear
+                self = .allClear(boxes: boxes)
             } else {
                 self = .rows(
-                    values.map { DisplayRow(label: $0.0, count: formatCount($0.1), lit: $0.1 > 0) })
+                    values.map { DisplayRow(label: $0.0, count: formatCount($0.1), lit: $0.1 > 0) },
+                    boxes: boxes)
             }
         case .noStore:
             self = .noStore
@@ -41,12 +57,25 @@ public enum DisplayState: Equatable, Sendable {
         }
     }
 
-    /// The text VoiceOver speaks: each row as `<label> <count>`, else the status text.
-    public var accessibilityText: String {
-        if case .rows(let rows) = self {
-            return rows.map { "\($0.label) \($0.count)" }.joined(separator: ", ")
+    /// The box rows, in glance's order; none for the two status texts.
+    public var boxRows: [DisplayRow] {
+        switch self {
+        case .allClear(let boxes), .rows(_, let boxes): boxes
+        case .noStore, .failure: []
         }
-        return status ?? ""
+    }
+
+    /// The text VoiceOver speaks: each row as `<label> <count>`, else the status
+    /// text, then each box as `, <name> <count>, <unopened> unopened`.
+    public var accessibilityText: String {
+        var text = status ?? ""
+        if case .rows(let rows, _) = self {
+            text = rows.map { "\($0.label) \($0.count)" }.joined(separator: ", ")
+        }
+        for box in boxRows {
+            text += ", \(box.label) \(box.count), \(box.unopened ?? "0") unopened"
+        }
+        return text
     }
 
     /// The tile's accessibility value: the state text, then `. <footer>` when a

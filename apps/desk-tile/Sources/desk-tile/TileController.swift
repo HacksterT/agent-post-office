@@ -7,9 +7,11 @@ import DeskTileCore
 /// `postoffice.db-wal`; never on a schedule. The data home comes from
 /// `postoffice home`, asked at launch and on wake until it answers. An open
 /// request (`--open-window` or SIGUSR1) opens what a click would, once the
-/// window has something to open.
+/// window has something to open. The tile keeps its top-left corner (the
+/// anchor) when glance's answer changes its size, moved up or left only as
+/// far as it must to stay on screen; only a drag moves the anchor and saves it.
 @MainActor
-final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
+final class TileController: NSObject, NSApplicationDelegate {
     /// Long enough for the child's SIGTERM, then its SIGKILL 5 seconds later.
     static let quitWait: Double = 6
 
@@ -27,19 +29,21 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
     private var lastOutcome: GlanceOutcome?
     private var supervisor: WindowSupervisor?
     private var openRequest = OpenRequest()
+    /// The top-left corner the owner chose: restored at launch, moved by a drag.
+    private var anchor = CGPoint.zero
 
     func start() {
         let screens = NSScreen.screens
         let main = (screens.first ?? NSScreen.main)?.visibleFrame ?? .zero
-        let origin = TilePosition.restore(
-            from: defaults, size: NSSize(width: TileWindow.side, height: TileWindow.side),
-            visibleFrames: screens.map(\.visibleFrame), mainVisibleFrame: main)
-        let window = TileWindow(origin: origin)
+        let size = view.layout.size
+        anchor = TilePosition.restore(
+            from: defaults, size: size, visibleFrames: screens.map(\.visibleFrame),
+            mainVisibleFrame: main)
+        let window = TileWindow(frame: tileFrame(size: size))
         view.wantsLayer = true
         view.layer?.cornerRadius = TileView.cornerRadius
         view.layer?.masksToBounds = true
         window.contentView = view
-        window.delegate = self
         window.orderFrontRegardless()
         self.window = window
 
@@ -61,6 +65,7 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
             self?.open(self?.supervisor?.state.clickTarget)
         }
         view.onQuit = { NSApplication.shared.terminate(nil) }
+        view.onDragged = { [weak self] in self?.dragged() }
         supervisor.start()
 
         lookUpHome()
@@ -143,7 +148,29 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
 
     private func show(_ outcome: GlanceOutcome) {
         lastOutcome = outcome
-        view.state = watcherState.display(outcome)
+        let state = watcherState.display(outcome)
+        let layout = TileLayout(
+            boxRows: state.boxRows.count, widestLabel: TileView.widestLabel(state.boxRows))
+        if layout != view.layout {
+            view.layout = layout
+            window?.setFrame(tileFrame(size: layout.size), display: true)
+        }
+        view.state = state
+    }
+
+    /// The tile's frame at `size`, anchored at its top-left corner and kept on
+    /// screen. Writes nothing to the defaults suite.
+    private func tileFrame(size: CGSize) -> CGRect {
+        TilePosition.frame(
+            topLeft: anchor, size: size, visibleFrames: NSScreen.screens.map(\.visibleFrame))
+    }
+
+    /// A drag by the owner ended: its top-left corner becomes the anchor and
+    /// is saved. Nothing else writes the defaults suite.
+    private func dragged() {
+        guard let frame = window?.frame else { return }
+        anchor = CGPoint(x: frame.minX, y: frame.maxY)
+        TilePosition.save(topLeft: anchor, to: defaults)
     }
 
     /// Stops the window child and waits for it to be gone, at most about 6
@@ -155,11 +182,6 @@ final class TileController: NSObject, NSWindowDelegate, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         stopWindow()
-    }
-
-    func windowDidMove(_ notification: Notification) {
-        guard let origin = window?.frame.origin else { return }
-        TilePosition.save(origin, to: defaults)
     }
 }
 

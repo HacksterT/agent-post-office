@@ -727,15 +727,24 @@ page never shows a token: the API never returns one.
 ## Glance
 
 `postoffice glance` (`src/postoffice/glance.py`) prints what waits on Troy
-as one JSON line, `{"in_line": <n>, "flagged": <n>, "to_sign": <n>}`, and
-exits 0; it takes no options. `in_line` is troy's unacked letters on the
-counter, `flagged` the flagged letters on the counter with no review mark,
-once each however many boxes they went to, and `to_sign` the Certified
-letters as `admin.list_certified` lists them. It shares the window's query
-(`window.counter_rows`, which runs `MAIL_SQL` as `/api/mail` does), so its
-counts match the window's. It opens the store only through the window's
-`mode=ro` helper and writes nothing: no audit row, no mode change. It needs
-no token, Keychain item or server, and prints no mail content. With no
+and each agent box's mail as one JSON line, `{"in_line": <n>, "flagged":
+<n>, "to_sign": <n>, "boxes": [...]}`, and exits 0; it takes no options.
+`in_line` is troy's unacked letters on the counter, `flagged` the flagged
+letters on the counter with no review mark, once each however many boxes
+they went to, and `to_sign` the Certified letters as `admin.list_certified`
+lists them. `boxes` has one object per active box except `troy`, in the
+`/api/boxes` order, with exactly the keys `box_id`, `display_name`,
+`unopened` and `count`: `count` is the box's counter rows with `acked_at`
+NULL (the window column's `<n> in line`, every kind and every delivery,
+tagged to a repo or not), and `unopened` those that also have `read_at`
+NULL. An active box with no mail is listed with 0 and 0, and Certified and
+rejected letters count in neither, through `mail.NOT_HELD`. It shares the
+window's query (`window.counter_rows`, which runs `MAIL_SQL` as `/api/mail`
+does, once per glance) and its box list (`window.active_boxes`, which
+`/api/boxes` also uses), so its counts match the window's. It opens the
+store only through the window's `mode=ro` helper and writes nothing: no
+audit row, no mode change. It needs no token, Keychain item or server, and
+prints box ids and display names but no mail content. With no
 `postoffice.db` in the data home it prints `postoffice: no post office store
 at <home>` on stderr, nothing on stdout, exits 1 and creates nothing. A
 stranded store (see Data home) is refused first, with that refusal's text.
@@ -1501,13 +1510,26 @@ at most one fixed line on stderr, and never polls or sets a webhook.
 
 `apps/desk-tile/` is a SwiftPM package (Command Line Tools only, no Xcode):
 the `DeskTileCore` library holds every piece that needs no AppKit, and the
-`desk-tile` executable draws one 158 by 158 point tile on the desktop, in
-the window's wood, brass and sign font. Run it with `swift run desk-tile` in
+`desk-tile` executable draws one tile on the desktop, in the window's wood,
+brass and sign font. Run it with `swift run desk-tile` in
 `apps/desk-tile/`. It shows three rows, `In line`, `Flagged` and `To sign`,
 each with its count (`99+` over 99) and a red light when above 0, or `All
-clear` when all three are 0, `No post office` when glance exits 1 with
+clear` when all three are 0, then one row per box in glance's `boxes`, in
+its order (so under `All clear` too): the box's display name, its `count`
+(`99+` over 99) at the right, and the red light on the left while its
+`unopened` is above 0. It shows `No post office` when glance exits 1 with
 `postoffice: no post office store at`, and `Can't read the post office` for
-any other failure (earlier counts are never shown after one). A watcher
+any other failure (earlier counts are never shown after one); neither status
+text has box rows. The size comes from `TileLayout` in `DeskTileCore`: with
+no box rows the tile is 158 by 158 points with its original fonts and row
+spacing; with box rows the fonts are smaller (labels 15 points, counts 18,
+rows 26), the three summary rows keep their place (`All clear` centred in
+it), and the tile grows taller to fit every row between the × row and the
+footer line, never under 158, and wider than 158 only when the widest box
+label needs it, up to 240 points, a label still too wide being truncated at
+the tail. A tile built before glance printed `boxes` shows `Can't read the
+post office` against the new glance until it is rebuilt with
+`scripts/install-desk-tile.sh`. A watcher
 that fails to start shows `Can't read the post office` whatever glance
 reports, until a later start attempt at launch or on wake, after a home
 lookup that gave a path, finds the data home missing or starts the watcher. Nothing else:
@@ -1522,7 +1544,9 @@ more than 3 points drags the tile from the × as from anywhere else and quits
 nothing (`PressOutcome`). The tile
 itself is one accessibility element with the button role, labelled `Post
 office`, whose value is the shown state as text (the three rows as `In line
-3, Flagged 0, To sign 1`, or the status text) followed by `. <footer>` when a
+3, Flagged 0, To sign 1`, or the status text), then for each box row `,
+<display name> <count>, <unopened> unopened` (counts as drawn; with boxes,
+`In line 3, Flagged 0, To sign 1, grok 2, 1 unopened`), followed by `. <footer>` when a
 footer shows (`In line 3, Flagged 0, To sign 1. Window stopped`; the footer
 alone before the first glance answer), updated when either changes, so
 VoiceOver reads it. A VoiceOver press calls the same handler as a click, so
@@ -1548,10 +1572,18 @@ glance 1 second later and changes before that join it, one run at a time.
 There is no timer: with the store idle, glance never runs. It is an
 accessory app (no Dock icon or menu bar) in a non-activating panel just above
 the desktop icons, on every Space, dragged by its background (a press that
-moves more than 3 points is a drag; one that moves at most 3 is a click); its
-origin is saved in the `postoffice.desk-tile` defaults suite and restored at
-launch, falling back to the main screen's top-right corner when off every
-screen.
+moves more than 3 points is a drag; one that moves at most 3 is a click).
+Its anchor is its top-left corner (`TilePosition` in `DeskTileCore`), saved
+under `topLeftX` and `topLeftY` in the `postoffice.desk-tile` defaults suite
+and restored at launch; with only the older `originX` and `originY` keys,
+they are read as the bottom-left origin of a 158 by 158 tile (top-left y is
+`originY` plus 158), so the tile stays where it was. At launch it falls
+back to the main screen's top-right corner when off every screen. A change
+of size keeps the anchor, except that a tile that would run below or right
+of the visible frame of the screen it is on moves up or left just enough to
+fit, never above or left of that frame. Only the end of a drag by the owner
+moves the anchor and saves it; a resize or an on-screen shift writes
+nothing to the defaults suite.
 
 The tile owns the window. At launch it starts `postoffice window` (the same
 binary, with the one argument `window`, its own environment, no shell and

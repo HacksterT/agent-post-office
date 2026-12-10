@@ -1013,7 +1013,7 @@ def build_parser() -> argparse.ArgumentParser:
     groups.add_parser(
         "glance",
         help="print the counts of what waits on Troy (in line, flagged, to sign)"
-        " as one JSON line; writes nothing",
+        " and each agent box's mail as one JSON line; writes nothing",
     )
     groups.add_parser(
         "home",

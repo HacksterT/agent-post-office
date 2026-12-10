@@ -1,13 +1,12 @@
 import AppKit
 
 /// A borderless, non-activating panel that never becomes key or main, so
-/// showing or dragging it never takes focus from the active app.
+/// showing or dragging it never takes focus from the active app. Its size
+/// comes from the tile's layout (`TileLayout`).
 final class TileWindow: NSPanel {
-    static let side: CGFloat = 158
-
-    init(origin: NSPoint) {
+    init(frame: NSRect) {
         super.init(
-            contentRect: NSRect(origin: origin, size: NSSize(width: Self.side, height: Self.side)),
+            contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false)
         backgroundColor = .clear

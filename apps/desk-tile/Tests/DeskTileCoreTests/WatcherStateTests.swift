@@ -35,7 +35,7 @@ private func after(_ starts: WatcherStart...) -> WatcherState {
         #expect(!state.failed)
         #expect(state.display(someCounts) == DisplayState(someCounts))
         #expect(state.display(someCounts) != .failure)
-        #expect(state.display(zeroCounts) == .allClear)
+        #expect(state.display(zeroCounts) == .allClear(boxes: []))
         #expect(state.display(.noStore) == .noStore)
         #expect(state.display(.failure) == .failure)
     }

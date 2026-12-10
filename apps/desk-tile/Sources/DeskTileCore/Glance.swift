@@ -1,30 +1,67 @@
 import Foundation
 
-/// The three counts `postoffice glance` prints.
+/// One agent box as glance lists it: its unopened and its waiting letters.
+public struct BoxCount: Equatable, Sendable {
+    public let boxId: String
+    public let displayName: String
+    public let unopened: Int
+    public let count: Int
+
+    public init(boxId: String, displayName: String, unopened: Int, count: Int) {
+        self.boxId = boxId
+        self.displayName = displayName
+        self.unopened = unopened
+        self.count = count
+    }
+}
+
+/// The three counts `postoffice glance` prints, and its agent boxes in order.
 public struct Counts: Equatable, Sendable {
     public let inLine: Int
     public let flagged: Int
     public let toSign: Int
+    public let boxes: [BoxCount]
 
-    public init(inLine: Int, flagged: Int, toSign: Int) {
+    public init(inLine: Int, flagged: Int, toSign: Int, boxes: [BoxCount] = []) {
         self.inLine = inLine
         self.flagged = flagged
         self.toSign = toSign
+        self.boxes = boxes
     }
 
     /// Parses glance's stdout: exactly one JSON object with exactly the keys
-    /// `in_line`, `flagged` and `to_sign`, each a non-negative JSON integer.
-    /// Anything else gives nil.
+    /// `in_line`, `flagged` and `to_sign`, each a non-negative JSON integer,
+    /// and `boxes`, an array of objects with exactly the keys `box_id` and
+    /// `display_name` (strings), `unopened` and `count` (non-negative JSON
+    /// integers). Anything else gives nil.
     public static func parse(_ stdout: Data) -> Counts? {
         guard
             let object = try? JSONSerialization.jsonObject(with: stdout),
             let dictionary = object as? [String: Any],
-            Set(dictionary.keys) == ["in_line", "flagged", "to_sign"],
+            Set(dictionary.keys) == ["in_line", "flagged", "to_sign", "boxes"],
             let inLine = count(dictionary["in_line"]),
             let flagged = count(dictionary["flagged"]),
-            let toSign = count(dictionary["to_sign"])
+            let toSign = count(dictionary["to_sign"]),
+            let entries = dictionary["boxes"] as? [Any]
         else { return nil }
-        return Counts(inLine: inLine, flagged: flagged, toSign: toSign)
+        var boxes: [BoxCount] = []
+        for entry in entries {
+            guard let box = boxCount(entry) else { return nil }
+            boxes.append(box)
+        }
+        return Counts(inLine: inLine, flagged: flagged, toSign: toSign, boxes: boxes)
+    }
+
+    private static func boxCount(_ value: Any) -> BoxCount? {
+        guard
+            let dictionary = value as? [String: Any],
+            Set(dictionary.keys) == ["box_id", "display_name", "unopened", "count"],
+            let boxId = dictionary["box_id"] as? String,
+            let displayName = dictionary["display_name"] as? String,
+            let unopened = count(dictionary["unopened"]),
+            let count = count(dictionary["count"])
+        else { return nil }
+        return BoxCount(boxId: boxId, displayName: displayName, unopened: unopened, count: count)
     }
 
     private static func count(_ value: Any?) -> Int? {

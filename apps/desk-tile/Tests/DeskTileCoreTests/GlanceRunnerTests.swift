@@ -25,7 +25,7 @@ struct Stub {
     @Test func aGoodStubGivesItsCounts() throws {
         let stub = try Stub(
             #"[ "$1" = glance ] && [ $# -eq 1 ] || exit 3"# + "\n"
-                + #"printf '{"in_line": 2, "flagged": 0, "to_sign": 150}\n'"#)
+                + #"printf '{"in_line": 2, "flagged": 0, "to_sign": 150, "boxes": []}\n'"#)
         defer { stub.remove() }
         let outcome = GlanceRunner.run(binary: stub.path)
         #expect(outcome == .counts(Counts(inLine: 2, flagged: 0, toSign: 150)))
@@ -43,7 +43,7 @@ struct Stub {
 
     @Test(arguments: [
         #"echo "postoffice: something else" >&2; exit 1"#,
-        #"printf '{"in_line": 2, "flagged": 0, "to_sign": 1}\n'; exit 2"#,
+        #"printf '{"in_line": 2, "flagged": 0, "to_sign": 1, "boxes": []}\n'; exit 2"#,
         #"echo "not json""#,
         "kill -9 $$",
     ])
@@ -80,7 +80,8 @@ struct Stub {
     @Test func onlyTheFirst4KiBOfOutputIsKept() throws {
         // Valid JSON after 5000 spaces: only a reader that kept it all would parse it.
         let stub = try Stub(
-            #"printf '%5000s' ''; printf '{"in_line": 1, "flagged": 0, "to_sign": 0}'"#)
+            #"printf '%5000s' ''; "#
+                + #"printf '{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": []}'"#)
         defer { stub.remove() }
         #expect(GlanceRunner.run(binary: stub.path, timeLimit: 5) == .failure)
     }
@@ -95,7 +96,7 @@ struct Stub {
         setenv("DESK_TILE_TEST_MARK", "passed", 1)
         let stub = try Stub(
             #"[ "$DESK_TILE_TEST_MARK" = passed ] || exit 3"# + "\n"
-                + #"printf '{"in_line": 0, "flagged": 0, "to_sign": 0}'"#)
+                + #"printf '{"in_line": 0, "flagged": 0, "to_sign": 0, "boxes": []}'"#)
         defer { stub.remove() }
         let outcome = GlanceRunner.run(binary: stub.path)
         #expect(outcome == .counts(Counts(inLine: 0, flagged: 0, toSign: 0)))
