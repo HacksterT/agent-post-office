@@ -222,6 +222,14 @@ def counter_rows(conn: sqlite3.Connection, since: str = "") -> list[Any]:
     return conn.execute(MAIL_SQL, (handled_cutoff(), since)).fetchall()
 
 
+def active_boxes(conn: sqlite3.Connection) -> list[tuple[str, str]]:
+    """Return every active box as `(box_id, display_name)`, troy first, then by id."""
+    return conn.execute(
+        "SELECT box_id, display_name FROM boxes WHERE active = 1"
+        " ORDER BY box_id != 'troy', box_id"
+    ).fetchall()
+
+
 def same_secret(given: str, secret: str) -> bool:
     """Compare a presented value with a secret in constant time."""
     return hmac.compare_digest(given.encode(), secret.encode())
@@ -530,10 +538,7 @@ def build_window_app(
 
     def boxes(request: Request) -> Response:
         with closing(read_only(home)) as conn:
-            rows = conn.execute(
-                "SELECT box_id, display_name FROM boxes WHERE active = 1"
-                " ORDER BY box_id != 'troy', box_id"
-            ).fetchall()
+            rows = active_boxes(conn)
         return JSONResponse(
             [{"box_id": box_id, "display_name": name} for box_id, name in rows]
         )

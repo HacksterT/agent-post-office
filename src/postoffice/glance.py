@@ -1,22 +1,27 @@
-"""`postoffice glance`: what waits on Troy, as three counts on one JSON line.
+"""`postoffice glance`: what waits on Troy, and each agent box's mail, on one JSON line.
 
-The counts come from the window's own counter query (`window.counter_rows`)
-and `admin.list_certified`, so they match what the window shows. The store is
+The line holds `in_line`, `flagged` and `to_sign`, then `boxes`: one entry per
+active box but troy, in the window's `/api/boxes` order, with its unopened
+and un-acked counts. Everything comes from the window's own counter query
+(`window.counter_rows`), its box list (`window.active_boxes`) and
+`admin.list_certified`, so it matches what the window shows. The store is
 opened only through the window's `mode=ro` helper: no audit row, no mode
-change, no token, Keychain or server. The output holds the three integers and
-no mail content.
+change, no token, Keychain or server. The output holds integers, box ids and
+display names, and no mail content.
 """
 
 import json
 import sqlite3
 import sys
 from contextlib import closing
+from typing import Any
 
 from postoffice import admin, config, window
 
 
-def counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """Return troy's letters in line, the unreviewed flagged letters and those to sign."""
+def counts(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Return troy's letters in line, the unreviewed flagged letters, those to
+    sign, and each agent box's unopened and un-acked letters."""
     rows = [dict(zip(window.COUNTER_KEYS, row)) for row in window.counter_rows(conn)]
     # syncColumn: troy's column counts its rows not yet acked.
     in_line = sum(
@@ -28,10 +33,26 @@ def counts(conn: sqlite3.Connection) -> dict[str, int]:
         for row in rows
         if row["status"] == "flagged" and row["mark"] is None
     }
+    waiting = [row for row in rows if row["acked_at"] is None]
+    boxes = [
+        {
+            "box_id": box_id,
+            "display_name": display_name,
+            "unopened": sum(
+                1
+                for row in waiting
+                if row["recipient_box"] == box_id and row["read_at"] is None
+            ),
+            "count": sum(1 for row in waiting if row["recipient_box"] == box_id),
+        }
+        for box_id, display_name in window.active_boxes(conn)
+        if box_id != "troy"
+    ]
     return {
         "in_line": in_line,
         "flagged": len(flagged),
         "to_sign": len(admin.list_certified(conn)),
+        "boxes": boxes,
     }
 
 
