@@ -20,11 +20,12 @@ func signFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
 }
 
 /// Draws the tile: wood with a brass edge and the quit × in its top-right
-/// corner, then the rows or one status text, and the window footer when there
-/// is one. Before the first glance answer `state` is nil and only the empty
-/// tile, the × (and any footer) show. A press that stays within the click slop
-/// calls `onQuit` when it went down and came up on the ×, `onClick` when it
-/// went down off the ×; one that goes further drags the window from anywhere.
+/// corner, then the rows or one status text, then a row per agent box, and the
+/// window footer when there is one, all at `layout`'s metrics. Before the first
+/// glance answer `state` is nil and only the empty tile, the × (and any footer)
+/// show. A press that stays within the click slop calls `onQuit` when it went
+/// down and came up on the ×, `onClick` when it went down off the ×; one that
+/// goes further drags the window from anywhere and then calls `onDragged`.
 final class TileView: NSView {
     static let cornerRadius: CGFloat = 18
     static let edge: CGFloat = 3
@@ -43,8 +44,13 @@ final class TileView: NSView {
         }
     }
 
+    var layout = TileLayout(boxRows: 0, widestLabel: 0) {
+        didSet { needsDisplay = true }
+    }
+
     var onClick: (() -> Void)?
     var onQuit: (() -> Void)?
+    var onDragged: (() -> Void)?
 
     private var press: ClickGesture?
     private var pressOrigin = NSPoint.zero
@@ -78,6 +84,7 @@ final class TileView: NSView {
         guard var press else { return }
         self.press = nil
         press.moved(to: NSEvent.mouseLocation)
+        if !press.isClick { onDragged?() }
         let outcome = PressOutcome(
             downOnQuit: pressOnQuit, upOnQuit: isOnQuit(event), isClick: press.isClick)
         switch outcome {
@@ -120,11 +127,21 @@ final class TileView: NSView {
         drawQuit()
         if let footer { drawFooter(footer) }
         guard let state else { return }
-        if case .rows(let rows) = state {
-            drawRows(rows)
+        if case .rows(let rows, _) = state {
+            drawRows(rows, from: 0)
         } else if let status = state.status {
             drawStatus(status)
         }
+        drawRows(state.boxRows, from: 3)
+    }
+
+    /// The width of the widest box label in the font box rows are drawn in.
+    static func widestLabel(_ rows: [DisplayRow]) -> CGFloat {
+        let font = signFont(size: TileLayout.compactLabelFontSize, weight: .medium)
+        let widths = rows.map {
+            NSAttributedString(string: $0.label, attributes: [.font: font]).size().width
+        }
+        return widths.max() ?? 0
     }
 
     /// The × glyph centred in its hit rectangle.
@@ -158,14 +175,17 @@ final class TileView: NSView {
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
-    private func drawRows(_ rows: [DisplayRow]) {
-        let labelFont = signFont(size: 17, weight: .medium)
-        let countFont = signFont(size: 22, weight: .medium)
-        let left: CGFloat = 20
-        let right = bounds.maxX - 18
-        let rowHeight: CGFloat = 36
-        var middle = bounds.midY + rowHeight
-        for row in rows {
+    /// Draws `rows` from row `first` down: the light, the label (truncated at
+    /// the tail when too wide) and the count at the right.
+    private func drawRows(_ rows: [DisplayRow], from first: Int) {
+        let labelFont = signFont(size: layout.labelFontSize, weight: .medium)
+        let countFont = signFont(size: layout.countFontSize, weight: .medium)
+        let left = TileLayout.lightX
+        let right = bounds.maxX - TileLayout.rightInset
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        for (index, row) in rows.enumerated() {
+            let middle = layout.rowMidY(first + index)
             if row.lit {
                 let light = NSRect(x: left, y: middle - 4, width: 8, height: 8)
                 Palette.stampRed.setFill()
@@ -177,14 +197,20 @@ final class TileView: NSView {
             }
             let label = NSAttributedString(
                 string: row.label,
-                attributes: [.font: labelFont, .foregroundColor: Palette.brass])
-            label.draw(at: NSPoint(x: left + 16, y: middle - label.size().height / 2))
+                attributes: [
+                    .font: labelFont, .foregroundColor: Palette.brass, .paragraphStyle: style,
+                ])
+            let labelHeight = label.size().height
+            label.draw(
+                with: NSRect(
+                    x: TileLayout.labelX, y: middle - labelHeight / 2,
+                    width: layout.labelMaxWidth, height: labelHeight),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             let count = NSAttributedString(
                 string: row.count,
                 attributes: [.font: countFont, .foregroundColor: Palette.paper])
             let size = count.size()
             count.draw(at: NSPoint(x: right - size.width, y: middle - size.height / 2))
-            middle -= rowHeight
         }
     }
 
@@ -194,7 +220,7 @@ final class TileView: NSView {
         let text = NSAttributedString(
             string: status,
             attributes: [
-                .font: signFont(size: 20, weight: .medium),
+                .font: signFont(size: layout.statusFontSize, weight: .medium),
                 .foregroundColor: Palette.paper,
                 .paragraphStyle: style,
             ])
@@ -204,7 +230,7 @@ final class TileView: NSView {
             options: [.usesLineFragmentOrigin]
         ).height
         let line = NSRect(
-            x: box.minX, y: bounds.midY - height / 2, width: box.width, height: height)
+            x: box.minX, y: layout.statusMidY - height / 2, width: box.width, height: height)
         text.draw(with: line, options: [.usesLineFragmentOrigin])
     }
 }
