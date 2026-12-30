@@ -150,7 +150,8 @@ final class TileController: NSObject, NSApplicationDelegate {
         lastOutcome = outcome
         let state = watcherState.display(outcome)
         let layout = TileLayout(
-            boxRows: state.boxRows.count, widestLabel: TileView.widestLabel(state.boxRows))
+            fullRows: state.fullBoxRows.count, collapsedRows: state.collapsedBoxRows.count,
+            widestLabel: TileView.widestLabel(state.boxRows))
         if layout != view.layout {
             view.layout = layout
             window?.setFrame(tileFrame(size: layout.size), display: true)

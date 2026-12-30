@@ -1,21 +1,28 @@
 /// One row of the tile: a label, its count as shown and its light. A box row
-/// also carries its unopened count as shown, for VoiceOver.
+/// also carries its unopened count as shown, for VoiceOver. A collapsed row is
+/// an agent box with nothing in line: drawn short and dim, its name only.
 public struct DisplayRow: Equatable, Sendable {
     public let label: String
     public let count: String
     public let lit: Bool
     public let unopened: String?
+    public let collapsed: Bool
 
-    public init(label: String, count: String, lit: Bool, unopened: String? = nil) {
+    public init(
+        label: String, count: String, lit: Bool, unopened: String? = nil, collapsed: Bool = false
+    ) {
         self.label = label
         self.count = count
         self.lit = lit
         self.unopened = unopened
+        self.collapsed = collapsed
     }
 }
 
 /// What the tile draws for a glance outcome: the five rows or `All clear`,
-/// each followed by one row per agent box; or a status text with no box rows.
+/// each followed by one row per agent box (the full rows of boxes with letters
+/// in line, then the collapsed rows of empty boxes, each group in glance's
+/// order); or a status text with no box rows.
 public enum DisplayState: Equatable, Sendable {
     case allClear(boxes: [DisplayRow])
     case rows([DisplayRow], boxes: [DisplayRow])
@@ -30,11 +37,17 @@ public enum DisplayState: Equatable, Sendable {
                 ("To answer", counts.toAnswer), ("In line", counts.inLine),
                 ("Flagged", counts.flagged), ("To sign", counts.toSign), ("Owed", counts.owed),
             ]
-            let boxes = counts.boxes.map {
+            let full = counts.boxes.filter { $0.count > 0 }.map {
                 DisplayRow(
                     label: $0.displayName, count: formatCount($0.count), lit: $0.unopened > 0,
                     unopened: formatCount($0.unopened))
             }
+            let collapsed = counts.boxes.filter { $0.count == 0 }.map {
+                DisplayRow(
+                    label: $0.displayName, count: "0", lit: false,
+                    unopened: formatCount($0.unopened), collapsed: true)
+            }
+            let boxes = full + collapsed
             if values.allSatisfy({ $0.1 == 0 }) {
                 self = .allClear(boxes: boxes)
             } else {
@@ -59,7 +72,7 @@ public enum DisplayState: Equatable, Sendable {
         }
     }
 
-    /// The box rows, in glance's order; none for the two status texts.
+    /// The box rows, full then collapsed; none for the two status texts.
     public var boxRows: [DisplayRow] {
         switch self {
         case .allClear(let boxes), .rows(_, let boxes): boxes
@@ -67,15 +80,26 @@ public enum DisplayState: Equatable, Sendable {
         }
     }
 
+    /// The box rows drawn full, for boxes with letters in line.
+    public var fullBoxRows: [DisplayRow] { boxRows.filter { !$0.collapsed } }
+
+    /// The box rows drawn collapsed, for boxes with nothing in line.
+    public var collapsedBoxRows: [DisplayRow] { boxRows.filter(\.collapsed) }
+
     /// The text VoiceOver speaks: each row as `<label> <count>`, else the status
-    /// text, then each box as `, <name> <count>, <unopened> unopened`.
+    /// text, then each full box as `, <name> <count>, <unopened> unopened` and
+    /// each collapsed one as `, <name> empty`.
     public var accessibilityText: String {
         var text = status ?? ""
         if case .rows(let rows, _) = self {
             text = rows.map { "\($0.label) \($0.count)" }.joined(separator: ", ")
         }
         for box in boxRows {
-            text += ", \(box.label) \(box.count), \(box.unopened ?? "0") unopened"
+            if box.collapsed {
+                text += ", \(box.label) empty"
+            } else {
+                text += ", \(box.label) \(box.count), \(box.unopened ?? "0") unopened"
+            }
         }
         return text
     }
