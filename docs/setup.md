@@ -884,8 +884,9 @@ its top-right corner or with `<checkout>/scripts/window-stop.sh`; either
 stops its window too. A press on the × that moves more than a few points
 drags the tile instead, and quits nothing.
 
-The tile shows three counts, `In line`, `Flagged` and `To sign`, with a red
-light by each one above 0, or `All clear` when all three are 0. Under them
+The tile shows four counts, `In line`, `Flagged`, `To sign` and `Owed`
+(replies agents were asked for and have not sent for over 4 hours), with a
+red light by each one above 0, or `All clear` when all four are 0. Under them
 is a row per agent box with its waiting letters, lit red while any is
 unopened; the tile grows to fit them. It shows
 `No post office` when there is no store yet and `Can't read the post office`
@@ -895,7 +896,7 @@ for changes. A footer under them says `Window stopped` while the
 window is down (the tile restarts it, waiting 1 second at first and up to 60)
 or `Window running elsewhere` when another window holds port 7312. Drag the
 tile to move it; it remembers its place by its top-left corner. A tile built
-before the box rows shows `Can't read the post office` until you run
+before the `Owed` row shows `Can't read the post office` until you run
 `install-desk-tile.sh` again.
 
 The tile owns the window: it runs `postoffice window` itself and keeps the
@@ -937,6 +938,14 @@ has one), which you ask about separately ("check your email").
 
 After installing it, start a new session and say "check the postoffice". The
 first line of the answer names the skill version and the agent's box.
+
+The skill's version is its own. What it must match is the server's protocol:
+`whoami` returns `protocol`, an integer the server raises whenever the tools
+agents depend on change (a tool, an argument, a result key or a refusal
+text). Each instance skill declares the protocol it was written for in its
+front matter, as `protocol: <n>`, calls `whoami` when it checks its box, and
+when the two differ reports `postoffice protocol mismatch: skill <a>, server
+<b>`, so you know to regenerate that skill from the template.
 
 ## 8. Troubleshooting
 

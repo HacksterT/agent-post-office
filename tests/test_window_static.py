@@ -411,6 +411,7 @@ MARKS = (
     ".flag-rules",
     ".unscreened-mark",
     ".clip",
+    ".owed-tag",
 )
 # The marks that sit in the envelope's grid; the rule ids ride inside the flag.
 AREA_MARKS = tuple(name for name in MARKS if name != ".flag-rules")
@@ -471,7 +472,8 @@ def test_window_js_labels_the_envelope_with_the_full_summary():
         ": " +
         asText(row.summary) +
         (row.read_at == null ? ", unopened" : ", opened") +
-        screeningLabel(screening),
+        screeningLabel(screening) +
+        owedLabel(row),
     );"""
     ) in envelope
     assert 'summary.className = "summary";' in envelope
@@ -1373,6 +1375,30 @@ def test_window_js_lists_the_open_counter_first_in_the_strip():
     assert "count === null" in item
     assert 'button.setAttribute("aria-label", label);' in item
     assert 'target.tagName === "BUTTON"' in item
+
+
+def test_window_js_marks_owed_letters_and_lists_owed_replies():
+    javascript = _read("window.js")
+    envelope = _function_body(javascript, "fillEnvelope")
+    assert 'if (row.owed === true) button.append(tag("owed-tag", "Reply owed"));' in (
+        envelope
+    )
+    stub = _function_body(javascript, "fillStub")
+    assert 'tag("owed-tag", "Reply owed")' in stub
+    assert "owedLabel(row)" in _function_body(javascript, "stampStub")
+    assert '", reply owed"' in _function_body(javascript, "owedLabel")
+    sync = _function_body(javascript, "syncAttention")
+    assert sync.index('"Flagged"') < sync.index('"Owed replies"')
+    assert 'attentionItem("Owed replies", owedCount' in sync
+    assert "if (owedCount > 0)" in sync
+    load = _function_body(javascript, "loadOwed")
+    assert 'fetch("/api/owed")' in load
+    assert "syncAttention();" in load
+    assert "loadOwed();" in _function_body(javascript, "tickFull")
+    assert "loadOwed();" in _function_body(javascript, "boot")
+    assert "loadOwed" not in _function_body(javascript, "showAdmin")
+    css = _read("window.css")
+    assert "order: 2;" in _own_rule(css, ".stub .owed-tag")
 
 
 def test_window_css_styles_the_counter_pill_red():

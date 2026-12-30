@@ -104,6 +104,7 @@ async def test_lists_exactly_the_tools_and_whoami_names_the_box(url):
         assert await call(session, "whoami") == {
             "box_id": "claude_code",
             "current_repo": None,
+            "protocol": 1,
         }
     async with mcp_session(url, issue("troy")) as (session, _):
         assert (await call(session, "whoami"))["box_id"] == "troy"
@@ -695,7 +696,7 @@ def test_repo_comes_from_each_request_not_the_session(url, tmp_path):
         url, token, session_id, {"X-PostOffice-Repo-Path": str(second)}
     )
     content = rpc_message(response)["result"]["structuredContent"]
-    assert content == {"box_id": "claude_code", "current_repo": "second"}
+    assert content == {"box_id": "claude_code", "current_repo": "second", "protocol": 1}
 
 
 @pytest.mark.anyio

@@ -21,10 +21,14 @@ KEY = "test-launch-key"
 BASE = f"http://127.0.0.1:{PORT}"
 IDLE_BOXES = (
     '[{"box_id": "claude_code", "display_name": "Claude Code", "unopened": 0,'
-    ' "count": 0}, {"box_id": "claude_desktop", "display_name": "Claude Desktop",'
-    ' "unopened": 0, "count": 0}]'
+    ' "count": 0, "owed": 0}, {"box_id": "claude_desktop", "display_name":'
+    ' "Claude Desktop", "unopened": 0, "count": 0, "owed": 0}]'
 )
-EMPTY = '{"in_line": 0, "flagged": 0, "to_sign": 0, "boxes": ' + IDLE_BOXES + "}\n"
+EMPTY = (
+    '{"in_line": 0, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": '
+    + IDLE_BOXES
+    + "}\n"
+)
 
 
 def screen(
@@ -60,8 +64,8 @@ def counts(home: Path) -> dict[str, Any]:
 
 
 def totals(found: dict[str, Any]) -> dict[str, Any]:
-    """The three counts for Troy, without the box list."""
-    return {key: value for key, value in found.items() if key != "boxes"}
+    """The three counts for Troy, without the owed count or the box list."""
+    return {key: value for key, value in found.items() if key not in ("owed", "boxes")}
 
 
 def window_client(home: Path) -> TestClient:
@@ -188,6 +192,7 @@ def test_boxes_match_the_window(conn, clock, postoffice_home):
                 if row["recipient_box"] == box["box_id"] and row["read_at"] is None
             ),
             "count": sum(1 for row in waiting if row["recipient_box"] == box["box_id"]),
+            "owed": 0,
         }
         for box in listed
         if box["box_id"] != "troy"
@@ -198,19 +203,39 @@ def test_boxes_match_the_window(conn, clock, postoffice_home):
             "display_name": "Claude Code",
             "unopened": 1,
             "count": 1,
+            "owed": 0,
         },
         {
             "box_id": "claude_desktop",
             "display_name": "Claude Desktop",
             "unopened": 0,
             "count": 0,
+            "owed": 0,
         },
-        {"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2},
-        {"box_id": "quiet", "display_name": "Quiet", "unopened": 0, "count": 0},
+        {
+            "box_id": "grok",
+            "display_name": "Grok",
+            "unopened": 1,
+            "count": 2,
+            "owed": 0,
+        },
+        {
+            "box_id": "quiet",
+            "display_name": "Quiet",
+            "unopened": 0,
+            "count": 0,
+            "owed": 0,
+        },
     ]
     found = counts(postoffice_home)
     assert found["boxes"] == window_boxes
-    assert list(found["boxes"][0]) == ["box_id", "display_name", "unopened", "count"]
+    assert list(found["boxes"][0]) == [
+        "box_id",
+        "display_name",
+        "unopened",
+        "count",
+        "owed",
+    ]
     assert totals(found) == {"in_line": 1, "flagged": 0, "to_sign": 1}
 
 
@@ -250,6 +275,7 @@ def test_released_letters_count_and_held_ones_do_not(conn, clock, postoffice_hom
         "display_name": "Claude Desktop",
         "unopened": 1,
         "count": 1,
+        "owed": 0,
     }
 
 
@@ -265,6 +291,7 @@ def test_troy_and_inactive_boxes_are_not_listed(conn, clock, postoffice_home):
             "display_name": "Claude Code",
             "unopened": 0,
             "count": 0,
+            "owed": 0,
         }
     ]
 
@@ -277,8 +304,9 @@ def test_prints_one_json_line(conn, clock, capsys):
     assert out.endswith("\n")
     assert out.count("\n") == 1
     found = json.loads(out)
-    assert list(found) == ["in_line", "flagged", "to_sign", "boxes"]
+    assert list(found) == ["in_line", "flagged", "to_sign", "owed", "boxes"]
     assert all(type(value) is int for value in totals(found).values())
+    assert type(found["owed"]) is int
     assert totals(found) == {"in_line": 1, "flagged": 0, "to_sign": 0}
     assert found["boxes"] == json.loads(IDLE_BOXES)
 
@@ -390,7 +418,9 @@ def test_needs_no_token_keychain_or_server(conn, clock, tmp_path):
     assert finished.returncode == 0
     assert finished.stderr == ""
     assert finished.stdout == (
-        '{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": ' + IDLE_BOXES + "}\n"
+        '{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": '
+        + IDLE_BOXES
+        + "}\n"
     )
     assert not marker.exists()
 

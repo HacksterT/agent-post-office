@@ -635,6 +635,11 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "--include-read", action="store_true", help="include mail you have read"
     )
     cmd.add_argument("--limit", type=int, help="at most this many headers (1 to 100)")
+    cmd.add_argument(
+        "--owed",
+        action="store_true",
+        help="list the letters you owe a reply instead, acked or not",
+    )
 
     cmd = commands.add_parser("read", help="open one message and mark it read")
     mail_server(cmd)

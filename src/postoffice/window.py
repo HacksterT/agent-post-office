@@ -179,13 +179,14 @@ DELIVERY_KEYS = (
 )
 THREAD_KEYS = ("message_id", "sender_box", "summary", "created_at")
 # The names of a MAIL_SQL row's columns, in order.
-COUNTER_KEYS = (*HEADER_KEYS, "parts_json", "status", "rules", "mark")
+COUNTER_KEYS = (*HEADER_KEYS, "parts_json", "status", "rules", "mark", "owed")
 # Per active box: every unacked delivery, plus the deliveries acked at or after
 # the cutoff (the first parameter, HANDLED_HOLD_HOURS before the request), at
 # most the HANDLED_CAP_PER_BOX with the latest acked_at. The time filter and
 # the ranking run before the `since` filter. Each row ends with parts_json,
-# the letter's screening status and rules, and Troy's review mark. Certified and rejected letters are
-# left out by mail.NOT_HELD.
+# the letter's screening status and rules, Troy's review mark, and 1 when the
+# recipient owes the letter a reply (mail.OWED), else 0. Certified and
+# rejected letters are left out by mail.NOT_HELD.
 MAIL_SQL = f"""
 WITH ranked AS (
   SELECT d.*, ROW_NUMBER() OVER (
@@ -198,7 +199,7 @@ WITH ranked AS (
 SELECT d.message_id, m.thread_id, m.sender_box, d.recipient_box,
   d.recipient_repo, m.kind, m.summary, m.task_state, m.created_at,
   d.read_at, d.acked_at, d.notified_at, m.parts_json, s.status, s.rules,
-  r.mark
+  r.mark, {mail.OWED} AS owed
 FROM ranked d
 JOIN messages m ON m.message_id = d.message_id
 LEFT JOIN screenings s ON s.message_id = d.message_id
@@ -220,6 +221,22 @@ def handled_cutoff() -> str:
 def counter_rows(conn: sqlite3.Connection, since: str = "") -> list[Any]:
     """Return the counter's MAIL_SQL rows after `since` (all for ""), cut off now."""
     return conn.execute(MAIL_SQL, (handled_cutoff(), since)).fetchall()
+
+
+def overdue_by_box(conn: sqlite3.Connection) -> dict[str, int]:
+    """Return each active box's overdue owed deliveries (mail.owed), troy's
+    included, keyed by box id; a box with none is left out."""
+    active = {box_id for box_id, _name in active_boxes(conn)}
+    found: dict[str, int] = {}
+    for owed in mail.owed(conn):
+        if owed["overdue"] and owed["debtor_box"] in active:
+            found[owed["debtor_box"]] = found.get(owed["debtor_box"], 0) + 1
+    return found
+
+
+def owed_total(by_box: dict[str, int]) -> int:
+    """Return the overdue owed deliveries in `by_box` that troy does not owe."""
+    return sum(count for box_id, count in by_box.items() if box_id != SENDER)
 
 
 def active_boxes(conn: sqlite3.Connection) -> list[tuple[str, str]]:
@@ -615,12 +632,27 @@ def build_window_app(
         return JSONResponse(
             [
                 {
-                    **dict(zip(HEADER_KEYS, row[:-4])),
-                    "has_files": has_files(row[-4]),
-                    "screening": screening(row[-3], row[-2], row[-1]),
+                    **dict(zip(HEADER_KEYS, row[:-5])),
+                    "has_files": has_files(row[-5]),
+                    "screening": screening(row[-4], row[-3], row[-2]),
+                    "owed": bool(row[-1]),
                 }
                 for row in rows
             ]
+        )
+
+    def owed_counts(request: Request) -> Response:
+        with closing(read_only(home)) as conn:
+            by_box = overdue_by_box(conn)
+        return JSONResponse(
+            {
+                "owed": owed_total(by_box),
+                "boxes": {
+                    box_id: count
+                    for box_id, count in by_box.items()
+                    if box_id != SENDER
+                },
+            }
         )
 
     def message(request: Request) -> Response:
@@ -1056,6 +1088,7 @@ def build_window_app(
                 methods=["POST"],
             ),
             Route("/api/mail", mail_headers, methods=["GET"]),
+            Route("/api/owed", owed_counts, methods=["GET"]),
             Route("/api/messages/{message_id}", message, methods=["GET"]),
             Route("/api/admin/repos", admin_repos, methods=["GET"]),
             Route("/api/admin/repos", admin_add_repo, methods=["POST"]),

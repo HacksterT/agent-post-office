@@ -4,17 +4,27 @@ import Testing
 @testable import DeskTileCore
 
 @Suite struct LayoutTests {
-    @Test func noBoxRowsIsTodaysTile() {
+    @Test func noBoxRowsIsThe158Tile() {
         for widest in [CGFloat(0), 60, 500] {
             let layout = TileLayout(boxRows: 0, widestLabel: widest)
             #expect(layout.size == CGSize(width: 158, height: 158))
             #expect(layout.labelFontSize == 17)
             #expect(layout.countFontSize == 22)
             #expect(layout.statusFontSize == 20)
-            #expect(layout.rowHeight == 36)
-            #expect((0..<3).map(layout.rowMidY) == [115, 79, 43])
-            #expect(layout.statusMidY == 79)
+            #expect(layout.rowHeight == 26)
+            #expect((0..<4).map(layout.rowMidY) == [119, 93, 67, 41])
+            #expect(layout.statusMidY == 80)
         }
+    }
+
+    @Test func theFourSummaryRowsFitThe158TileWithNoBoxRows() {
+        let layout = TileLayout(boxRows: 0, widestLabel: 0)
+        let bounds = CGRect(origin: .zero, size: layout.size)
+        let top = layout.rowMidY(0) + layout.rowHeight / 2
+        let bottom = layout.rowMidY(TileLayout.summaryRows - 1) - layout.rowHeight / 2
+        #expect(TileLayout.summaryRows == 4)
+        #expect(top <= QuitButton.rect(in: bounds).minY)
+        #expect(bottom >= TileLayout.bottomMargin)
     }
 
     @Test func boxRowsUseSmallerFonts() {
@@ -41,18 +51,20 @@ import Testing
             let layout = TileLayout(boxRows: boxes, widestLabel: 40)
             let bounds = CGRect(origin: .zero, size: layout.size)
             let top = layout.rowMidY(0) + layout.rowHeight / 2
-            let bottom = layout.rowMidY(2 + boxes) - layout.rowHeight / 2
+            let bottom = layout.rowMidY(3 + boxes) - layout.rowHeight / 2
             #expect(top <= QuitButton.rect(in: bounds).minY)
             #expect(bottom >= TileLayout.bottomMargin)
             #expect(
                 layout.size.height
-                    == TileLayout.topMargin + CGFloat(3 + boxes) * 26 + TileLayout.bottomMargin)
+                    == TileLayout.topMargin + CGFloat(4 + boxes) * 26 + TileLayout.bottomMargin)
         }
     }
 
-    @Test func allClearSitsInTheMiddleOfTheThreeSummaryRows() {
-        let layout = TileLayout(boxRows: 2, widestLabel: 40)
-        #expect(layout.statusMidY == layout.rowMidY(1))
+    @Test func allClearSitsInTheMiddleOfTheFourSummaryRows() {
+        for boxes in [0, 2] {
+            let layout = TileLayout(boxRows: boxes, widestLabel: 40)
+            #expect(layout.statusMidY == (layout.rowMidY(1) + layout.rowMidY(2)) / 2)
+        }
     }
 
     @Test func theWidthIs158ForShortLabels() {

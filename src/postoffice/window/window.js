@@ -30,6 +30,8 @@
   let certifiedCount = 0;
   let placeWaiting = false;
   let flaggedCount = 0;
+  let owedCount = 0;
+  let owedByBox = {};
   let releaseOpener = null;
   let counterUntil = null;
 
@@ -176,7 +178,8 @@
         ": " +
         asText(row.summary) +
         (row.read_at == null ? ", unopened" : ", opened") +
-        screeningLabel(screening),
+        screeningLabel(screening) +
+        owedLabel(row),
     );
     clearChildren(button);
 
@@ -224,6 +227,12 @@
       quiet.textContent = "Unscreened";
       button.append(quiet);
     }
+    if (row.owed === true) button.append(tag("owed-tag", "Reply owed"));
+  }
+
+  // A letter that asked for a reply its recipient has not sent yet.
+  function owedLabel(row) {
+    return row.owed === true ? ", reply owed" : "";
   }
 
   // A stub is an acked letter's one-line receipt in its column's drawer.
@@ -247,6 +256,7 @@
     mark.append(when);
 
     button.append(sender, summary, mark);
+    if (row.owed === true) button.append(tag("owed-tag", "Reply owed"));
     stampStub(button, row);
   }
 
@@ -262,6 +272,7 @@
         ": " +
         asText(row.summary) +
         screeningLabel(screeningOf(row)) +
+        owedLabel(row) +
         ", handled " +
         rel.text,
     );
@@ -548,6 +559,9 @@
     }
     if (certifiedCount > 0) list.append(attentionItem("To sign", certifiedCount, postmaster));
     if (flaggedCount > 0) list.append(attentionItem("Flagged", flaggedCount, postmaster));
+    if (owedCount > 0) {
+      list.append(attentionItem("Owed replies", owedCount, owedTarget() || postmaster));
+    }
     const waiting = Array.from(columnByBox.values()).filter(function (column) {
       return column.unacked > 0;
     });
@@ -560,6 +574,47 @@
       list.append(attentionItem(column.name, column.unacked, column.section));
     }
     document.getElementById("attention-clear").hidden = list.children.length > 0;
+  }
+
+  // The column of the box that owes the most overdue replies (then by box id).
+  function owedTarget() {
+    let best = null;
+    for (const [boxId, count] of Object.entries(owedByBox)) {
+      const column = columnByBox.get(boxId);
+      if (column === undefined || typeof count !== "number" || count < 1) continue;
+      const better =
+        best === null || count > best.count || (count === best.count && boxId < best.boxId);
+      if (better) best = { boxId: boxId, count: count, section: column.section };
+    }
+    return best === null ? null : best.section;
+  }
+
+  // Overdue owed replies, the same counts glance prints. A failed read leaves
+  // the strip as it was.
+  async function loadOwed() {
+    let response = null;
+    try {
+      response = await fetch("/api/owed");
+    } catch (error) {
+      return;
+    }
+    if (isDenied(response)) {
+      showSession();
+      return;
+    }
+    if (!isOk(response)) return;
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch (error) {
+      return;
+    }
+    if (answer === null || typeof answer !== "object") return;
+    if (typeof answer.owed !== "number") return;
+    if (answer.boxes === null || typeof answer.boxes !== "object") return;
+    owedCount = answer.owed;
+    owedByBox = answer.boxes;
+    syncAttention();
   }
 
   function refreshTimes() {
@@ -802,6 +857,7 @@
     fullWaiting = true;
     if (!busy) runFull();
     loadCertified();
+    loadOwed();
   }
 
   function addField(parent, label, value) {
@@ -2245,6 +2301,7 @@
     loadFirst();
     loadCertified();
     loadCounter();
+    loadOwed();
   }
 
   boot();

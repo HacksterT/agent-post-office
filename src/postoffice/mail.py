@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+from datetime import datetime, timedelta
 from typing import Any, TypedDict
 from urllib.parse import urlsplit
 
@@ -94,6 +95,22 @@ DELIVERED_TO = (
     f" WHERE d.message_id = m.message_id AND d.recipient_box = ?) AND {NOT_HELD})"
 )
 SENT_OR_DELIVERED_TO = f"(m.sender_box = ? OR {DELIVERED_TO})"
+# A delivery `d` of a letter `m` is owed while the letter asked for a reply
+# (response_expected = 1), is not held, and the recipient has sent nothing in
+# its thread since: no message `r` from `d.recipient_box` in `m.thread_id`
+# later than `m` (by created_at, then by message id, a ULID, for the same
+# instant). Any later message in the thread clears it, with or without
+# in_reply_to. Acking has no effect on it, and each recipient owes its own
+# copy. It is derived when read: no column, no timer. The
+# messages_thread_id index serves the subquery.
+OWED = (
+    f"(m.response_expected = 1 AND {NOT_HELD} AND NOT EXISTS (SELECT 1"
+    " FROM messages r WHERE r.thread_id = m.thread_id"
+    " AND r.sender_box = d.recipient_box AND (r.created_at > m.created_at"
+    " OR (r.created_at = m.created_at AND r.message_id > m.message_id))))"
+)
+# An owed delivery is overdue once its letter is older than this.
+OWED_OVERDUE_HOURS = 4
 ENVELOPE_COLUMNS = (
     "m.message_id, m.thread_id, m.task_id, m.in_reply_to, m.sender_box,"
     " m.origin, m.kind, m.repo_id, m.summary, m.parts_json, m.task_state,"
@@ -266,6 +283,25 @@ class Event(TypedDict):
     repo_id: str | None
     summary: str
     response_expected: bool | None
+
+
+class Owed(TypedDict):
+    """An owed delivery: the letter's headers, the box that owes the reply
+    (`debtor_box`), its delivery's state, and the letter's age."""
+
+    message_id: str
+    thread_id: str
+    sender_box: str
+    debtor_box: str
+    recipient_repo: str | None
+    kind: str
+    repo_id: str | None
+    summary: str
+    created_at: str
+    read_at: str | None
+    acked_at: str | None
+    age_seconds: int
+    overdue: bool
 
 
 class DeliveryEvent(TypedDict):
@@ -735,19 +771,26 @@ def check_box(
     repo: str | None = None,
     include_read: bool = False,
     limit: int = CHECK_DEFAULT_LIMIT,
+    owed: bool = False,
 ) -> list[Header]:
     """Return headers of `box_id`'s un-acked deliveries, newest first.
 
     `repo` None means `current_repo` plus untagged deliveries (untagged only
     when there's no current repo), `*` means every repo, and a repo id means
-    that repo plus untagged. Never returns parts and changes no delivery.
+    that repo plus untagged. `owed` lists instead the deliveries `box_id`
+    owes a reply to (OWED), acked or not and read or not; the repo rule and
+    `limit` apply as usual. Never returns parts and changes no delivery.
     """
     if limit < 1:
         raise MailError("limit must be at least 1")
-    where = ["d.recipient_box = ?", "d.acked_at IS NULL"]
+    where = ["d.recipient_box = ?"]
     params: list[object] = [box_id]
-    if not include_read:
-        where.append("d.read_at IS NULL")
+    if owed:
+        where.append(OWED)
+    else:
+        where.append("d.acked_at IS NULL")
+        if not include_read:
+            where.append("d.read_at IS NULL")
     if repo is None:
         repo = current_repo
     elif repo != "*":
@@ -788,6 +831,63 @@ def check_box(
         )
         for row in rows
     ]
+
+
+def owed(
+    conn: sqlite3.Connection, box_id: str | None = None, *, now: str | None = None
+) -> list[Owed]:
+    """Return the owed deliveries (OWED), oldest first; only `box_id`'s when given.
+
+    Each carries its letter's age at `now` (default `db.utc_now()`) and
+    whether it is overdue: older than OWED_OVERDUE_HOURS. Changes nothing.
+    """
+    where = OWED
+    params: list[object] = []
+    if box_id is not None:
+        where += " AND d.recipient_box = ?"
+        params.append(box_id)
+    rows = conn.execute(
+        "SELECT m.message_id, m.thread_id, m.sender_box, d.recipient_box,"
+        " d.recipient_repo, m.kind, m.repo_id, m.summary, m.created_at,"
+        " d.read_at, d.acked_at"
+        " FROM deliveries d JOIN messages m ON m.message_id = d.message_id"
+        f" WHERE {where}"
+        " ORDER BY m.created_at, m.message_id, d.recipient_box",
+        params,
+    ).fetchall()
+    at = datetime.fromisoformat(now or db.utc_now())
+    overdue_after = timedelta(hours=OWED_OVERDUE_HOURS)
+    found = []
+    for row in rows:
+        age = at - datetime.fromisoformat(row[8])
+        found.append(
+            Owed(
+                message_id=row[0],
+                thread_id=row[1],
+                sender_box=row[2],
+                debtor_box=row[3],
+                recipient_repo=row[4],
+                kind=row[5],
+                repo_id=row[6],
+                summary=row[7],
+                created_at=row[8],
+                read_at=row[9],
+                acked_at=row[10],
+                age_seconds=max(0, int(age.total_seconds())),
+                overdue=age > overdue_after,
+            )
+        )
+    return found
+
+
+def owes(conn: sqlite3.Connection, box_id: str, message_id: str) -> bool:
+    """Return whether `box_id` owes a reply to its delivery of a message."""
+    row = conn.execute(
+        "SELECT 1 FROM deliveries d JOIN messages m ON m.message_id = d.message_id"
+        f" WHERE d.message_id = ? AND d.recipient_box = ? AND {OWED}",
+        (message_id, box_id),
+    ).fetchone()
+    return row is not None
 
 
 def _delivery_events(
