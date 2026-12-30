@@ -125,6 +125,7 @@ T = TypeVar("T")
 class WhoAmI(TypedDict):
     box_id: str
     current_repo: str | None
+    repo_path: str | None
 
 
 class BoxList(TypedDict):
@@ -355,12 +356,13 @@ class AuthMiddleware:
                     prefix = auth.hash_token(token)[: auth.MIN_PREFIX_LEN]
                     self.record_auth_fail(conn, prefix, door)
                     return None
+                repo_path = header_text(scope, REPO_PATH_HEADER)
                 repo_id = mail.resolve_repo(
-                    conn,
-                    header_text(scope, REPO_PATH_HEADER),
-                    header_text(scope, REPO_REMOTE_HEADER),
+                    conn, repo_path, header_text(scope, REPO_REMOTE_HEADER)
                 )
-            return context.Identity(box_id, repo_id, auth.hash_token(token), self.door)
+            return context.Identity(
+                box_id, repo_id, auth.hash_token(token), self.door, repo_path
+            )
         except BaseException:
             # The transaction rolled back, so drop what record_auth_fail counted.
             (
@@ -534,9 +536,17 @@ def create_app(
 
     @server.tool(annotations=READ_ONLY)
     def whoami() -> WhoAmI:
-        """Return your box id and the repo id of your current checkout, or null."""
+        """Return your box id, your checkout's repo id and the path you sent.
+
+        `current_repo` is the registered repo your checkout matched, or null.
+        `repo_path` is the checkout path your client sent, or null when it
+        sent none (it is outside a git checkout). A null repo with a path
+        means that checkout is not registered, or matches more than one repo.
+        """
         identity = WhoAmI(
-            box_id=context.current_caller(), current_repo=context.current_repo()
+            box_id=context.current_caller(),
+            current_repo=context.current_repo(),
+            repo_path=context.current_repo_path(),
         )
         return call("whoami", lambda conn: identity)
 

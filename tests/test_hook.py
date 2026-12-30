@@ -190,6 +190,18 @@ async def test_token_from_the_keychain(url, repo_a, wired, plain_dir):
     assert_lists_task(context_of(run), message_id)
 
 
+@pytest.mark.anyio
+async def test_repo_dir_does_not_override_the_input_cwd(url, repo_a, wired, plain_dir):
+    """Only the shim and `postoffice mail` read POSTOFFICE_REPO_DIR."""
+    message_id = await send_task(url, wired)
+    wired.env["POSTOFFICE_REPO_DIR"] = str(repo_a.parent / "repo-b")
+    run = run_hook(wired, plain_dir, hook_input(repo_a))
+    assert_lists_task(context_of(run), message_id)
+    wired.env["POSTOFFICE_REPO_DIR"] = str(repo_a)
+    run = run_hook(wired, plain_dir, hook_input(repo_a.parent / "repo-b"))
+    assert (run.code, run.stdout, run.stderr) == (0, "", "")
+
+
 def test_no_mail_prints_nothing(repo_a, wired, plain_dir):
     run = run_hook(wired, plain_dir, hook_input(repo_a))
     assert (run.code, run.stdout, run.stderr) == (0, "", "")

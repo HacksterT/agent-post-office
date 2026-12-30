@@ -82,6 +82,9 @@ TROY_REFUSED = (
 UNNAMED_REFUSED = "postoffice: refusing the server: it did not name the token's box"
 REPO_PATH_HEADER = "X-PostOffice-Repo-Path"
 REPO_REMOTE_HEADER = "X-PostOffice-Repo-Remote"
+# The checkout the shim and `postoffice mail` detect the repo in, in place of
+# the working directory (never the SessionStart hook, which uses its cwd).
+REPO_DIR_ENV = "POSTOFFICE_REPO_DIR"
 INLINE_MAX_BYTES = mail.MESSAGE_MAX_BYTES
 TOOL_NAMES = (
     "whoami",
@@ -273,6 +276,22 @@ def detect_repo(cwd: str | None = None) -> tuple[str | None, dict[str, str]]:
     if remote is not None:
         headers[REPO_REMOTE_HEADER] = strip_userinfo(remote)
     return top, headers
+
+
+def detect_process_repo() -> tuple[str | None, dict[str, str]]:
+    """Return `detect_repo` for this process's checkout.
+
+    That is `$POSTOFFICE_REPO_DIR` when it is set and not empty, for a host
+    that can't choose the working directory it launches the shim in, else
+    the working directory. A relative path, or one that is not an existing
+    directory, gives no repo: git never runs anywhere else in its place.
+    """
+    pinned = os.environ.get(REPO_DIR_ENV)
+    if not pinned:
+        return detect_repo()
+    if not os.path.isabs(pinned) or not os.path.isdir(pinned):
+        return None, {}
+    return detect_repo(pinned)
 
 
 def folded_parts(path: str) -> tuple[str, ...]:
@@ -911,7 +930,7 @@ async def read_events(
 
 
 async def serve(url: str) -> None:
-    top, headers = detect_repo()
+    top, headers = detect_process_repo()
     async with anyio.create_task_group() as tasks:
         refused = token.box_id() == "troy" or not loopback(url)
         token_value = None if refused else token.load_token()

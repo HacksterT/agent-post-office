@@ -23,13 +23,15 @@ class Identity:
     `token_hash` is the sha256 of the request's token, never the token, so a
     long-lived request can check the credential is still live. It is left out
     of the repr. `door` is the door of the listener that authenticated the
-    request, which the box's stored door matched then.
+    request, which the box's stored door matched then. `repo_path` is the
+    repo path header the request carried, as sent and unchecked, or None.
     """
 
     box_id: str
     repo_id: str | None
     token_hash: str = field(repr=False)
     door: str
+    repo_path: str | None = None
 
 
 def bind(scope: Scope, identity: Identity) -> Scope:
@@ -56,3 +58,8 @@ def current_caller() -> str:
 def current_repo() -> str | None:
     """Return the caller's current repo id, or None when none matched."""
     return _identity().repo_id
+
+
+def current_repo_path() -> str | None:
+    """Return the repo path header the caller sent, or None when it sent none."""
+    return _identity().repo_path

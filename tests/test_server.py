@@ -104,6 +104,7 @@ async def test_lists_exactly_the_tools_and_whoami_names_the_box(url):
         assert await call(session, "whoami") == {
             "box_id": "claude_code",
             "current_repo": None,
+            "repo_path": None,
         }
     async with mcp_session(url, issue("troy")) as (session, _):
         assert (await call(session, "whoami"))["box_id"] == "troy"
@@ -491,6 +492,48 @@ async def test_current_repo_from_headers(url, tmp_path):
 
 
 @pytest.mark.anyio
+async def test_whoami_repo_path_is_the_header_as_sent(url, tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    add_repo("demo", checkout, "https://github.com/o/r")
+    token = issue("claude_code")
+
+    async with mcp_session(url, token) as (session, _):
+        assert await call(session, "whoami") == {
+            "box_id": "claude_code",
+            "current_repo": None,
+            "repo_path": None,
+        }
+
+    headers = {"X-PostOffice-Repo-Path": str(checkout)}
+    async with mcp_session(url, token, headers) as (session, _):
+        assert await call(session, "whoami") == {
+            "box_id": "claude_code",
+            "current_repo": "demo",
+            "repo_path": str(checkout),
+        }
+
+    # Not checked against the store: an unregistered or relative path is
+    # echoed back as sent, beside a null repo.
+    for sent in (str(tmp_path / "unregistered"), "relative/path"):
+        headers = {"X-PostOffice-Repo-Path": sent}
+        async with mcp_session(url, token, headers) as (session, _):
+            assert await call(session, "whoami") == {
+                "box_id": "claude_code",
+                "current_repo": None,
+                "repo_path": sent,
+            }
+
+    headers = {"X-PostOffice-Repo-Remote": "git@github.com:o/r.git"}
+    async with mcp_session(url, token, headers) as (session, _):
+        assert await call(session, "whoami") == {
+            "box_id": "claude_code",
+            "current_repo": "demo",
+            "repo_path": None,
+        }
+
+
+@pytest.mark.anyio
 async def test_inactive_repo_resolves_to_no_repo_until_reactivated(url, tmp_path):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
@@ -695,7 +738,11 @@ def test_repo_comes_from_each_request_not_the_session(url, tmp_path):
         url, token, session_id, {"X-PostOffice-Repo-Path": str(second)}
     )
     content = rpc_message(response)["result"]["structuredContent"]
-    assert content == {"box_id": "claude_code", "current_repo": "second"}
+    assert content == {
+        "box_id": "claude_code",
+        "current_repo": "second",
+        "repo_path": str(second),
+    }
 
 
 @pytest.mark.anyio
