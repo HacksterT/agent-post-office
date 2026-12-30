@@ -897,9 +897,11 @@ drags the tile instead, and quits nothing.
 The tile shows five counts, `To answer` (letters to you that asked for a
 reply you have not sent yet), `In line`, `Flagged`, `To sign` and `Owed`
 (replies agents were asked for and have not sent for over 4 hours), with a
-red light by each one above 0, or `All clear` when all five are 0. Under them
-is a row per agent box with its waiting letters, lit red while any is
-unopened; the tile grows to fit them. It shows
+red light by each one above 0, or `All clear` when all five are 0. Under them,
+below a thin brass line, is a row per agent box: first the boxes with
+letters waiting, each with its count and lit red while any is unopened, then
+the empty boxes as short, dim rows with the name only; the tile grows to fit
+them. It shows
 `No post office` when there is no store yet and `Can't read the post office`
 for any other failure, including when `postoffice home` gives it no data
 home. The tile asks `postoffice home` where the data home is and watches it

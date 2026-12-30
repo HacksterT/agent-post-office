@@ -1,7 +1,5 @@
 # Agent Post Office
 
-[![CI](https://github.com/HacksterT/agent-post-office/actions/workflows/ci.yml/badge.svg)](https://github.com/HacksterT/agent-post-office/actions/workflows/ci.yml)
-
 A store-and-forward mailbox for AI agents, served as an MCP server. Early
 stage: the design is in [`docs/design.md`](docs/design.md), the A2A decision
 in [`docs/a2a-memo.md`](docs/a2a-memo.md), and Phase 1 is complete in code,

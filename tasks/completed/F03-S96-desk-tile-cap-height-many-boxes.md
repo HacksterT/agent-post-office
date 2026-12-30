@@ -1,7 +1,7 @@
 ---
 type: parking-lot-item
 feature: F03
-status: draft
+status: completed
 created: 2026-12-09
 priority: should-have
 ---
@@ -10,6 +10,8 @@ priority: should-have
 
 **Feature:** F03 — Parking Lot
 **Captured from:** factory job 129-desk-tile-a-row (#362), round-1/review-ux.md Notes and round-1/review-ui.md Notes
+
+**Replaced by F03-S103:** empty boxes now collapse into 16-point rows instead of the tile capping its height, so this story was not built.
 
 ## Summary
 

@@ -1600,22 +1600,31 @@ brass and sign font. Run it with `swift run desk-tile` in
 `apps/desk-tile/`. It shows five rows, `To answer` (glance's `to_answer`,
 first since it is what needs Troy most), `In line`, `Flagged`, `To sign`
 and `Owed` (glance's `owed`), each with its count (`99+` over 99) and a red
-light when above 0, or `All clear` when all five are 0, then one row per box in glance's `boxes`, in
-its order (so under `All clear` too): the box's display name, its `count`
-(`99+` over 99) at the right, and the red light on the left while its
-`unopened` is above 0. It shows `No post office` when glance exits 1 with
+light when above 0, or `All clear` when all five are 0, then one row per box
+in glance's `boxes` (so under `All clear` too), in two groups, each in
+glance's order: first a full row for each box whose `count` is above 0, with
+the box's display name, its `count` (`99+` over 99) at the right, and the red
+light on the left while its `unopened` is above 0; then a collapsed row for
+each box whose `count` is 0, with its display name only, in a smaller font
+(12 points) at the label colour with 55% opacity, no count and no light. A
+1-point brass rule, inset to the row margins (from the light's left edge to
+the counts' right edge), sits between the summary rows and the first box row,
+with 4 points of space above and below it; there is no rule without box rows.
+It shows `No post office` when glance exits 1 with
 `postoffice: no post office store at`, and `Can't read the post office` for
 any other failure (earlier counts are never shown after one); neither status
 text has box rows. A box's own `owed` is parsed but not drawn. The size
-comes from `TileLayout` in `DeskTileCore`: every row is 26 points, and the
-five summary rows fill the space between the × row and the footer line
-(`All clear` centred in their place, on the third). With no box rows the
-tile is 158 wide by 184 tall with its larger fonts (labels 17, counts 22,
-status 20); with box rows the fonts are smaller (labels 15 points, counts
-18, status 18), and the tile grows taller to fit every row between the ×
-row and the footer line, never under 184, and wider than 158 only when the
-widest box label needs it, up to 240 points, a label still too wide being
-truncated at the tail.
+comes from `TileLayout` in `DeskTileCore`: summary rows and full box rows
+are 26 points, collapsed box rows 16 points, and the five summary rows fill
+the space between the × row and the footer line (`All clear` centred in
+their place, on the third). With no box rows the tile is 158 wide by 184
+tall with its larger fonts (labels 17, counts 22, status 20); with box rows
+the fonts are smaller (labels 15 points, counts 18, status 18, collapsed
+labels 12), and the tile is as tall as the × row, the five summary rows, the
+rule (9 points with its space), 26 points per full row, 16 per collapsed row
+and the footer line, never under 184, and wider than 158 only when the
+widest box label, full or collapsed, each measured in its own font, needs
+it, up to 240 points, a label still too wide being truncated at the tail.
 Glance must print exactly its six top-level keys and five box keys, so a
 tile built before glance printed `to_answer` shows `Can't read the post office`
 against the new glance (and a new tile against an older glance) until it
@@ -1635,9 +1644,10 @@ nothing (`PressOutcome`). The tile
 itself is one accessibility element with the button role, labelled `Post
 office`, whose value is the shown state as text (the five rows as `To
 answer 0, In line 3, Flagged 0, To sign 1, Owed 0`, or the status text),
-then for each box row `, <display name> <count>, <unopened> unopened`
+then for each full box row `, <display name> <count>, <unopened> unopened`
+and for each collapsed one `, <display name> empty`, in the order drawn
 (counts as drawn; with boxes, `To answer 0, In line 3, Flagged 0, To sign
-1, Owed 0, grok 2, 1 unopened`), followed by `. <footer>` when a footer
+1, Owed 0, grok 2, 1 unopened, hermes empty`), followed by `. <footer>` when a footer
 shows (`To answer 0, In line 3, Flagged 0, To sign 1, Owed 0. Window
 stopped`; the footer
 alone before the first glance answer), updated when either changes, so
@@ -1753,17 +1763,17 @@ factory's self-checks, then `uv run --locked ruff check .`,
 `uv run --locked ruff format --check .`, `uv run --locked mypy` (strict on
 `src/` and `tests/`; test functions may omit annotations) and
 `uv run --locked pytest -q`. Every project check added later goes into
-`factory/checks.sh` and is listed here. GitHub Actions
-(`.github/workflows/ci.yml`) runs the same script on every push to `main` and
-every pull request.
+`factory/checks.sh` and is listed here. There is no hosted CI: run
+`bash factory/checks.sh` locally before every push, since it is the only
+gate.
 
 The desk tile's checks run through pytest, since `factory/checks.sh` is a
 protected factory file: on macOS with `swift` on the PATH,
 `tests/test_desk_tile.py` runs `swift build -c release` and then `swift test`
 in `apps/desk-tile/` (naming the toolchain's Swift Testing macro folder with
 `-Xswiftc -plugin-path`, which the default build system sometimes leaves out
-on an incremental build); elsewhere, CI's Linux runner included, the module
-is skipped with `the desk tile needs macOS and swift`.
+on an incremental build); elsewhere the module is skipped with `the desk
+tile needs macOS and swift`.
 `tests/test_install_desk_tile.py` checks `scripts/install-desk-tile.sh` with
 `shellcheck` when it is on the PATH, else `bash -n`, on every platform, and on
 macOS runs it twice with a temporary `HOME` and stub `swift` and `launchctl`,

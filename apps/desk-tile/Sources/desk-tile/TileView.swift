@@ -20,8 +20,9 @@ func signFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
 }
 
 /// Draws the tile: wood with a brass edge and the quit × in its top-right
-/// corner, then the rows or one status text, then a row per agent box, and the
-/// window footer when there is one, all at `layout`'s metrics. Before the first
+/// corner, then the rows or one status text, then a brass rule and a row per
+/// agent box (full rows, then short dim collapsed ones), and the window footer
+/// when there is one, all at `layout`'s metrics. Before the first
 /// glance answer `state` is nil and only the empty tile, the × (and any footer)
 /// show. A press that stays within the click slop calls `onQuit` when it went
 /// down and came up on the ×, `onClick` when it went down off the ×; one that
@@ -44,7 +45,7 @@ final class TileView: NSView {
         }
     }
 
-    var layout = TileLayout(boxRows: 0, widestLabel: 0) {
+    var layout = TileLayout(fullRows: 0, collapsedRows: 0, widestLabel: 0) {
         didSet { needsDisplay = true }
     }
 
@@ -128,20 +129,37 @@ final class TileView: NSView {
         if let footer { drawFooter(footer) }
         guard let state else { return }
         if case .rows(let rows, _) = state {
-            drawRows(rows, from: 0)
+            drawRows(rows, middles: rows.indices.map(layout.rowMidY))
         } else if let status = state.status {
             drawStatus(status)
         }
-        drawRows(state.boxRows, from: TileLayout.summaryRows)
+        drawRule()
+        let boxes = state.boxRows
+        drawRows(boxes, middles: boxes.indices.map(layout.boxRowMidY))
     }
 
-    /// The width of the widest box label in the font box rows are drawn in.
+    /// The width of the widest box label, each in the font its row is drawn in.
     static func widestLabel(_ rows: [DisplayRow]) -> CGFloat {
-        let font = signFont(size: TileLayout.compactLabelFontSize, weight: .medium)
+        let full = signFont(size: TileLayout.compactLabelFontSize, weight: .medium)
+        let collapsed = signFont(size: TileLayout.collapsedLabelFontSize, weight: .medium)
         let widths = rows.map {
-            NSAttributedString(string: $0.label, attributes: [.font: font]).size().width
+            NSAttributedString(
+                string: $0.label, attributes: [.font: $0.collapsed ? collapsed : full]
+            ).size().width
         }
         return widths.max() ?? 0
+    }
+
+    /// The 1-point brass rule between the summary rows and the box rows, inset
+    /// to the row margins; none with no box rows.
+    private func drawRule() {
+        guard let middle = layout.ruleMidY else { return }
+        let thickness = TileLayout.ruleThickness
+        Palette.brass.setFill()
+        NSRect(
+            x: layout.ruleMinX, y: middle - thickness / 2,
+            width: layout.ruleMaxX - layout.ruleMinX, height: thickness
+        ).fill()
     }
 
     /// The × glyph centred in its hit rectangle.
@@ -175,17 +193,34 @@ final class TileView: NSView {
             options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
-    /// Draws `rows` from row `first` down: the light, the label (truncated at
-    /// the tail when too wide) and the count at the right.
-    private func drawRows(_ rows: [DisplayRow], from first: Int) {
+    /// Draws each row at its vertical middle: the light, the label (truncated
+    /// at the tail when too wide) and the count at the right. A collapsed row
+    /// is its label alone, smaller and dimmed.
+    private func drawRows(_ rows: [DisplayRow], middles: [CGFloat]) {
         let labelFont = signFont(size: layout.labelFontSize, weight: .medium)
+        let collapsedFont = signFont(size: TileLayout.collapsedLabelFontSize, weight: .medium)
         let countFont = signFont(size: layout.countFontSize, weight: .medium)
         let left = TileLayout.lightX
         let right = bounds.maxX - TileLayout.rightInset
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
-        for (index, row) in rows.enumerated() {
-            let middle = layout.rowMidY(first + index)
+        for (row, middle) in zip(rows, middles) {
+            if row.collapsed {
+                let label = NSAttributedString(
+                    string: row.label,
+                    attributes: [
+                        .font: collapsedFont,
+                        .foregroundColor: Palette.brass.withAlphaComponent(0.55),
+                        .paragraphStyle: style,
+                    ])
+                let labelHeight = label.size().height
+                label.draw(
+                    with: NSRect(
+                        x: TileLayout.labelX, y: middle - labelHeight / 2,
+                        width: layout.labelMaxWidth, height: labelHeight),
+                    options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+                continue
+            }
             if row.lit {
                 let light = NSRect(x: left, y: middle - 4, width: 8, height: 8)
                 Palette.stampRed.setFill()

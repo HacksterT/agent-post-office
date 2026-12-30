@@ -258,15 +258,15 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
     @Test func boxRowsFollowInGlanceOrderLitOnlyWhenUnopened() {
         let boxes = [
             box("Zed", count: 2, unopened: 1),
-            box("Grok", count: 3, unopened: 0),
             box("Hermes", count: 0, unopened: 0),
+            box("Grok", count: 3, unopened: 0),
         ]
         let state = DisplayState(
             .counts(Counts(inLine: 3, flagged: 0, toSign: 1, boxes: boxes)))
         let expected = [
             DisplayRow(label: "Zed", count: "2", lit: true, unopened: "1"),
             DisplayRow(label: "Grok", count: "3", lit: false, unopened: "0"),
-            DisplayRow(label: "Hermes", count: "0", lit: false, unopened: "0"),
+            DisplayRow(label: "Hermes", count: "0", lit: false, unopened: "0", collapsed: true),
         ]
         #expect(state.boxRows == expected)
         guard case .rows(let rows, let boxRows) = state else {
@@ -275,6 +275,41 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
         }
         #expect(rows.map(\.label) == ["To answer", "In line", "Flagged", "To sign", "Owed"])
         #expect(boxRows == expected)
+    }
+
+    @Test func allFullBoxesKeepGlanceOrderWithNoCollapsedRows() {
+        let state = shown(
+            1, 0, 0, box("Zed", count: 1, unopened: 0), box("Ezra", count: 4, unopened: 2))
+        #expect(state.boxRows.map(\.label) == ["Zed", "Ezra"])
+        #expect(state.fullBoxRows == state.boxRows)
+        #expect(state.collapsedBoxRows.isEmpty)
+        #expect(state.boxRows.allSatisfy { !$0.collapsed })
+    }
+
+    @Test func allEmptyBoxesCollapseInGlanceOrderUnlit() {
+        let state = shown(
+            0, 0, 0, box("Zed", count: 0, unopened: 0), box("Ezra", count: 0, unopened: 0))
+        #expect(state.fullBoxRows.isEmpty)
+        #expect(state.collapsedBoxRows == state.boxRows)
+        #expect(state.boxRows.map(\.label) == ["Zed", "Ezra"])
+        #expect(state.boxRows.allSatisfy { $0.collapsed && !$0.lit })
+        #expect(state.accessibilityText == "All clear, Zed empty, Ezra empty")
+    }
+
+    @Test func aMixDrawsTheFullRowsThenTheCollapsedOnesEachInGlanceOrder() {
+        let state = shown(
+            3, 0, 0,
+            box("a", count: 0, unopened: 0), box("b", count: 2, unopened: 1),
+            box("c", count: 0, unopened: 0), box("d", count: 5, unopened: 0),
+            box("e", count: 0, unopened: 0))
+        #expect(state.boxRows.map(\.label) == ["b", "d", "a", "c", "e"])
+        #expect(state.fullBoxRows.map(\.label) == ["b", "d"])
+        #expect(state.collapsedBoxRows.map(\.label) == ["a", "c", "e"])
+        #expect(state.boxRows.map(\.lit) == [true, false, false, false, false])
+        #expect(
+            state.accessibilityText
+                == "To answer 0, In line 3, Flagged 0, To sign 0, Owed 0, b 2, 1 unopened, d 5, 0 unopened, a empty, c empty, e empty"
+        )
     }
 
     @Test func boxRowsShowUnderAllClear() {
@@ -330,10 +365,10 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
         let one = shown(3, 0, 1, box("grok", count: 2, unopened: 1))
         #expect(one.accessibilityText == "To answer 0, In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened")
         let two = shown(
-            3, 0, 1, box("grok", count: 2, unopened: 1), box("hermes", count: 0, unopened: 0))
+            3, 0, 1, box("hermes", count: 0, unopened: 0), box("grok", count: 2, unopened: 1))
         #expect(
             two.accessibilityText
-                == "To answer 0, In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened, hermes 0, 0 unopened")
+                == "To answer 0, In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened, hermes empty")
     }
 
     @Test func accessibilityTextReadsEachBoxAfterAllClear() {
@@ -375,6 +410,12 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
         #expect(
             DisplayState.accessibilityValue(state: state, footer: nil)
                 == "To answer 0, In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened")
+        let mixed = shown(
+            3, 0, 1, box("ezra", count: 0, unopened: 0), box("grok", count: 2, unopened: 1))
+        #expect(
+            DisplayState.accessibilityValue(
+                state: mixed, footer: WindowSupervisor.State.stopped.footer)
+                == "To answer 0, In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened, ezra empty. Window stopped")
     }
 
     @Test func accessibilityValueAddsEachFooterToTheStatus() {
