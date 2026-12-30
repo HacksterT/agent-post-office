@@ -116,6 +116,7 @@ async def test_tools_and_whoami_in_a_repo(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -129,6 +130,7 @@ async def test_server_url_from_env(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -141,6 +143,7 @@ async def test_outside_a_repo_current_repo_is_null(url, repo_a, plain_dir, shim)
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
+        "protocol": 1,
     }
 
 
@@ -155,6 +158,7 @@ async def test_repo_dir_names_the_checkout(url, repo_a, plain_dir, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -169,6 +173,7 @@ async def test_relative_repo_dir_gives_no_repo(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
+        "protocol": 1,
     }
 
 
@@ -186,6 +191,7 @@ async def test_keychain_token_for_postoffice_box(url, repo_a, shim):
         "box_id": "claude_desktop",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -199,6 +205,7 @@ async def test_keychain_default_box_is_claude_code(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -361,6 +368,7 @@ async def test_other_token_works_whatever_the_box(url, repo_a, shim, box):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -438,6 +446,7 @@ async def test_localhost_url_works(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
     assert not checked.isError
     assert checked.structuredContent is not None
@@ -483,6 +492,7 @@ async def test_server_down_then_up(postoffice_home, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
     assert relisted["whoami"].outputSchema is not None
     assert gone.isError

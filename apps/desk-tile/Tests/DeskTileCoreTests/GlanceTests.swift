@@ -7,17 +7,21 @@ private func parse(_ text: String) -> Counts? {
     Counts.parse(Data(text.utf8))
 }
 
-private let grok = #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2}"#
+private let grok =
+    #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2, "owed": 0}"#
 
-/// A glance line with these three counts and these box entries.
-private func line(_ counts: String = #""in_line": 0, "flagged": 0, "to_sign": 0"#, boxes: String)
+/// A glance line with these four counts and these box entries.
+private func line(
+    _ counts: String = #""in_line": 0, "flagged": 0, "to_sign": 0, "owed": 0"#, boxes: String
+)
     -> String
 {
     "{\(counts), \"boxes\": [\(boxes)]}"
 }
 
-private func box(_ name: String, count: Int, unopened: Int) -> BoxCount {
-    BoxCount(boxId: name.lowercased(), displayName: name, unopened: unopened, count: count)
+private func box(_ name: String, count: Int, unopened: Int, owed: Int = 0) -> BoxCount {
+    BoxCount(
+        boxId: name.lowercased(), displayName: name, unopened: unopened, count: count, owed: owed)
 }
 
 /// What the tile shows for these counts and boxes.
@@ -28,26 +32,29 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
 }
 
 @Suite struct ParsingTests {
-    @Test func theGlanceObjectParsesToTheThreeCounts() {
+    @Test func theGlanceObjectParsesToTheFourCounts() {
         #expect(
-            parse(#"{"in_line": 3, "flagged": 0, "to_sign": 12, "boxes": []}"# + "\n")
-                == Counts(inLine: 3, flagged: 0, toSign: 12))
+            parse(#"{"in_line": 3, "flagged": 0, "to_sign": 12, "owed": 4, "boxes": []}"# + "\n")
+                == Counts(inLine: 3, flagged: 0, toSign: 12, owed: 4))
         #expect(
-            parse(#"{"boxes":[],"to_sign":1,"in_line":0,"flagged":2}"#)
+            parse(#"{"boxes":[],"owed":0,"to_sign":1,"in_line":0,"flagged":2}"#)
                 == Counts(inLine: 0, flagged: 2, toSign: 1))
     }
 
     @Test func theBoxEntriesParseInOrder() {
         let text = line(
             boxes: grok + ", "
-                + #"{"count": 0, "unopened": 0, "display_name": "Hermes é", "box_id": "hermes"}"#)
+                + #"{"owed": 3, "count": 0, "unopened": 0, "display_name": "Hermes é", "#
+                + #""box_id": "hermes"}"#)
         #expect(
             parse(text)
                 == Counts(
                     inLine: 0, flagged: 0, toSign: 0,
                     boxes: [
                         BoxCount(boxId: "grok", displayName: "Grok", unopened: 1, count: 2),
-                        BoxCount(boxId: "hermes", displayName: "Hermes é", unopened: 0, count: 0),
+                        BoxCount(
+                            boxId: "hermes", displayName: "Hermes é", unopened: 0, count: 0,
+                            owed: 3),
                     ]))
     }
 
@@ -55,18 +62,22 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
         "Anything but the exact object is a failure",
         arguments: [
             #"{"in_line": 1, "flagged": 0, "boxes": []}"#,
-            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": [], "extra": 0}"#,
-            #"{"in_line": -1, "flagged": 0, "to_sign": 0, "boxes": []}"#,
-            #"{"in_line": 1.5, "flagged": 0, "to_sign": 0, "boxes": []}"#,
-            #"{"in_line": 1.0, "flagged": 0, "to_sign": 0, "boxes": []}"#,
-            #"{"in_line": 1e2, "flagged": 0, "to_sign": 0, "boxes": []}"#,
-            #"{"in_line": 99999999999999999999, "flagged": 0, "to_sign": 0, "boxes": []}"#,
-            #"{"in_line": "1", "flagged": 0, "to_sign": 0, "boxes": []}"#,
-            #"{"in_line": true, "flagged": 0, "to_sign": 0, "boxes": []}"#,
-            #"{"in_line": null, "flagged": 0, "to_sign": 0, "boxes": []}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": []}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": -1, "boxes": []}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 1.5, "boxes": []}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": "1", "boxes": []}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": [], "extra": 0}"#,
+            #"{"in_line": -1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
+            #"{"in_line": 1.5, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
+            #"{"in_line": 1.0, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
+            #"{"in_line": 1e2, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
+            #"{"in_line": 99999999999999999999, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
+            #"{"in_line": "1", "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
+            #"{"in_line": true, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
+            #"{"in_line": null, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []}"#,
             #"[1, 0, 0]"#,
             #"3"#,
-            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": []} {}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": []} {}"#,
             "",
             "\n",
             "not json",
@@ -78,11 +89,11 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
     @Test(
         "A line without boxes, or with boxes that are not an array, is a failure",
         arguments: [
-            #"{"in_line": 1, "flagged": 0, "to_sign": 0}"#,
-            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": null}"#,
-            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": {}}"#,
-            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": "grok"}"#,
-            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "boxes": 0}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": null}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": {}}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": "grok"}"#,
+            #"{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": 0}"#,
         ])
     func missingOrMalformedBoxes(_ text: String) {
         #expect(parse(text) == nil)
@@ -91,22 +102,26 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
     @Test(
         "A malformed box entry is a failure",
         arguments: [
-            #"{"display_name": "Grok", "unopened": 1, "count": 2}"#,
-            #"{"box_id": "grok", "unopened": 1, "count": 2}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "count": 2}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2, "x": 0}"#,
-            #"{"box_id": 7, "display_name": "Grok", "unopened": 1, "count": 2}"#,
-            #"{"box_id": null, "display_name": "Grok", "unopened": 1, "count": 2}"#,
-            #"{"box_id": "grok", "display_name": true, "unopened": 1, "count": 2}"#,
-            #"{"box_id": "grok", "display_name": ["Grok"], "unopened": 1, "count": 2}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": -1, "count": 2}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": -2}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1.5, "count": 2}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2.0}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": true, "count": 2}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": false}"#,
-            #"{"box_id": "grok", "display_name": "Grok", "unopened": "1", "count": 2}"#,
+            #"{"display_name": "Grok", "unopened": 1, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "unopened": 1, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2, "owed": 0, "x": 0}"#,
+            #"{"box_id": 7, "display_name": "Grok", "unopened": 1, "count": 2, "owed": 0}"#,
+            #"{"box_id": null, "display_name": "Grok", "unopened": 1, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": true, "unopened": 1, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": ["Grok"], "unopened": 1, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": -1, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": -2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1.5, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2.0, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": true, "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": false, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": "1", "count": 2, "owed": 0}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2, "owed": -1}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2, "owed": 1.5}"#,
+            #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2, "owed": null}"#,
             #"["grok", "Grok", 1, 2]"#,
             #""grok""#,
             #"null"#,
@@ -119,7 +134,7 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
 
 @Suite struct OutcomeTests {
     private let good = Data(
-        #"{"in_line": 1, "flagged": 2, "to_sign": 3, "boxes": [\#(grok)]}"#.utf8)
+        #"{"in_line": 1, "flagged": 2, "to_sign": 3, "owed": 4, "boxes": [\#(grok)]}"#.utf8)
     private let noStore = Data("postoffice: no post office store at /tmp/x\n".utf8)
 
     @Test func exitZeroWithGoodJSONGivesTheCounts() {
@@ -127,7 +142,7 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
             GlanceOutcome(exitStatus: 0, stdout: good, stderr: Data())
                 == .counts(
                     Counts(
-                        inLine: 1, flagged: 2, toSign: 3,
+                        inLine: 1, flagged: 2, toSign: 3, owed: 4,
                         boxes: [box("Grok", count: 2, unopened: 1)])))
     }
 
@@ -137,6 +152,14 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
 
     @Test func exitZeroWithTheThreeKeyLineIsAFailure() {
         let old = Data(#"{"in_line": 1, "flagged": 2, "to_sign": 3}"#.utf8)
+        #expect(GlanceOutcome(exitStatus: 0, stdout: old, stderr: Data()) == .failure)
+    }
+
+    @Test func exitZeroWithALineFromBeforeOwedIsAFailure() {
+        let old = Data(
+            (#"{"in_line": 1, "flagged": 2, "to_sign": 3, "boxes": ["#
+                + #"{"box_id": "grok", "display_name": "Grok", "unopened": 1, "count": 2}]}"#)
+                .utf8)
         #expect(GlanceOutcome(exitStatus: 0, stdout: old, stderr: Data()) == .failure)
     }
 
@@ -169,7 +192,7 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
         #expect(state.boxRows.isEmpty)
     }
 
-    @Test func anyCountShowsTheThreeRowsInOrderWithLightsOnNonzero() {
+    @Test func anyCountShowsTheFourRowsInOrderWithLightsOnNonzero() {
         let state = DisplayState(.counts(Counts(inLine: 3, flagged: 0, toSign: 1)))
         #expect(
             state
@@ -178,8 +201,27 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
                         DisplayRow(label: "In line", count: "3", lit: true),
                         DisplayRow(label: "Flagged", count: "0", lit: false),
                         DisplayRow(label: "To sign", count: "1", lit: true),
+                        DisplayRow(label: "Owed", count: "0", lit: false),
                     ], boxes: []))
         #expect(state.status == nil)
+    }
+
+    @Test func owedAloneShowsTheRowsWithItsLightOn() {
+        let state = DisplayState(.counts(Counts(inLine: 0, flagged: 0, toSign: 0, owed: 2)))
+        guard case .rows(let rows, _) = state else {
+            Issue.record("owed above 0 is not all clear")
+            return
+        }
+        #expect(rows.last == DisplayRow(label: "Owed", count: "2", lit: true))
+        #expect(rows.dropLast().allSatisfy { !$0.lit })
+        #expect(state.accessibilityText == "In line 0, Flagged 0, To sign 0, Owed 2")
+    }
+
+    @Test func aBoxsOwnOwedCountChangesNothingShown() {
+        let quiet = shown(0, 0, 0, box("Grok", count: 1, unopened: 0))
+        let owing = shown(0, 0, 0, box("Grok", count: 1, unopened: 0, owed: 3))
+        #expect(owing.boxRows == quiet.boxRows)
+        #expect(owing.status == "All clear")
     }
 
     @Test func boxRowsFollowInGlanceOrderLitOnlyWhenUnopened() {
@@ -200,7 +242,7 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
             Issue.record("expected rows")
             return
         }
-        #expect(rows.map(\.label) == ["In line", "Flagged", "To sign"])
+        #expect(rows.map(\.label) == ["In line", "Flagged", "To sign", "Owed"])
         #expect(boxRows == expected)
     }
 
@@ -245,22 +287,22 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
             Issue.record("expected rows")
             return
         }
-        #expect(rows.map(\.count) == ["99+", "99", "0"])
+        #expect(rows.map(\.count) == ["99+", "99", "0", "0"])
     }
 
     @Test func accessibilityTextReadsTheRowsInOrder() {
         let state = DisplayState(.counts(Counts(inLine: 3, flagged: 0, toSign: 1)))
-        #expect(state.accessibilityText == "In line 3, Flagged 0, To sign 1")
+        #expect(state.accessibilityText == "In line 3, Flagged 0, To sign 1, Owed 0")
     }
 
     @Test func accessibilityTextReadsEachBoxAfterTheRows() {
         let one = shown(3, 0, 1, box("grok", count: 2, unopened: 1))
-        #expect(one.accessibilityText == "In line 3, Flagged 0, To sign 1, grok 2, 1 unopened")
+        #expect(one.accessibilityText == "In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened")
         let two = shown(
             3, 0, 1, box("grok", count: 2, unopened: 1), box("hermes", count: 0, unopened: 0))
         #expect(
             two.accessibilityText
-                == "In line 3, Flagged 0, To sign 1, grok 2, 1 unopened, hermes 0, 0 unopened")
+                == "In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened, hermes 0, 0 unopened")
     }
 
     @Test func accessibilityTextReadsEachBoxAfterAllClear() {
@@ -270,7 +312,7 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
 
     @Test func accessibilityTextCapsCountsAsDrawn() {
         let state = DisplayState(.counts(Counts(inLine: 100, flagged: 99, toSign: 0)))
-        #expect(state.accessibilityText == "In line 99+, Flagged 99, To sign 0")
+        #expect(state.accessibilityText == "In line 99+, Flagged 99, To sign 0, Owed 0")
     }
 
     @Test func accessibilityTextIsTheStatusOtherwise() {
@@ -286,11 +328,11 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
         #expect(
             DisplayState.accessibilityValue(
                 state: state, footer: WindowSupervisor.State.stopped.footer)
-                == "In line 3, Flagged 0, To sign 1. Window stopped")
+                == "In line 3, Flagged 0, To sign 1, Owed 0. Window stopped")
         #expect(
             DisplayState.accessibilityValue(
                 state: state, footer: WindowSupervisor.State.elsewhere.footer)
-                == "In line 3, Flagged 0, To sign 1. Window running elsewhere")
+                == "In line 3, Flagged 0, To sign 1, Owed 0. Window running elsewhere")
     }
 
     @Test func accessibilityValueAddsTheFooterAfterTheBoxes() {
@@ -298,10 +340,10 @@ private func shown(_ inLine: Int, _ flagged: Int, _ toSign: Int, _ boxes: BoxCou
         #expect(
             DisplayState.accessibilityValue(
                 state: state, footer: WindowSupervisor.State.stopped.footer)
-                == "In line 3, Flagged 0, To sign 1, grok 2, 1 unopened. Window stopped")
+                == "In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened. Window stopped")
         #expect(
             DisplayState.accessibilityValue(state: state, footer: nil)
-                == "In line 3, Flagged 0, To sign 1, grok 2, 1 unopened")
+                == "In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened")
     }
 
     @Test func accessibilityValueAddsEachFooterToTheStatus() {

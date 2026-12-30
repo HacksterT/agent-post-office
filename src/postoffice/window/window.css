@@ -462,7 +462,8 @@ body {
     "summary  summary"
     "repo     state"
     "clip     flag"
-    "quiet    flag";
+    "quiet    flag"
+    "owed     owed";
   column-gap: 0.4rem;
   align-items: start;
   width: calc(100% - 1rem);
@@ -614,6 +615,22 @@ body {
   color: var(--ink);
   font-size: 0.85rem;
   font-style: italic;
+}
+
+/* A letter that asked for a reply its recipient has not sent. */
+.owed-tag {
+  grid-area: owed;
+  justify-self: start;
+  margin-top: 0.35rem;
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: bold;
+  letter-spacing: 0.04em;
+}
+
+.stub .owed-tag {
+  order: 2;
+  margin-top: 0;
 }
 
 .handled-drawer {

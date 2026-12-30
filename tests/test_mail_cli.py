@@ -178,6 +178,7 @@ def test_whoami(url, wired, plain_dir):
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
+        "protocol": 1,
     }
     assert ok(run) == run.json()
 
@@ -185,7 +186,12 @@ def test_whoami(url, wired, plain_dir):
 def test_whoami_ignores_proxy_variables(url, wired, plain_dir, proxy):
     """The command's subprocess has every proxy variable set and still goes direct."""
     run = run_mail(wired, plain_dir, "whoami")
-    assert ok(run) == {"box_id": "claude_code", "current_repo": None, "repo_path": None}
+    assert ok(run) == {
+        "box_id": "claude_code",
+        "current_repo": None,
+        "repo_path": None,
+        "protocol": 1,
+    }
     assert proxy.accepted == 0
 
 
@@ -198,6 +204,7 @@ def test_whoami_in_a_repo_with_server_option(url, wired, repo_a, userinfo):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -209,6 +216,7 @@ def test_repo_dir_names_the_checkout(url, wired, repo_a, plain_dir):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
+        "protocol": 1,
     }
 
 
@@ -216,7 +224,12 @@ def test_relative_repo_dir_gives_no_repo(url, wired, repo_a):
     """A relative POSTOFFICE_REPO_DIR is no repo, even run from the checkout."""
     wired.env["POSTOFFICE_REPO_DIR"] = "docs"
     run = run_mail(wired, repo_a, "whoami")
-    assert ok(run) == {"box_id": "claude_code", "current_repo": None, "repo_path": None}
+    assert ok(run) == {
+        "box_id": "claude_code",
+        "current_repo": None,
+        "repo_path": None,
+        "protocol": 1,
+    }
 
 
 @pytest.mark.anyio
@@ -243,6 +256,20 @@ async def test_check_and_its_options(url, repo_a, wired, plain_dir):
     included = run_mail(wired, plain_dir, "check", "--include-read")
     assert ids(ok(included)) == [untagged]
     assert BODY not in included.stdout
+
+
+@pytest.mark.anyio
+async def test_check_owed_and_ack_reply_owed(url, wired, plain_dir):
+    asked = await send_as(url, "troy", summary="answer me", response_expected=True)
+    await send_as(url, "troy", summary="fyi")
+    acked = run_mail(wired, plain_dir, "ack", asked)
+    assert ok(acked) == {"ok": True, "reply_owed": True}
+    assert acked.stdout.count("\n") == 1
+    owed = ok(run_mail(wired, plain_dir, "check", "--owed"))
+    assert [message["message_id"] for message in owed["messages"]] == [asked]
+    await send_as(url, "claude_code", to="troy", summary="done", in_reply_to=asked)
+    assert ok(run_mail(wired, plain_dir, "check", "--owed")) == {"messages": []}
+    assert ok(run_mail(wired, plain_dir, "ack", asked)) == {"ok": True}
 
 
 @pytest.mark.anyio

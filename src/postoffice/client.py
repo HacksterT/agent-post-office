@@ -87,6 +87,7 @@ def tool_arguments(args: argparse.Namespace) -> dict[str, Any]:
             "repo": args.repo,
             "include_read": args.include_read or None,
             "limit": args.limit,
+            "owed": args.owed or None,
         }
         return {key: value for key, value in options.items() if value is not None}
     if command in ("read", "ack"):
