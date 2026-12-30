@@ -144,7 +144,17 @@ def test_help_lists_the_subcommands():
         [POSTOFFICE, "mail", "--help"], capture_output=True, text=True, check=False
     )
     assert finished.returncode == 0
-    for name in ("whoami", "boxes", "check", "read", "ack", "send", "get-file"):
+    for name in (
+        "whoami",
+        "boxes",
+        "repos",
+        "check",
+        "read",
+        "ack",
+        "send",
+        "thread",
+        "get-file",
+    ):
         assert name in finished.stdout
     top = subprocess.run(
         [POSTOFFICE, "--help"], capture_output=True, text=True, check=False
@@ -424,6 +434,71 @@ async def test_boxes_as_grok(url, shim, plain_dir):
 
 
 @pytest.mark.anyio
+async def test_repos_matches_the_server(url, repo_a, wired, plain_dir):
+    """`repos` prints the server's own `list_repos` result as one JSON line."""
+    listed = ok(run_mail(wired, plain_dir, "repos"))
+    assert listed == await tool(url, "claude_code", "list_repos")
+    assert [repo["repo_id"] for repo in listed["repos"]] == ["repo-a", "repo-b"]
+
+
+@pytest.mark.anyio
+async def test_thread_and_its_last_option(url, wired, plain_dir):
+    """`thread` calls get_thread; `last_n` is sent only when --last is given."""
+    first = await send_as(url, "troy", summary="one")
+    async with mcp_session(url, issue("troy")) as (session, _):
+        sent = await call(
+            session,
+            "send",
+            {
+                "to": "claude_code",
+                "summary": "two",
+                "parts": [{"text": BODY}],
+                "in_reply_to": first,
+            },
+        )
+        thread_id: str = sent["thread_id"]
+        third = await call(
+            session,
+            "send",
+            {
+                "to": "claude_code",
+                "summary": "three",
+                "parts": [{"text": "hi"}],
+                "thread_id": thread_id,
+            },
+        )
+
+    def ids(result: dict[str, Any]) -> list[str]:
+        return [message["message_id"] for message in result["messages"]]
+
+    default = ok(run_mail(wired, plain_dir, "thread", thread_id))
+    assert default == await tool(
+        url, "claude_code", "get_thread", {"thread_id": thread_id}
+    )
+    assert ids(default) == [sent["message_id"], third["message_id"]]
+    every = ok(run_mail(wired, plain_dir, "thread", thread_id, "--last", "3"))
+    assert ids(every) == [first, sent["message_id"], third["message_id"]]
+    assert every["messages"][1]["parts"] == [{"text": BODY}]
+    last = ok(run_mail(wired, plain_dir, "thread", thread_id, "--last", "1"))
+    assert ids(last) == [third["message_id"]]
+
+
+@pytest.mark.anyio
+async def test_thread_not_sent_or_received_is_not_found(url, wired, plain_dir):
+    """A thread the box neither sent nor received is `message not found`, exit 1."""
+    other = await send_as(url, "troy", to="claude_desktop", summary="not yours")
+    for thread_id in (other, "no-such-thread"):
+        detail = refused(run_mail(wired, plain_dir, "thread", thread_id))
+        assert list(detail) == ["error"]
+        assert "message not found" in detail["error"]
+
+
+def test_thread_last_below_one_is_a_tool_error(url, wired, plain_dir):
+    detail = refused(run_mail(wired, plain_dir, "thread", "t", "--last", "0"))
+    assert "last_n must be at least 1" in detail["error"]
+
+
+@pytest.mark.anyio
 async def test_get_file_inline_and_over_the_limit(url, repo_a, wired):
     line = "0123456789abcdef" * 4 + "\n"
     edge = (line * (INLINE_LIMIT // len(line) + 1))[:INLINE_LIMIT]
@@ -635,9 +710,11 @@ SERVER_REFUSED = (
     [
         ["whoami"],
         ["boxes"],
+        ["repos"],
         ["check"],
         ["read", "some-message"],
         ["ack", "some-message"],
+        ["thread", "some-thread", "--last", "3"],
         ["send", "--to", "troy", "--summary", "s", "--file", "-"],
         ["get-file", "0" * 64],
     ],
@@ -717,9 +794,11 @@ TROY_REFUSED = (
     [
         ["whoami"],
         ["boxes"],
+        ["repos"],
         ["check"],
         ["read", "some-message"],
         ["ack", "some-message"],
+        ["thread", "some-thread", "--last", "3"],
         ["send", "--to", "claude_code", "--summary", "s", "--file", "missing.md"],
         ["get-file", "0" * 64, "--save-to", "x.txt"],
     ],
@@ -802,9 +881,11 @@ def message_count() -> int:
     [
         ["whoami"],
         ["boxes"],
+        ["repos"],
         ["check"],
         ["read", "{message}"],
         ["ack", "{message}"],
+        ["thread", "{message}"],
         ["send", "--to", "claude_code", "--summary", "s", "--file", "-"],
         ["get-file", "{blob}", "--save-to", "saved.txt"],
     ],

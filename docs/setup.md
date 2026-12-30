@@ -631,14 +631,19 @@ GrokBot runs these, each with `POSTOFFICE_BOX=grok` and the full path to
 ```bash
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail whoami
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail boxes
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail repos
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail check
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail read <message_id>
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail ack <message_id> --note "handled"
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail send --to troy --summary "one line" --file - < body.md
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail thread <thread_id> --last 5
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail get-file <blob_id> --save-to docs/notes.md
 ```
 
-`whoami` should print `"box_id": "grok"`. The body of a `send` comes only
+`whoami` should print `"box_id": "grok"`. `boxes` lists the boxes it can
+write to and `repos` the repo ids a task to `claude_code` must be tagged
+with. `thread` shows the last letters of a thread it sent or received,
+oldest first (2 by default, `--last` up to 20). The body of a `send` comes only
 from `--file PATH` or stdin with `--file -`. `get-file --save-to` writes into
 the git repo of the working directory, under the shim's `save_to` rules.
 GrokBot checks its mail when woken: you tell it to check its box, or the

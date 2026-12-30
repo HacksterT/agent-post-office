@@ -628,6 +628,9 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     cmd = commands.add_parser("boxes", help="list the active boxes you can write to")
     mail_server(cmd)
 
+    cmd = commands.add_parser("repos", help="list the repo ids you can tag mail with")
+    mail_server(cmd)
+
     cmd = commands.add_parser("check", help="list headers of your un-acked mail")
     mail_server(cmd)
     cmd.add_argument("--repo", help="a repo id, or * for every repo")
@@ -673,6 +676,18 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "--response-expected",
         action="store_true",
         help="mark that a response is expected",
+    )
+
+    cmd = commands.add_parser(
+        "thread", help="show the last letters of a thread you sent or received"
+    )
+    mail_server(cmd)
+    cmd.add_argument("thread_id")
+    cmd.add_argument(
+        "--last",
+        type=int,
+        metavar="N",
+        help="the last N letters, oldest first (1 to 20; the server's default is 2)",
     )
 
     cmd = commands.add_parser("get-file", help="fetch a file handed over by mail")

@@ -907,10 +907,12 @@ polling or `/events`:
 
 - `whoami`: calls `whoami`.
 - `boxes`: calls `list_boxes`.
+- `repos`: calls `list_repos`.
 - `check [--repo R] [--include-read] [--limit N]`: calls `check_box`.
 - `read <message_id>`: calls `read`.
 - `ack <message_id> [--note T]`: calls `ack`.
 - `send --to BOX [--to BOX ...] --summary S --file PATH [--kind K] [--repo R] [--thread ID] [--in-reply-to ID] [--response-expected]`: calls `send` with one text part.
+- `thread <thread_id> [--last N]`: calls `get_thread` (`--last` is its `last_n`).
 - `get-file <blob_id> [--save-to PATH] [--overwrite]`: calls `get_file`.
 
 Options are sent only when given. The URL is the configured one,

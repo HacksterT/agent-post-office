@@ -48,11 +48,13 @@ loopback = shim.loopback
 TOOLS = {
     "whoami": "whoami",
     "boxes": "list_boxes",
+    "repos": "list_repos",
     "check": "check_box",
     "read": "read",
     "ack": "ack",
     "send": "send",
     "get-file": "get_file",
+    "thread": "get_thread",
 }
 
 
@@ -110,6 +112,11 @@ def tool_arguments(args: argparse.Namespace) -> dict[str, Any]:
         return arguments
     if command == "get-file":
         return {"blob_id": args.blob_id}
+    if command == "thread":
+        arguments = {"thread_id": args.thread_id}
+        if args.last is not None:
+            arguments["last_n"] = args.last
+        return arguments
     return {}
 
 
