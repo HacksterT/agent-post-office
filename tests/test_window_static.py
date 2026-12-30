@@ -411,9 +411,14 @@ MARKS = (
     ".flag-rules",
     ".unscreened-mark",
     ".clip",
+    ".owed-tag",
+    ".answered-tag",
 )
-# The marks that sit in the envelope's grid; the rule ids ride inside the flag.
-AREA_MARKS = tuple(name for name in MARKS if name != ".flag-rules")
+# The marks that sit in the envelope's grid; the rule ids ride inside the flag,
+# and the answered tag shares the owed tag's area (a letter shows one of them).
+AREA_MARKS = tuple(
+    name for name in MARKS if name not in (".flag-rules", ".answered-tag")
+)
 
 
 def _own_rule(css: str, *names: str) -> str:
@@ -471,7 +476,8 @@ def test_window_js_labels_the_envelope_with_the_full_summary():
         ": " +
         asText(row.summary) +
         (row.read_at == null ? ", unopened" : ", opened") +
-        screeningLabel(screening),
+        screeningLabel(screening) +
+        replyLabel(row),
     );"""
     ) in envelope
     assert 'summary.className = "summary";' in envelope
@@ -1373,6 +1379,86 @@ def test_window_js_lists_the_open_counter_first_in_the_strip():
     assert "count === null" in item
     assert 'button.setAttribute("aria-label", label);' in item
     assert 'target.tagName === "BUTTON"' in item
+
+
+def test_window_js_marks_owed_letters_and_lists_owed_replies():
+    javascript = _read("window.js")
+    envelope = _function_body(javascript, "fillEnvelope")
+    assert 'if (row.owed === true) button.append(tag("owed-tag", "Reply owed"));' in (
+        envelope
+    )
+    stub = _function_body(javascript, "fillStub")
+    assert 'tag("owed-tag", "Reply owed")' in stub
+    assert "owedLabel(row)" in _function_body(javascript, "stampStub")
+    assert '", reply owed"' in _function_body(javascript, "owedLabel")
+    sync = _function_body(javascript, "syncAttention")
+    assert sync.index('"Flagged"') < sync.index('"Owed replies"')
+    assert 'attentionItem("Owed replies", owedCount' in sync
+    assert "if (owedCount > 0)" in sync
+    load = _function_body(javascript, "loadOwed")
+    assert 'fetch("/api/owed")' in load
+    assert "syncAttention();" in load
+    assert "loadOwed();" in _function_body(javascript, "tickFull")
+    assert "loadOwed();" in _function_body(javascript, "boot")
+    assert "loadOwed" not in _function_body(javascript, "showAdmin")
+    css = _read("window.css")
+    assert "order: 2;" in _own_rule(css, ".stub .owed-tag")
+
+
+def test_window_js_marks_answered_letters_and_lists_troys_answers():
+    javascript = _read("window.js")
+    envelope = _function_body(javascript, "fillEnvelope")
+    owed = envelope.index('if (row.owed === true) button.append(tag("owed-tag"')
+    answered = envelope.index(
+        'else if (isAnswered(row)) button.append(tag("answered-tag", "Answered"));'
+    )
+    assert owed < answered
+    assert "Reply wanted" not in envelope
+    assert "answered-tag" not in _function_body(javascript, "fillStub")
+    assert (
+        "return row.response_expected === true && row.owed !== true;"
+        in _function_body(javascript, "isAnswered")
+    )
+    label = _function_body(javascript, "replyLabel")
+    assert 'return isAnswered(row) ? ", answered" : owedLabel(row);' in label
+    sync = _function_body(javascript, "syncAttention")
+    needs = sync.index('attentionItem("Needs your answer", toAnswerCount')
+    assert sync.index('"Counter open"') < needs < sync.index('"To sign"')
+    assert 'const troyColumn = columnByBox.get("troy");' in sync
+    assert "troyColumn.section" in sync
+    load = _function_body(javascript, "loadOwed")
+    assert 'if (typeof answer.to_answer !== "number") return;' in load
+    assert "toAnswerCount = answer.to_answer;" in load
+    css = _read("window.css")
+    tag = _own_rule(css, ".answered-tag")
+    assert "grid-area: owed;" in tag
+    assert "background: var(--marble);" in tag
+    assert "--stamp-red" not in tag
+
+
+def test_compose_offers_reply_wanted_unticked():
+    # The exact tag carries no `checked`.
+    html = _read("index.html")
+    form = re.search(r'<form id="compose-form".*?</form>', html, re.DOTALL)
+    assert form is not None
+    assert (
+        '<input type="checkbox" id="compose-reply-wanted">\n'
+        '<label for="compose-reply-wanted">Reply wanted</label>'
+    ) in form[0]
+    javascript = _read("window.js")
+    send = _function_body(javascript, "sendLetter")
+    assert (
+        'response_expected: document.getElementById("compose-reply-wanted").checked,'
+        in send
+    )
+    ok = send.index("if (response.ok) {")
+    assert send.index("tickFull();", ok) < send.index("return;", ok)
+    # The form reset unticks it; a reply never ticks it.
+    assert 'getElementById("compose-form").reset();' in _function_body(
+        javascript, "resetCompose"
+    )
+    assert "reply-wanted" not in _function_body(javascript, "applyPrefill")
+    assert "reply-wanted" not in _function_body(javascript, "replyFrom")
 
 
 def test_window_css_styles_the_counter_pill_red():

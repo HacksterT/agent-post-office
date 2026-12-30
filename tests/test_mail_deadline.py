@@ -110,13 +110,17 @@ def test_send_to_a_silent_server_ends_at_the_send_deadline(
     assert SEND_DEADLINE <= elapsed < SEND_DEADLINE + 1.5
 
 
-@pytest.mark.parametrize("command", ["whoami", "check"])
+@pytest.mark.parametrize(
+    "args",
+    [["whoami"], ["check"], ["repos"], ["thread", "some-thread", "--last", "3"]],
+    ids=lambda args: args[0],
+)
 def test_other_commands_keep_the_short_deadline(
-    monkeypatch, capsys, short, silent_url, command
+    monkeypatch, capsys, short, silent_url, args
 ):
     wire(monkeypatch, silent_url, "made-up-token")
     started = time.monotonic()
-    assert mail(command) == 2
+    assert mail(*args) == 2
     elapsed = time.monotonic() - started
     assert capsys.readouterr() == ("", TIMED_OUT)
     assert SHORT_DEADLINE <= elapsed < SEND_DEADLINE / 2

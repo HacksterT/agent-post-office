@@ -631,14 +631,19 @@ GrokBot runs these, each with `POSTOFFICE_BOX=grok` and the full path to
 ```bash
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail whoami
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail boxes
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail repos
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail check
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail read <message_id>
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail ack <message_id> --note "handled"
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail send --to troy --summary "one line" --file - < body.md
+POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail thread <thread_id> --last 5
 POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail get-file <blob_id> --save-to docs/notes.md
 ```
 
-`whoami` should print `"box_id": "grok"`. The body of a `send` comes only
+`whoami` should print `"box_id": "grok"`. `boxes` lists the boxes it can
+write to and `repos` the repo ids a task to `claude_code` must be tagged
+with. `thread` shows the last letters of a thread it sent or received,
+oldest first (2 by default, `--last` up to 20). The body of a `send` comes only
 from `--file PATH` or stdin with `--file -`. `get-file --save-to` writes into
 the git repo of the working directory, under the shim's `save_to` rules.
 GrokBot checks its mail when woken: you tell it to check its box, or the
@@ -841,16 +846,21 @@ window left over from an older start; it leaves the server running. The
 tile reads the window's output only to tell its state, so there is no window
 log. To start and stop the window by double-click, put a `.command` file that
 calls the script on your Desktop.
-`postoffice glance` prints the in-line, flagged and to-sign counts, and each
-agent box's unopened and waiting letters, as one JSON line without opening
-the window.
+`postoffice glance` prints the in-line, flagged, to-sign, owed and
+to-answer counts, and each agent box's unopened and waiting letters, as one
+JSON line without opening the window.
 
 **Writing letters.** "Write a letter" on the plate opens the compose form:
-To (tick one box or several; each gets its own copy), Repo, Kind, Summary
-and Body. Kind is `note`, `task` or `admin`. Use `admin` for mail about the
-post office itself or anything not tied to a repo: it takes no repo, so the
-Repo list is disabled while it is chosen, and every session of the box sees
-it. "Reply" in a letter ticks only the sender.
+To (tick one box or several; each gets its own copy), Repo, Kind, Reply
+wanted, Summary and Body. Kind is `note`, `task` or `admin`. Use `admin` for
+mail about the post office itself or anything not tied to a repo: it takes
+no repo, so the Repo list is disabled while it is chosen, and every session
+of the box sees it. Tick Reply wanted when you need an answer: each
+recipient then owes you a reply, its envelope shows `Reply owed` until one
+arrives and `Answered` after. "Reply" in a letter ticks only the sender and
+leaves Reply wanted unticked. Letters agents send you with a reply wanted
+are counted under `Needs your answer` in the attention strip until you
+reply in their thread.
 
 **Back office.** The Back office button on the plate opens `/admin`, with three
 sections: Repos (add by path, deactivate, reactivate), Boxes (add,
@@ -861,7 +871,7 @@ the mail, with any change applied.
 
 ### Desk tile
 
-The desk tile is a small wood-and-brass square on your desktop that shows
+The desk tile is a small wood-and-brass panel on your desktop that shows
 what waits on you and opens the window with one click. Install it once; it
 needs `~/.local/bin/postoffice` (section 1) and the Command Line Tools
 (`xcode-select --install`), not Xcode:
@@ -884,8 +894,10 @@ its top-right corner or with `<checkout>/scripts/window-stop.sh`; either
 stops its window too. A press on the × that moves more than a few points
 drags the tile instead, and quits nothing.
 
-The tile shows three counts, `In line`, `Flagged` and `To sign`, with a red
-light by each one above 0, or `All clear` when all three are 0. Under them
+The tile shows five counts, `To answer` (letters to you that asked for a
+reply you have not sent yet), `In line`, `Flagged`, `To sign` and `Owed`
+(replies agents were asked for and have not sent for over 4 hours), with a
+red light by each one above 0, or `All clear` when all five are 0. Under them
 is a row per agent box with its waiting letters, lit red while any is
 unopened; the tile grows to fit them. It shows
 `No post office` when there is no store yet and `Can't read the post office`
@@ -895,7 +907,7 @@ for changes. A footer under them says `Window stopped` while the
 window is down (the tile restarts it, waiting 1 second at first and up to 60)
 or `Window running elsewhere` when another window holds port 7312. Drag the
 tile to move it; it remembers its place by its top-left corner. A tile built
-before the box rows shows `Can't read the post office` until you run
+before the `To answer` row shows `Can't read the post office` until you run
 `install-desk-tile.sh` again.
 
 The tile owns the window: it runs `postoffice window` itself and keeps the
@@ -938,19 +950,52 @@ has one), which you ask about separately ("check your email").
 After installing it, start a new session and say "check the postoffice". The
 first line of the answer names the skill version and the agent's box.
 
+The skill's version is its own. What it must match is the server's protocol:
+`whoami` returns `protocol`, an integer the server raises whenever the tools
+agents depend on change (a tool, an argument, a result key or a refusal
+text). Each instance skill declares the protocol it was written for in its
+front matter, as `protocol: <n>`, calls `whoami` when it checks its box, and
+when the two differ reports `postoffice protocol mismatch: skill <a>, server
+<b>`, so you know to regenerate that skill from the template.
+
 ## 8. Troubleshooting
 
 **Check the shim with `whoami`.** In a Claude Code session, ask Claude to
-call the postoffice `whoami` tool. It returns your box and the repo of the
-current checkout.
+call the postoffice `whoami` tool. It returns your box (`box_id`), the
+registered repo of the current checkout (`current_repo`) and the checkout
+path the shim sent (`repo_path`). `postoffice mail whoami` shows the same for
+a shell-only agent.
 
 - `postoffice: no token ...`: the Keychain has no `claude_code` item. Run
   the `issue-token` command from step 3.
 - `postoffice server not reachable at ...`: the server isn't running or
   listens elsewhere. Check `/healthz` below.
-- `current_repo` is null or names the wrong repo: the session started
-  outside the repo, or the repo isn't registered. Start Claude Code in the
-  repo and check `postoffice admin repos`.
+- `current_repo` is null and `repo_path` is null: the shim found no git
+  checkout, because its host launched it outside one (often the host's own
+  start folder or your home folder), `POSTOFFICE_REPO_DIR` is relative or
+  names a missing folder, or git took longer than 0.5 seconds. Start the
+  agent in the repo, set the working directory in the host's MCP config, or
+  set `POSTOFFICE_REPO_DIR` to the checkout's absolute path in the shim's
+  environment (for `postoffice mail`, in the agent's shell). Only the shim
+  and `postoffice mail` read it; the SessionStart hook uses the `cwd` Claude
+  Code gives it.
+- `current_repo` is null but `repo_path` names a checkout: that checkout
+  isn't registered, is inactive, or matches more than one registered repo
+  (two repos with the same remote, say). Check `postoffice admin repos`.
+- `current_repo` names the wrong repo: `repo_path` shows the checkout the
+  shim detected. The shim detects it once, at start-up, so a host that
+  switches workspace keeps the first one until the shim restarts.
+
+To pin the checkout for an MCP host, add the variable to the shim's entry,
+for example:
+
+```json
+{
+  "command": "postoffice",
+  "args": ["shim"],
+  "env": {"POSTOFFICE_REPO_DIR": "/Users/<you>/Projects/<repo>"}
+}
+```
 
 **Check the server.** `curl http://127.0.0.1:7311/healthz` returns
 `{"ok": true}` when the server runs. With the LaunchAgent, its log is

@@ -132,7 +132,7 @@ final class TileView: NSView {
         } else if let status = state.status {
             drawStatus(status)
         }
-        drawRows(state.boxRows, from: 3)
+        drawRows(state.boxRows, from: TileLayout.summaryRows)
     }
 
     /// The width of the widest box label in the font box rows are drawn in.

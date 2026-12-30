@@ -75,6 +75,13 @@ def postmaster_off(monkeypatch):
     monkeypatch.delenv("POSTOFFICE_ALERT_COMMAND", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_repo_dir(monkeypatch):
+    """Unset POSTOFFICE_REPO_DIR, so a shim or mail command a test runs detects
+    the repo of its own working directory unless the test pins one."""
+    monkeypatch.delenv("POSTOFFICE_REPO_DIR", raising=False)
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"

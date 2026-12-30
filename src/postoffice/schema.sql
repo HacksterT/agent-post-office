@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS messages_task_id ON messages(task_id);
+-- Serves mail.OWED: has the recipient sent anything later in this thread?
+CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, sender_box, created_at);
 
 CREATE TABLE IF NOT EXISTS deliveries (
   message_id    TEXT NOT NULL REFERENCES messages(message_id),

@@ -14,7 +14,7 @@ public struct DisplayRow: Equatable, Sendable {
     }
 }
 
-/// What the tile draws for a glance outcome: the three rows or `All clear`,
+/// What the tile draws for a glance outcome: the five rows or `All clear`,
 /// each followed by one row per agent box; or a status text with no box rows.
 public enum DisplayState: Equatable, Sendable {
     case allClear(boxes: [DisplayRow])
@@ -25,8 +25,10 @@ public enum DisplayState: Equatable, Sendable {
     public init(_ outcome: GlanceOutcome) {
         switch outcome {
         case .counts(let counts):
+            // `To answer` leads: the letters waiting on Troy's own reply.
             let values = [
-                ("In line", counts.inLine), ("Flagged", counts.flagged), ("To sign", counts.toSign),
+                ("To answer", counts.toAnswer), ("In line", counts.inLine),
+                ("Flagged", counts.flagged), ("To sign", counts.toSign), ("Owed", counts.owed),
             ]
             let boxes = counts.boxes.map {
                 DisplayRow(

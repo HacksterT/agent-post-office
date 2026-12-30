@@ -1,7 +1,8 @@
 """`postoffice mail ...`: a one-shot command-line mail client for shell-only agents.
 
 Each subcommand loads the box token itself (`token.load_token`), detects the
-repo of the working directory with the shim's rules, opens one Streamable
+repo of `$POSTOFFICE_REPO_DIR` or the working directory with the shim's rules
+(`shim.detect_process_repo`), opens one Streamable
 HTTP MCP session, makes exactly one tool call and exits. There is no loop,
 retry or polling. The `troy` box is refused before anything else: only the
 post office window sends as `troy`. A troy token supplied any other way is
@@ -48,11 +49,13 @@ loopback = shim.loopback
 TOOLS = {
     "whoami": "whoami",
     "boxes": "list_boxes",
+    "repos": "list_repos",
     "check": "check_box",
     "read": "read",
     "ack": "ack",
     "send": "send",
     "get-file": "get_file",
+    "thread": "get_thread",
 }
 
 
@@ -84,6 +87,7 @@ def tool_arguments(args: argparse.Namespace) -> dict[str, Any]:
             "repo": args.repo,
             "include_read": args.include_read or None,
             "limit": args.limit,
+            "owed": args.owed or None,
         }
         return {key: value for key, value in options.items() if value is not None}
     if command in ("read", "ack"):
@@ -110,6 +114,11 @@ def tool_arguments(args: argparse.Namespace) -> dict[str, Any]:
         return arguments
     if command == "get-file":
         return {"blob_id": args.blob_id}
+    if command == "thread":
+        arguments = {"thread_id": args.thread_id}
+        if args.last is not None:
+            arguments["last_n"] = args.last
+        return arguments
     return {}
 
 
@@ -199,7 +208,7 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         raise Failed("refusing --server: it is not the configured server URL")
     if not loopback(url):
         raise Failed("refusing to send the token to a server off this machine")
-    top, repo_headers = shim.detect_repo()
+    top, repo_headers = shim.detect_process_repo()
     save_to: str | None = getattr(args, "save_to", None)
     overwrite: bool = getattr(args, "overwrite", False)
     try:

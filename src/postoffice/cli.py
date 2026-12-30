@@ -628,6 +628,9 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
     cmd = commands.add_parser("boxes", help="list the active boxes you can write to")
     mail_server(cmd)
 
+    cmd = commands.add_parser("repos", help="list the repo ids you can tag mail with")
+    mail_server(cmd)
+
     cmd = commands.add_parser("check", help="list headers of your un-acked mail")
     mail_server(cmd)
     cmd.add_argument("--repo", help="a repo id, or * for every repo")
@@ -635,6 +638,11 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "--include-read", action="store_true", help="include mail you have read"
     )
     cmd.add_argument("--limit", type=int, help="at most this many headers (1 to 100)")
+    cmd.add_argument(
+        "--owed",
+        action="store_true",
+        help="list the letters you owe a reply instead, acked or not",
+    )
 
     cmd = commands.add_parser("read", help="open one message and mark it read")
     mail_server(cmd)
@@ -673,6 +681,18 @@ def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> N
         "--response-expected",
         action="store_true",
         help="mark that a response is expected",
+    )
+
+    cmd = commands.add_parser(
+        "thread", help="show the last letters of a thread you sent or received"
+    )
+    mail_server(cmd)
+    cmd.add_argument("thread_id")
+    cmd.add_argument(
+        "--last",
+        type=int,
+        metavar="N",
+        help="the last N letters, oldest first (1 to 20; the server's default is 2)",
     )
 
     cmd = commands.add_parser("get-file", help="fetch a file handed over by mail")
