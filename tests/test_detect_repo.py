@@ -139,3 +139,49 @@ def test_sleeping_git_gives_none_in_time(monkeypatch, tmp_path):
     assert shim.git("rev-parse", "--show-toplevel", cwd=str(plain)) is None
     assert time.monotonic() - start < 2.0
     assert shim.detect_repo(str(plain)) == (None, {})
+
+
+def test_repo_dir_names_the_checkout_from_another_directory(monkeypatch, tmp_path):
+    path = checkout(tmp_path, "https://example.invalid/o/r.git")
+    (path / "sub").mkdir()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.chdir(plain)
+    assert shim.detect_process_repo() == (None, {})
+    monkeypatch.setenv(shim.REPO_DIR_ENV, str(path / "sub"))
+    top, headers = shim.detect_process_repo()
+    assert top == shim.git("rev-parse", "--show-toplevel", cwd=str(path))
+    assert headers == {
+        REPO_PATH_HEADER: top,
+        REPO_REMOTE_HEADER: "https://example.invalid/o/r.git",
+    }
+
+
+def test_empty_repo_dir_uses_the_working_directory(monkeypatch, tmp_path):
+    path = checkout(tmp_path, None)
+    monkeypatch.chdir(path)
+    monkeypatch.setenv(shim.REPO_DIR_ENV, "")
+    assert shim.detect_process_repo() == shim.detect_repo(str(path))
+    assert shim.detect_process_repo()[0] is not None
+
+
+@pytest.mark.parametrize("pinned", ["checkout", "./checkout", "missing", "/nowhere"])
+def test_relative_or_missing_repo_dir_gives_no_repo(monkeypatch, tmp_path, pinned):
+    """A relative path gives no repo even when it would name a checkout from
+    the working directory, and the working directory is never used instead."""
+    path = checkout(tmp_path, "https://example.invalid/o/r.git")
+    monkeypatch.chdir(tmp_path)
+    if pinned == "missing":
+        pinned = str(tmp_path / "missing")
+    monkeypatch.setenv(shim.REPO_DIR_ENV, pinned)
+    assert shim.detect_process_repo() == (None, {})
+    monkeypatch.chdir(path)
+    assert shim.detect_process_repo() == (None, {})
+
+
+def test_repo_dir_that_is_a_file_gives_no_repo(monkeypatch, tmp_path):
+    path = checkout(tmp_path, None)
+    (path / "file").write_text("x")
+    monkeypatch.chdir(path)
+    monkeypatch.setenv(shim.REPO_DIR_ENV, str(path / "file"))
+    assert shim.detect_process_repo() == (None, {})

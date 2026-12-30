@@ -771,13 +771,25 @@ group or other bits; the token is its first line of UTF-8 text. A token
 file over 4096 bytes counts as no token, and the reader never reads more
 than 4096 bytes of it. Anything else counts as no token, and the lookup
 never logs or prints the token or the path. The file is for headless boxes only, never `troy`. The shim never
-reads `.env` or the data home. The repo comes from the working directory: at start-up the
-shim sends its `git rev-parse --show-toplevel` and `origin` URL as repo
-headers, and none outside a git repo. The `origin` URL is sent with any
+reads `.env` or the data home. The repo comes from the checkout directory,
+which is `$POSTOFFICE_REPO_DIR` when it is set and not empty, else the
+working directory: at start-up the shim runs `git rev-parse --show-toplevel`
+and `git remote get-url origin` there and sends the results as repo headers,
+and none outside a git repo. `$POSTOFFICE_REPO_DIR` is for a host that can't
+choose the working directory it launches the shim in; it must be an absolute
+path to an existing directory, and a relative or missing path counts as no
+repo (git does not run, in it or in the working directory). The repo is fixed
+for the life of the shim. The `origin` URL is sent with any
 userinfo (user and password in a `scheme://` URL) removed; an scp-style
 `user@host:` remote is sent as is. Each start-up `git` call is limited to
 0.5 seconds and the Keychain read to 0.5 seconds; one that runs longer counts
-as no repo or no token. With no token or the server down it
+as no repo or no token. `whoami` returns `box_id`, `current_repo` (the
+registered, active repo the headers resolve to, or null) and `repo_path`: the
+repo path header the server received on that request, as sent and not
+checked against the store, or null when none was sent. A null `current_repo`
+with a null `repo_path` means the client found no checkout; with a
+`repo_path`, that checkout is not registered, is inactive, or matches more
+than one repo. With no token or the server down it
 keeps running and each tool returns an error; the next call reconnects.
 With `POSTOFFICE_BOX=troy` the shim reads no token (not `$POSTOFFICE_TOKEN`,
 the Keychain or the token file), makes no connection (no `/events` either)
@@ -846,7 +858,8 @@ is ignored with `-p`.
 
 `postoffice hook session-start` is the Claude Code SessionStart command hook.
 It reads the hook JSON on stdin and detects the repo from its `cwd` (not the
-process's working directory) with the shim's rules and headers. The token and
+process's working directory) with the shim's rules and headers; it never
+reads `$POSTOFFICE_REPO_DIR`, which only the shim and `postoffice mail` use. The token and
 URL resolve as for the shim (`$POSTOFFICE_TOKEN`, else the Keychain, else
 the token file; `$POSTOFFICE_URL`, else `http://127.0.0.1:7311/mcp`), and it never reads
 `.env` or the data home. As in the shim, userinfo (user and password) in the
@@ -926,8 +939,11 @@ refused the same way, so the token never leaves this machine. The token is `$POS
 `$POSTOFFICE_BOX` (default `claude_code`), else that box's token file
 `~/.config/postoffice/<box>.token`: the command loads it with the same
 `token.load_token` as the shim, so the file counts only under the shim's
-checks. The repo headers are those of the working
-directory, with the same 0.5-second git and Keychain limits. It never reads
+checks. The repo headers are those of the checkout directory, chosen as
+the shim chooses it (`$POSTOFFICE_REPO_DIR` when set and not empty, an
+absolute existing directory or no repo, else the working directory), with
+the same 0.5-second git and Keychain limits; that checkout's top level is
+also the one `--save-to` paths are relative to. It never reads
 `.env` or the data home. Each command reads the token's box from the
 `X-Postoffice-Box` header of the server's `initialize` response and makes
 its tool call only when that names a valid box other than `troy`, so a troy

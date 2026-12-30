@@ -174,14 +174,18 @@ def test_mail_without_a_subcommand_is_a_usage_error(shim, plain_dir):
 
 def test_whoami(url, wired, plain_dir):
     run = run_mail(wired, plain_dir, "whoami")
-    assert run.json() == {"box_id": "claude_code", "current_repo": None}
+    assert run.json() == {
+        "box_id": "claude_code",
+        "current_repo": None,
+        "repo_path": None,
+    }
     assert ok(run) == run.json()
 
 
 def test_whoami_ignores_proxy_variables(url, wired, plain_dir, proxy):
     """The command's subprocess has every proxy variable set and still goes direct."""
     run = run_mail(wired, plain_dir, "whoami")
-    assert ok(run) == {"box_id": "claude_code", "current_repo": None}
+    assert ok(run) == {"box_id": "claude_code", "current_repo": None, "repo_path": None}
     assert proxy.accepted == 0
 
 
@@ -190,7 +194,29 @@ def test_whoami_in_a_repo_with_server_option(url, wired, repo_a, userinfo):
     """A --server naming the configured URL, userinfo aside, changes nothing."""
     server = f"{url}/mcp".replace("http://", f"http://{userinfo}")
     run = run_mail(wired, repo_a / "docs", "whoami", "--server", server)
-    assert ok(run) == {"box_id": "claude_code", "current_repo": "repo-a"}
+    assert ok(run) == {
+        "box_id": "claude_code",
+        "current_repo": "repo-a",
+        "repo_path": str(repo_a),
+    }
+
+
+def test_repo_dir_names_the_checkout(url, wired, repo_a, plain_dir):
+    """POSTOFFICE_REPO_DIR stands in for a working directory outside the repo."""
+    wired.env["POSTOFFICE_REPO_DIR"] = str(repo_a / "docs")
+    run = run_mail(wired, plain_dir, "whoami")
+    assert ok(run) == {
+        "box_id": "claude_code",
+        "current_repo": "repo-a",
+        "repo_path": str(repo_a),
+    }
+
+
+def test_relative_repo_dir_gives_no_repo(url, wired, repo_a):
+    """A relative POSTOFFICE_REPO_DIR is no repo, even run from the checkout."""
+    wired.env["POSTOFFICE_REPO_DIR"] = "docs"
+    run = run_mail(wired, repo_a, "whoami")
+    assert ok(run) == {"box_id": "claude_code", "current_repo": None, "repo_path": None}
 
 
 @pytest.mark.anyio

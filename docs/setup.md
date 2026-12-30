@@ -946,16 +946,41 @@ first line of the answer names the skill version and the agent's box.
 ## 8. Troubleshooting
 
 **Check the shim with `whoami`.** In a Claude Code session, ask Claude to
-call the postoffice `whoami` tool. It returns your box and the repo of the
-current checkout.
+call the postoffice `whoami` tool. It returns your box (`box_id`), the
+registered repo of the current checkout (`current_repo`) and the checkout
+path the shim sent (`repo_path`). `postoffice mail whoami` shows the same for
+a shell-only agent.
 
 - `postoffice: no token ...`: the Keychain has no `claude_code` item. Run
   the `issue-token` command from step 3.
 - `postoffice server not reachable at ...`: the server isn't running or
   listens elsewhere. Check `/healthz` below.
-- `current_repo` is null or names the wrong repo: the session started
-  outside the repo, or the repo isn't registered. Start Claude Code in the
-  repo and check `postoffice admin repos`.
+- `current_repo` is null and `repo_path` is null: the shim found no git
+  checkout, because its host launched it outside one (often the host's own
+  start folder or your home folder), `POSTOFFICE_REPO_DIR` is relative or
+  names a missing folder, or git took longer than 0.5 seconds. Start the
+  agent in the repo, set the working directory in the host's MCP config, or
+  set `POSTOFFICE_REPO_DIR` to the checkout's absolute path in the shim's
+  environment (for `postoffice mail`, in the agent's shell). Only the shim
+  and `postoffice mail` read it; the SessionStart hook uses the `cwd` Claude
+  Code gives it.
+- `current_repo` is null but `repo_path` names a checkout: that checkout
+  isn't registered, is inactive, or matches more than one registered repo
+  (two repos with the same remote, say). Check `postoffice admin repos`.
+- `current_repo` names the wrong repo: `repo_path` shows the checkout the
+  shim detected. The shim detects it once, at start-up, so a host that
+  switches workspace keeps the first one until the shim restarts.
+
+To pin the checkout for an MCP host, add the variable to the shim's entry,
+for example:
+
+```json
+{
+  "command": "postoffice",
+  "args": ["shim"],
+  "env": {"POSTOFFICE_REPO_DIR": "/Users/<you>/Projects/<repo>"}
+}
+```
 
 **Check the server.** `curl http://127.0.0.1:7311/healthz` returns
 `{"ok": true}` when the server runs. With the LaunchAgent, its log is
