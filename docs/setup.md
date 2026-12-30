@@ -846,16 +846,21 @@ window left over from an older start; it leaves the server running. The
 tile reads the window's output only to tell its state, so there is no window
 log. To start and stop the window by double-click, put a `.command` file that
 calls the script on your Desktop.
-`postoffice glance` prints the in-line, flagged and to-sign counts, and each
-agent box's unopened and waiting letters, as one JSON line without opening
-the window.
+`postoffice glance` prints the in-line, flagged, to-sign, owed and
+to-answer counts, and each agent box's unopened and waiting letters, as one
+JSON line without opening the window.
 
 **Writing letters.** "Write a letter" on the plate opens the compose form:
-To (tick one box or several; each gets its own copy), Repo, Kind, Summary
-and Body. Kind is `note`, `task` or `admin`. Use `admin` for mail about the
-post office itself or anything not tied to a repo: it takes no repo, so the
-Repo list is disabled while it is chosen, and every session of the box sees
-it. "Reply" in a letter ticks only the sender.
+To (tick one box or several; each gets its own copy), Repo, Kind, Reply
+wanted, Summary and Body. Kind is `note`, `task` or `admin`. Use `admin` for
+mail about the post office itself or anything not tied to a repo: it takes
+no repo, so the Repo list is disabled while it is chosen, and every session
+of the box sees it. Tick Reply wanted when you need an answer: each
+recipient then owes you a reply, its envelope shows `Reply owed` until one
+arrives and `Answered` after. "Reply" in a letter ticks only the sender and
+leaves Reply wanted unticked. Letters agents send you with a reply wanted
+are counted under `Needs your answer` in the attention strip until you
+reply in their thread.
 
 **Back office.** The Back office button on the plate opens `/admin`, with three
 sections: Repos (add by path, deactivate, reactivate), Boxes (add,
@@ -866,7 +871,7 @@ the mail, with any change applied.
 
 ### Desk tile
 
-The desk tile is a small wood-and-brass square on your desktop that shows
+The desk tile is a small wood-and-brass panel on your desktop that shows
 what waits on you and opens the window with one click. Install it once; it
 needs `~/.local/bin/postoffice` (section 1) and the Command Line Tools
 (`xcode-select --install`), not Xcode:
@@ -889,9 +894,10 @@ its top-right corner or with `<checkout>/scripts/window-stop.sh`; either
 stops its window too. A press on the × that moves more than a few points
 drags the tile instead, and quits nothing.
 
-The tile shows four counts, `In line`, `Flagged`, `To sign` and `Owed`
+The tile shows five counts, `To answer` (letters to you that asked for a
+reply you have not sent yet), `In line`, `Flagged`, `To sign` and `Owed`
 (replies agents were asked for and have not sent for over 4 hours), with a
-red light by each one above 0, or `All clear` when all four are 0. Under them
+red light by each one above 0, or `All clear` when all five are 0. Under them
 is a row per agent box with its waiting letters, lit red while any is
 unopened; the tile grows to fit them. It shows
 `No post office` when there is no store yet and `Can't read the post office`
@@ -901,7 +907,7 @@ for changes. A footer under them says `Window stopped` while the
 window is down (the tile restarts it, waiting 1 second at first and up to 60)
 or `Window running elsewhere` when another window holds port 7312. Drag the
 tile to move it; it remembers its place by its top-left corner. A tile built
-before the `Owed` row shows `Can't read the post office` until you run
+before the `To answer` row shows `Can't read the post office` until you run
 `install-desk-tile.sh` again.
 
 The tile owns the window: it runs `postoffice window` itself and keeps the

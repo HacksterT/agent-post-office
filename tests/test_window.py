@@ -38,6 +38,7 @@ HEADER_KEYS = {
     "has_files",
     "screening",
     "owed",
+    "response_expected",
 }
 MESSAGE_KEYS = {
     "message_id",

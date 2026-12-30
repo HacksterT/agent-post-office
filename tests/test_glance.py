@@ -25,9 +25,8 @@ IDLE_BOXES = (
     ' "Claude Desktop", "unopened": 0, "count": 0, "owed": 0}]'
 )
 EMPTY = (
-    '{"in_line": 0, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": '
-    + IDLE_BOXES
-    + "}\n"
+    '{"in_line": 0, "flagged": 0, "to_sign": 0, "owed": 0, "to_answer": 0,'
+    ' "boxes": ' + IDLE_BOXES + "}\n"
 )
 
 
@@ -64,8 +63,12 @@ def counts(home: Path) -> dict[str, Any]:
 
 
 def totals(found: dict[str, Any]) -> dict[str, Any]:
-    """The three counts for Troy, without the owed count or the box list."""
-    return {key: value for key, value in found.items() if key not in ("owed", "boxes")}
+    """The three counts for Troy, without the owed counts or the box list."""
+    return {
+        key: value
+        for key, value in found.items()
+        if key not in ("owed", "to_answer", "boxes")
+    }
 
 
 def window_client(home: Path) -> TestClient:
@@ -304,9 +307,17 @@ def test_prints_one_json_line(conn, clock, capsys):
     assert out.endswith("\n")
     assert out.count("\n") == 1
     found = json.loads(out)
-    assert list(found) == ["in_line", "flagged", "to_sign", "owed", "boxes"]
+    assert list(found) == [
+        "in_line",
+        "flagged",
+        "to_sign",
+        "owed",
+        "to_answer",
+        "boxes",
+    ]
     assert all(type(value) is int for value in totals(found).values())
     assert type(found["owed"]) is int
+    assert type(found["to_answer"]) is int
     assert totals(found) == {"in_line": 1, "flagged": 0, "to_sign": 0}
     assert found["boxes"] == json.loads(IDLE_BOXES)
 
@@ -418,9 +429,8 @@ def test_needs_no_token_keychain_or_server(conn, clock, tmp_path):
     assert finished.returncode == 0
     assert finished.stderr == ""
     assert finished.stdout == (
-        '{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "boxes": '
-        + IDLE_BOXES
-        + "}\n"
+        '{"in_line": 1, "flagged": 0, "to_sign": 0, "owed": 0, "to_answer": 0,'
+        ' "boxes": ' + IDLE_BOXES + "}\n"
     )
     assert not marker.exists()
 

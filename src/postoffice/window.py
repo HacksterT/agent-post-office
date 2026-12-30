@@ -41,7 +41,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 import anyio
 import anyio.to_thread
@@ -131,6 +131,7 @@ ACK_ID = "message_id must be a message id."
 REVIEW_MARK = "mark must be agree or too-strict."
 REVIEW_MARKS = ("agree", "too-strict")
 OPTIONAL_SEND_FIELDS = ("repo", "in_reply_to")
+REPLY_WANTED = "response_expected must be true or false."
 SECURITY_HEADERS = {
     "content-security-policy": (
         "default-src 'none'; script-src 'self'; style-src 'self';"
@@ -179,14 +180,23 @@ DELIVERY_KEYS = (
 )
 THREAD_KEYS = ("message_id", "sender_box", "summary", "created_at")
 # The names of a MAIL_SQL row's columns, in order.
-COUNTER_KEYS = (*HEADER_KEYS, "parts_json", "status", "rules", "mark", "owed")
+COUNTER_KEYS = (
+    *HEADER_KEYS,
+    "parts_json",
+    "status",
+    "rules",
+    "mark",
+    "owed",
+    "response_expected",
+)
 # Per active box: every unacked delivery, plus the deliveries acked at or after
 # the cutoff (the first parameter, HANDLED_HOLD_HOURS before the request), at
 # most the HANDLED_CAP_PER_BOX with the latest acked_at. The time filter and
 # the ranking run before the `since` filter. Each row ends with parts_json,
-# the letter's screening status and rules, Troy's review mark, and 1 when the
-# recipient owes the letter a reply (mail.OWED), else 0. Certified and
-# rejected letters are left out by mail.NOT_HELD.
+# the letter's screening status and rules, Troy's review mark, 1 when the
+# recipient owes the letter a reply (mail.OWED), else 0, and the letter's
+# response_expected (0, 1 or NULL). Certified and rejected letters are left
+# out by mail.NOT_HELD.
 MAIL_SQL = f"""
 WITH ranked AS (
   SELECT d.*, ROW_NUMBER() OVER (
@@ -199,7 +209,7 @@ WITH ranked AS (
 SELECT d.message_id, m.thread_id, m.sender_box, d.recipient_box,
   d.recipient_repo, m.kind, m.summary, m.task_state, m.created_at,
   d.read_at, d.acked_at, d.notified_at, m.parts_json, s.status, s.rules,
-  r.mark, {mail.OWED} AS owed
+  r.mark, {mail.OWED} AS owed, m.response_expected
 FROM ranked d
 JOIN messages m ON m.message_id = d.message_id
 LEFT JOIN screenings s ON s.message_id = d.message_id
@@ -223,15 +233,31 @@ def counter_rows(conn: sqlite3.Connection, since: str = "") -> list[Any]:
     return conn.execute(MAIL_SQL, (handled_cutoff(), since)).fetchall()
 
 
-def overdue_by_box(conn: sqlite3.Connection) -> dict[str, int]:
-    """Return each active box's overdue owed deliveries (mail.owed), troy's
-    included, keyed by box id; a box with none is left out."""
+class OwedSummary(NamedTuple):
+    """The owed counts the window and glance show, from one mail.owed read."""
+
+    # Each active box's overdue owed deliveries, troy's included, keyed by box
+    # id; a box with none is left out.
+    overdue: dict[str, int]
+    # Troy's owed deliveries at any age: the letters waiting on his answer.
+    # 0 while troy is inactive, since his column is gone then.
+    to_answer: int
+
+
+def owed_summary(conn: sqlite3.Connection) -> OwedSummary:
+    """Return the overdue owed deliveries by box and troy's owed deliveries."""
     active = {box_id for box_id, _name in active_boxes(conn)}
-    found: dict[str, int] = {}
+    overdue: dict[str, int] = {}
+    to_answer = 0
     for owed in mail.owed(conn):
-        if owed["overdue"] and owed["debtor_box"] in active:
-            found[owed["debtor_box"]] = found.get(owed["debtor_box"], 0) + 1
-    return found
+        debtor = owed["debtor_box"]
+        if debtor not in active:
+            continue
+        if owed["overdue"]:
+            overdue[debtor] = overdue.get(debtor, 0) + 1
+        if debtor == SENDER:
+            to_answer += 1
+    return OwedSummary(overdue, to_answer)
 
 
 def owed_total(by_box: dict[str, int]) -> int:
@@ -424,6 +450,9 @@ def send_arguments(body: bytes) -> dict[str, Any] | str:
     for name in OPTIONAL_SEND_FIELDS:
         if not isinstance(fields.get(name), str | None):
             return f"{name} must be a string or null."
+    response_expected = fields.get("response_expected", False)
+    if not isinstance(response_expected, bool):
+        return REPLY_WANTED
     arguments: dict[str, Any] = {
         "to": to,
         "summary": fields["summary"],
@@ -433,6 +462,9 @@ def send_arguments(body: bytes) -> dict[str, Any] | str:
     for name in OPTIONAL_SEND_FIELDS:
         if fields.get(name) is not None:
             arguments[name] = fields[name]
+    # Passed only when asked for, so the server's default stands otherwise.
+    if response_expected:
+        arguments["response_expected"] = True
     return arguments
 
 
@@ -632,10 +664,11 @@ def build_window_app(
         return JSONResponse(
             [
                 {
-                    **dict(zip(HEADER_KEYS, row[:-5])),
-                    "has_files": has_files(row[-5]),
-                    "screening": screening(row[-4], row[-3], row[-2]),
-                    "owed": bool(row[-1]),
+                    **dict(zip(HEADER_KEYS, row[:-6])),
+                    "has_files": has_files(row[-6]),
+                    "screening": screening(row[-5], row[-4], row[-3]),
+                    "owed": bool(row[-2]),
+                    "response_expected": None if row[-1] is None else bool(row[-1]),
                 }
                 for row in rows
             ]
@@ -643,15 +676,16 @@ def build_window_app(
 
     def owed_counts(request: Request) -> Response:
         with closing(read_only(home)) as conn:
-            by_box = overdue_by_box(conn)
+            summary = owed_summary(conn)
         return JSONResponse(
             {
-                "owed": owed_total(by_box),
+                "owed": owed_total(summary.overdue),
                 "boxes": {
                     box_id: count
-                    for box_id, count in by_box.items()
+                    for box_id, count in summary.overdue.items()
                     if box_id != SENDER
                 },
+                "to_answer": summary.to_answer,
             }
         )
 

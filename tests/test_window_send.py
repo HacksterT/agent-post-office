@@ -35,6 +35,7 @@ TOKEN_REFUSED = (
 )
 INACTIVE = "The troy box is not active."
 TO_LIST = "to must be a box id or a list of 1 to 16 different box ids."
+REPLY_WANTED = "response_expected must be true or false."
 NOTE = {
     "to": "claude_code",
     "repo": "repo-a",
@@ -322,6 +323,18 @@ BAD_BODIES = {
         json.dumps({**NOTE, "in_reply_to": True}).encode(),
         "in_reply_to must be a string or null.",
     ),
+    "response-expected-string": (
+        json.dumps({**NOTE, "response_expected": "true"}).encode(),
+        REPLY_WANTED,
+    ),
+    "response-expected-number": (
+        json.dumps({**NOTE, "response_expected": 1}).encode(),
+        REPLY_WANTED,
+    ),
+    "response-expected-null": (
+        json.dumps({**NOTE, "response_expected": None}).encode(),
+        REPLY_WANTED,
+    ),
     "to-empty-list": (
         json.dumps({**NOTE, "to": []}).encode(),
         TO_LIST,
@@ -480,6 +493,82 @@ def test_send_arguments_pass_a_list_unchanged():
     }
     seventeen = json.dumps({**NOTE, "to": [f"box_{n}" for n in range(17)]}).encode()
     assert window.send_arguments(seventeen) == TO_LIST
+
+
+def test_send_arguments_pass_response_expected_only_when_true():
+    wanted = window.send_arguments(
+        json.dumps({**NOTE, "response_expected": True}).encode()
+    )
+    assert isinstance(wanted, dict)
+    assert wanted["response_expected"] is True
+    for body in ({**NOTE, "response_expected": False}, NOTE):
+        arguments = window.send_arguments(json.dumps(body).encode())
+        assert isinstance(arguments, dict)
+        assert "response_expected" not in arguments
+
+
+def response_expected_of(message_id: str) -> Any:
+    conn = db.connect()
+    try:
+        row = conn.execute(
+            "SELECT response_expected FROM messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return row[0]
+
+
+def test_reply_wanted_is_sent_and_a_window_reply_clears_it(
+    url, repos, keychain, postoffice_home
+):
+    keychain.token = issue("troy")
+    with admitted(postoffice_home, f"{url}/mcp") as client:
+        wanted = post_send(client, {**NOTE, "response_expected": True})
+        unwanted = post_send(client, {**NOTE, "response_expected": False})
+        assert wanted.status_code == 200
+        assert unwanted.status_code == 200
+        assert response_expected_of(wanted.json()["message_id"]) == 1
+        assert response_expected_of(unwanted.json()["message_id"]) is None
+        rows = {
+            row["message_id"]: row
+            for row in client.get("/api/mail").json()
+            if row["recipient_box"] == "claude_code"
+        }
+        assert rows[wanted.json()["message_id"]]["response_expected"] is True
+        assert rows[wanted.json()["message_id"]]["owed"] is True
+        assert rows[unwanted.json()["message_id"]]["response_expected"] is None
+
+        conn = db.connect()
+        try:
+            asked = send(
+                conn,
+                "claude_code",
+                to="troy",
+                summary="decide",
+                response_expected=True,
+            )["message_id"]
+        finally:
+            conn.close()
+        assert client.get("/api/owed").json()["to_answer"] == 1
+        reply = post_send(
+            client,
+            {
+                "to": "claude_code",
+                "repo": "repo-a",
+                "kind": "note",
+                "summary": "Re: decide",
+                "text": "Yes.",
+                "in_reply_to": asked,
+            },
+        )
+        assert reply.status_code == 200
+        assert client.get("/api/owed").json()["to_answer"] == 0
+        [asked_row] = [
+            row for row in client.get("/api/mail").json() if row["message_id"] == asked
+        ]
+    assert asked_row["response_expected"] is True
+    assert asked_row["owed"] is False
 
 
 def test_send_arguments_keep_a_list_as_given():

@@ -334,8 +334,16 @@ def test_glance_counts_overdue_owed_replies_but_troys(
     at(monkeypatch, LETTER_AT)
 
     found = counts(postoffice_home)
-    assert list(found) == ["in_line", "flagged", "to_sign", "owed", "boxes"]
+    assert list(found) == [
+        "in_line",
+        "flagged",
+        "to_sign",
+        "owed",
+        "to_answer",
+        "boxes",
+    ]
     assert found["owed"] == 2
+    assert found["to_answer"] == 1
     boxes = {box["box_id"]: box for box in found["boxes"]}
     assert list(found["boxes"][0]) == [
         "box_id",
@@ -352,7 +360,11 @@ def test_glance_counts_overdue_owed_replies_but_troys(
 
     with window_client(postoffice_home) as client:
         admit(client)
-        assert client.get("/api/owed").json() == {"owed": 2, "boxes": {"grok": 2}}
+        assert client.get("/api/owed").json() == {
+            "owed": 2,
+            "boxes": {"grok": 2},
+            "to_answer": 1,
+        }
         rows = client.get("/api/mail").json()
     owed_rows = {
         (row["summary"], row["recipient_box"]) for row in rows if row["owed"] is True
@@ -376,9 +388,86 @@ def test_inactive_boxes_owe_nothing_on_the_counter(conn, postoffice_home, monkey
     assert counts(postoffice_home)["owed"] == 0
     with window_client(postoffice_home) as client:
         admit(client)
-        assert client.get("/api/owed").json() == {"owed": 0, "boxes": {}}
+        assert client.get("/api/owed").json() == {
+            "owed": 0,
+            "boxes": {},
+            "to_answer": 0,
+        }
 
 
 def test_api_owed_needs_the_session(postoffice_home, conn):
     with window_client(postoffice_home) as client:
         assert client.get("/api/owed").status_code == 401
+
+
+# --- needs troy: letters waiting on troy's answer -----------------------------
+
+
+def test_to_answer_counts_troys_owed_letters_at_any_age(
+    conn, postoffice_home, monkeypatch
+):
+    add_grok(conn)
+    at(monkeypatch, "2026-12-04T06:00:00.000Z")
+    old = ask(conn, sender="grok", to="troy", summary="old decision")
+    at(monkeypatch, "2026-12-04T11:59:00.000Z")
+    ask(conn, sender="claude_code", to="troy", summary="fresh decision")
+    send(conn, "grok", to="troy", summary="no answer wanted")
+    send(conn, "grok", to="troy", summary="not wanted", response_expected=False)
+    ask(conn, sender="grok", to="claude_desktop", summary="not troy's")
+    with conn:
+        conn.execute(
+            "UPDATE deliveries SET acked_at = ? WHERE message_id = ?", (LETTER_AT, old)
+        )
+    at(monkeypatch, LETTER_AT)
+
+    summary = window.owed_summary(conn)
+    assert summary.to_answer == 2
+    # Only the old one is overdue; troy's overdue count is not in `owed`.
+    assert summary.overdue == {"troy": 1}
+    found = counts(postoffice_home)
+    assert found["to_answer"] == 2
+    assert found["owed"] == 0
+    with window_client(postoffice_home) as client:
+        admit(client)
+        assert client.get("/api/owed").json() == {
+            "owed": 0,
+            "boxes": {},
+            "to_answer": 2,
+        }
+
+
+def test_troys_reply_clears_to_answer(conn, postoffice_home, clock):
+    asked = ask(conn, sender="claude_code", to="troy", summary="decide")
+    assert counts(postoffice_home)["to_answer"] == 1
+    send(conn, "troy", to="claude_code", in_reply_to=asked, summary="decided")
+    assert counts(postoffice_home)["to_answer"] == 0
+
+
+def test_to_answer_is_zero_while_troy_is_inactive(conn, postoffice_home, clock):
+    ask(conn, sender="claude_code", to="troy")
+    with conn:
+        conn.execute("UPDATE boxes SET active = 0 WHERE box_id = 'troy'")
+    assert counts(postoffice_home)["to_answer"] == 0
+    assert window.owed_summary(conn).to_answer == 0
+
+
+def test_api_mail_rows_carry_response_expected(conn, postoffice_home, clock):
+    ask(conn, sender="claude_code", to="troy", summary="wanted")
+    send(conn, "claude_code", to="troy", summary="unset")
+    send(conn, "claude_code", to="troy", summary="unwanted", response_expected=False)
+    answered = ask(conn, sender="claude_code", to="troy", summary="answered")
+    send(conn, "troy", to="claude_code", in_reply_to=answered, summary="reply")
+    with window_client(postoffice_home) as client:
+        admit(client)
+        rows = client.get("/api/mail").json()
+    found = {
+        row["summary"]: (row["response_expected"], row["owed"])
+        for row in rows
+        if row["recipient_box"] == "troy"
+    }
+    assert found == {
+        "wanted": (True, True),
+        "unset": (None, False),
+        "unwanted": (False, False),
+        "answered": (True, False),
+    }

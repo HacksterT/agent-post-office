@@ -429,7 +429,9 @@ Certified pill and "Back office", then a row with the open counter control
 two items to a column (`grid-auto-flow: column`, two rows), each a button
 with a red `--stamp-red` light, a name and a count that scrolls to and
 focuses its column. Its items are `Counter open` (while the counter is open,
-with no count; it focuses `Close counter`), `To sign` (Certified letters),
+with no count; it focuses `Close counter`), `Needs your answer` (troy's owed
+letters at any age, glance's `to_answer`, while above 0; it focuses troy's
+column), `To sign` (Certified letters),
 `Flagged` (flagged letters not yet reviewed, see below), `Owed replies`
 (the overdue owed replies agent boxes owe, glance's `owed`, while above 0;
 it focuses the column of the box that owes the most, then by box id), then
@@ -437,11 +439,13 @@ each box with letters in line by its display name, busiest first; with none
 it shows `Nothing needs you.`. It updates with the columns, the Certified
 list, the flagged list, the owed count and the counter, and is hidden on
 `/admin`. `GET /api/owed` reads on the read-only connection, writes no audit
-row and returns `{"owed": <n>, "boxes": {<box_id>: <n>}}`: the overdue owed
-deliveries of active boxes other than `troy`, in total and per box (a box
-with none left out), from `window.overdue_by_box`, the function glance
-uses. The page reads it on load and on each 60-second full refresh; a
-failed read other than 401 leaves the strip as it was.
+row and returns `{"owed": <n>, "boxes": {<box_id>: <n>}, "to_answer": <n>}`:
+the overdue owed deliveries of active boxes other than `troy`, in total and
+per box (a box with none left out), and troy's owed deliveries at any age (0
+while troy is inactive), from `window.owed_summary`, the function glance
+uses, which reads `mail.owed` once. The page reads it on load, on each
+60-second full refresh and after each send from the compose modal; a failed
+read other than 401 leaves the strip as it was.
 Each box column's header is a sign on brass: the box's display name as an
 `h2`, followed by its box id in parentheses in the smaller serif (`.door-id`),
 then `<n> in line` (its unacked letters) or `No one in line`; under it sits a
@@ -468,7 +472,8 @@ a column has neither envelopes nor stubs. When the 60-second full refresh
 finds a letter acked, its envelope collapses into a stub over 200 ms
 (`--drop-ms`), with no animation under `prefers-reduced-motion`. A "Write a letter" button on the plate and
 a "Reply" button in the letter modal open a compose modal (To, Repo, Kind
-of Note, Task or Admin, Summary of at most 200 characters, Body), filled from
+of Note, Task or Admin, a `Reply wanted` checkbox, Summary of at most 200
+characters, Body), filled from
 /api/boxes and `GET /api/repos` (active registered repos by id). Choosing
 Admin clears and disables Repo and shows the note `Admin letters carry no
 repo.` under it; switching back to Note or Task restores the repo chosen
@@ -479,6 +484,11 @@ its envelope and `Admin` as its kind, and Reply keeps the kind of the letter
 To is a group of checkboxes, one per active box, so one letter can go to
 several boxes; sending with none ticked shows `Choose at least one box.`
 and sends nothing, and Reply ticks only the sender.
+`Reply wanted` is unticked on every new letter and reply; ticked, the
+letter is sent with `response_expected` true, so each recipient owes it a
+reply (see Dev server). A successful send runs a full refresh and rereads
+`/api/owed`, so a reply clears its letter from `Needs your answer` and
+turns its tag to `Answered` with no extra step.
 An envelope shows its summary on up to two lines, ellipsized after that
 (its button's label, `From <sender>: <summary>, unopened` or `, opened`,
 keeps the whole summary), and gives each mark its own place on a CSS grid.
@@ -490,7 +500,9 @@ perforated tag shape at 0.72rem: the postmark on `--marble`, the kind on
 the lower left. The task state sits under the kind, then the clip for files,
 Flagged as a red hand stamp with its rule ids inside it at the lower right,
 Unscreened as a dashed tag at the lower left, and `Reply owed` as an ink tag
-on the last row while the recipient owes the letter a reply. The flap across the top
+on the last row while the recipient owes the letter a reply, or, in the same
+place, a quieter `Answered` tag on `--marble` once a letter that asked for a
+reply (`response_expected` true) is no longer owed. The flap across the top
 shows whether the recipient has opened the letter: a filled `--brass` flap
 pointing down while `read_at` is NULL, a `--marble` flap lifted up once it
 is read.
@@ -498,17 +510,20 @@ is read.
 `mail.NOT_HELD`); a released one is listed as usual. Each `/api/mail` row also has `screening`, `{"status", "rules", "review"}` from the
 letter's `screenings` row (`rules` a list, `[]` when none; `review` the
 letter's `screening_reviews` mark, or `null` before Troy reviews it) or
-`null` without one, and `owed`, true while the row's recipient owes the
-letter a reply (`mail.OWED`, an extra `MAIL_SQL` column), and `/api/messages/<id>` has `screening` as `{"status",
+`null` without one, `owed`, true while the row's recipient owes the
+letter a reply (`mail.OWED`, an extra `MAIL_SQL` column), and
+`response_expected` (true, false or `null`, as stored), and `/api/messages/<id>` has `screening` as `{"status",
 "rules", "review", "reason"}` or `null`; both read on the read-only
 connection. A
 flagged letter's envelope shows a `Flagged` mark and its rule ids, and its
 button's label adds `, flagged by the postmaster` and `: <rule ids>`; an
 unscreened one shows a quieter `Unscreened` mark and adds `, unscreened`.
-An owed letter's label adds `, reply owed` after those. A stub shows no
+An owed letter's label adds `, reply owed` after those, and an answered
+envelope's adds `, answered`. A stub shows no
 mark, repo tag, clip or stamp, except the `Reply owed` tag on its own line
-under the summary while the letter is owed, and its label is `From
-<sender>: <summary>` with the same suffixes, then `, handled <time>`.
+under the summary while the letter is owed (never `Answered`), and its
+label is `From <sender>: <summary>` with the screening and `, reply owed`
+suffixes, then `, handled <time>`.
 The letter modal then shows a `Postmaster` field (`Flagged: <rule ids>` or
 `Unscreened`) and a `Reason` field. No other status is shown. An envelope
 already on the counter picks up its mark on the 60-second full refresh.
@@ -547,9 +562,13 @@ Keychain is read. A body over 524288 bytes (512 KiB), by `Content-Length`
 or by the bytes read, gets 413 `{"error": "The request body is over 524288
 bytes."}` before it is parsed or the Keychain is read. The body is
 `{to, kind, summary, text}` plus optional
-`repo` and `in_reply_to`, where `to` is a box id or a list of 1 to 16
-different box ids; any other list gets 400 `{"error": "to must be a box id
-or a list of 1 to 16 different box ids."}` before the Keychain is read. A
+`repo`, `in_reply_to` and `response_expected`, where `to` is a box id or a
+list of 1 to 16 different box ids; any other list gets 400 `{"error": "to
+must be a box id or a list of 1 to 16 different box ids."}` before the
+Keychain is read. `response_expected`, when present, must be `true` or
+`false` (anything else, `null` included, gets 400 `{"error":
+"response_expected must be true or false."}` before the Keychain is read),
+and it is passed to the server's `send` only when `true`. A
 malformed body or a server tool error gives 400
 `{"error"}` (with `repos` for `repo_required`), success 200
 `{"message_id"}`. No Keychain token gives 503 `No token for troy in the
@@ -769,13 +788,15 @@ page never shows a token: the API never returns one.
 
 `postoffice glance` (`src/postoffice/glance.py`) prints what waits on Troy
 and each agent box's mail as one JSON line, `{"in_line": <n>, "flagged":
-<n>, "to_sign": <n>, "owed": <n>, "boxes": [...]}`, and exits 0; it takes
-no options.
+<n>, "to_sign": <n>, "owed": <n>, "to_answer": <n>, "boxes": [...]}`, and
+exits 0; it takes no options.
 `in_line` is troy's unacked letters on the counter, `flagged` the flagged
 letters on the counter with no review mark, once each however many boxes
 they went to, `to_sign` the Certified letters as `admin.list_certified`
-lists them, and `owed` the overdue owed deliveries (see Dev server) of
-active boxes other than `troy` (a later `to_answer` will count troy's).
+lists them, `owed` the overdue owed deliveries (see Dev server) of
+active boxes other than `troy`, and `to_answer` troy's owed deliveries at
+any age, acked or not (the letters waiting on his answer; 0 while troy is
+inactive).
 `boxes` has one object per active box except `troy`, in the
 `/api/boxes` order, with exactly the keys `box_id`, `display_name`,
 `unopened`, `count` and `owed`: `count` is the box's counter rows with `acked_at`
@@ -785,7 +806,7 @@ NULL, and `owed` the box's overdue owed deliveries, acked or not. An active
 box with no mail is listed with 0, 0 and 0, and Certified and
 rejected letters count in none, through `mail.NOT_HELD`. It shares the
 window's query (`window.counter_rows`, which runs `MAIL_SQL` as `/api/mail`
-does, once per glance), its overdue counts (`window.overdue_by_box`, as
+does, once per glance), its owed counts (`window.owed_summary`, as
 `/api/owed` gives them) and its box list (`window.active_boxes`, which
 `/api/boxes` also uses), so its counts match the window's. It opens the
 store only through the window's `mode=ro` helper and writes nothing: no
@@ -1576,9 +1597,10 @@ at most one fixed line on stderr, and never polls or sets a webhook.
 the `DeskTileCore` library holds every piece that needs no AppKit, and the
 `desk-tile` executable draws one tile on the desktop, in the window's wood,
 brass and sign font. Run it with `swift run desk-tile` in
-`apps/desk-tile/`. It shows four rows, `In line`, `Flagged`, `To sign` and
-`Owed` (glance's `owed`), each with its count (`99+` over 99) and a red light
-when above 0, or `All clear` when all four are 0, then one row per box in glance's `boxes`, in
+`apps/desk-tile/`. It shows five rows, `To answer` (glance's `to_answer`,
+first since it is what needs Troy most), `In line`, `Flagged`, `To sign`
+and `Owed` (glance's `owed`), each with its count (`99+` over 99) and a red
+light when above 0, or `All clear` when all five are 0, then one row per box in glance's `boxes`, in
 its order (so under `All clear` too): the box's display name, its `count`
 (`99+` over 99) at the right, and the red light on the left while its
 `unopened` is above 0. It shows `No post office` when glance exits 1 with
@@ -1586,15 +1608,16 @@ its order (so under `All clear` too): the box's display name, its `count`
 any other failure (earlier counts are never shown after one); neither status
 text has box rows. A box's own `owed` is parsed but not drawn. The size
 comes from `TileLayout` in `DeskTileCore`: every row is 26 points, and the
-four summary rows fill the space between the × row and the footer line
-(`All clear` centred in their place). With no box rows the tile is 158 by
-158 points with its larger fonts (labels 17, counts 22, status 20); with box
-rows the fonts are smaller (labels 15 points, counts 18, status 18), and the
-tile grows taller to fit every row between the × row and the footer line,
-never under 158, and wider than 158 only when the widest box label needs
-it, up to 240 points, a label still too wide being truncated at the tail.
-Glance must print exactly its five top-level keys and five box keys, so a
-tile built before glance printed `owed` shows `Can't read the post office`
+five summary rows fill the space between the × row and the footer line
+(`All clear` centred in their place, on the third). With no box rows the
+tile is 158 wide by 184 tall with its larger fonts (labels 17, counts 22,
+status 20); with box rows the fonts are smaller (labels 15 points, counts
+18, status 18), and the tile grows taller to fit every row between the ×
+row and the footer line, never under 184, and wider than 158 only when the
+widest box label needs it, up to 240 points, a label still too wide being
+truncated at the tail.
+Glance must print exactly its six top-level keys and five box keys, so a
+tile built before glance printed `to_answer` shows `Can't read the post office`
 against the new glance (and a new tile against an older glance) until it
 is rebuilt with `scripts/install-desk-tile.sh`. A watcher
 that fails to start shows `Can't read the post office` whatever glance
@@ -1610,11 +1633,13 @@ that goes down on the × and comes up off it does nothing; a press that moves
 more than 3 points drags the tile from the × as from anywhere else and quits
 nothing (`PressOutcome`). The tile
 itself is one accessibility element with the button role, labelled `Post
-office`, whose value is the shown state as text (the four rows as `In line
-3, Flagged 0, To sign 1, Owed 0`, or the status text), then for each box row `,
-<display name> <count>, <unopened> unopened` (counts as drawn; with boxes,
-`In line 3, Flagged 0, To sign 1, Owed 0, grok 2, 1 unopened`), followed by `. <footer>` when a
-footer shows (`In line 3, Flagged 0, To sign 1, Owed 0. Window stopped`; the footer
+office`, whose value is the shown state as text (the five rows as `To
+answer 0, In line 3, Flagged 0, To sign 1, Owed 0`, or the status text),
+then for each box row `, <display name> <count>, <unopened> unopened`
+(counts as drawn; with boxes, `To answer 0, In line 3, Flagged 0, To sign
+1, Owed 0, grok 2, 1 unopened`), followed by `. <footer>` when a footer
+shows (`To answer 0, In line 3, Flagged 0, To sign 1, Owed 0. Window
+stopped`; the footer
 alone before the first glance answer), updated when either changes, so
 VoiceOver reads it. A VoiceOver press calls the same handler as a click, so
 it opens what a click opens and nothing while the window is starting or

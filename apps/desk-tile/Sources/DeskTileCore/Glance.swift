@@ -18,36 +18,43 @@ public struct BoxCount: Equatable, Sendable {
     }
 }
 
-/// The four counts `postoffice glance` prints, and its agent boxes in order.
+/// The five counts `postoffice glance` prints, and its agent boxes in order.
 public struct Counts: Equatable, Sendable {
     public let inLine: Int
     public let flagged: Int
     public let toSign: Int
     public let owed: Int
+    public let toAnswer: Int
     public let boxes: [BoxCount]
 
-    public init(inLine: Int, flagged: Int, toSign: Int, owed: Int = 0, boxes: [BoxCount] = []) {
+    public init(
+        inLine: Int, flagged: Int, toSign: Int, owed: Int = 0, toAnswer: Int = 0,
+        boxes: [BoxCount] = []
+    ) {
         self.inLine = inLine
         self.flagged = flagged
         self.toSign = toSign
         self.owed = owed
+        self.toAnswer = toAnswer
         self.boxes = boxes
     }
 
     /// Parses glance's stdout: exactly one JSON object with exactly the keys
-    /// `in_line`, `flagged`, `to_sign` and `owed`, each a non-negative JSON
-    /// integer, and `boxes`, an array of objects with exactly the keys
-    /// `box_id` and `display_name` (strings), `unopened`, `count` and `owed`
-    /// (non-negative JSON integers). Anything else gives nil.
+    /// `in_line`, `flagged`, `to_sign`, `owed` and `to_answer`, each a
+    /// non-negative JSON integer, and `boxes`, an array of objects with
+    /// exactly the keys `box_id` and `display_name` (strings), `unopened`,
+    /// `count` and `owed` (non-negative JSON integers). Anything else gives nil.
     public static func parse(_ stdout: Data) -> Counts? {
         guard
             let object = try? JSONSerialization.jsonObject(with: stdout),
             let dictionary = object as? [String: Any],
-            Set(dictionary.keys) == ["in_line", "flagged", "to_sign", "owed", "boxes"],
+            Set(dictionary.keys)
+                == ["in_line", "flagged", "to_sign", "owed", "to_answer", "boxes"],
             let inLine = count(dictionary["in_line"]),
             let flagged = count(dictionary["flagged"]),
             let toSign = count(dictionary["to_sign"]),
             let owed = count(dictionary["owed"]),
+            let toAnswer = count(dictionary["to_answer"]),
             let entries = dictionary["boxes"] as? [Any]
         else { return nil }
         var boxes: [BoxCount] = []
@@ -55,7 +62,9 @@ public struct Counts: Equatable, Sendable {
             guard let box = boxCount(entry) else { return nil }
             boxes.append(box)
         }
-        return Counts(inLine: inLine, flagged: flagged, toSign: toSign, owed: owed, boxes: boxes)
+        return Counts(
+            inLine: inLine, flagged: flagged, toSign: toSign, owed: owed, toAnswer: toAnswer,
+            boxes: boxes)
     }
 
     private static func boxCount(_ value: Any) -> BoxCount? {

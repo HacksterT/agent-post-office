@@ -32,6 +32,7 @@
   let flaggedCount = 0;
   let owedCount = 0;
   let owedByBox = {};
+  let toAnswerCount = 0;
   let releaseOpener = null;
   let counterUntil = null;
 
@@ -179,7 +180,7 @@
         asText(row.summary) +
         (row.read_at == null ? ", unopened" : ", opened") +
         screeningLabel(screening) +
-        owedLabel(row),
+        replyLabel(row),
     );
     clearChildren(button);
 
@@ -228,11 +229,22 @@
       button.append(quiet);
     }
     if (row.owed === true) button.append(tag("owed-tag", "Reply owed"));
+    else if (isAnswered(row)) button.append(tag("answered-tag", "Answered"));
   }
 
   // A letter that asked for a reply its recipient has not sent yet.
   function owedLabel(row) {
     return row.owed === true ? ", reply owed" : "";
+  }
+
+  // A letter that asked for a reply its recipient has since sent.
+  function isAnswered(row) {
+    return row.response_expected === true && row.owed !== true;
+  }
+
+  // An envelope's reply state: still owed, or answered.
+  function replyLabel(row) {
+    return isAnswered(row) ? ", answered" : owedLabel(row);
   }
 
   // A stub is an acked letter's one-line receipt in its column's drawer.
@@ -557,6 +569,10 @@
         attentionItem("Counter open", null, document.getElementById("counter-close"))
       );
     }
+    const troyColumn = columnByBox.get("troy");
+    if (toAnswerCount > 0 && troyColumn !== undefined) {
+      list.append(attentionItem("Needs your answer", toAnswerCount, troyColumn.section));
+    }
     if (certifiedCount > 0) list.append(attentionItem("To sign", certifiedCount, postmaster));
     if (flaggedCount > 0) list.append(attentionItem("Flagged", flaggedCount, postmaster));
     if (owedCount > 0) {
@@ -589,8 +605,8 @@
     return best === null ? null : best.section;
   }
 
-  // Overdue owed replies, the same counts glance prints. A failed read leaves
-  // the strip as it was.
+  // Overdue owed replies and the letters waiting on troy's answer, the same
+  // counts glance prints. A failed read leaves the strip as it was.
   async function loadOwed() {
     let response = null;
     try {
@@ -612,8 +628,10 @@
     if (answer === null || typeof answer !== "object") return;
     if (typeof answer.owed !== "number") return;
     if (answer.boxes === null || typeof answer.boxes !== "object") return;
+    if (typeof answer.to_answer !== "number") return;
     owedCount = answer.owed;
     owedByBox = answer.boxes;
+    toAnswerCount = answer.to_answer;
     syncAttention();
   }
 
@@ -1470,6 +1488,7 @@
       text: document.getElementById("compose-body").value,
       repo: repo === "" ? null : repo,
       in_reply_to: inReplyTo,
+      response_expected: document.getElementById("compose-reply-wanted").checked,
     };
     const button = document.getElementById("compose-send");
     sending = true;
@@ -1494,6 +1513,8 @@
     if (response.ok) {
       document.getElementById("compose").close();
       resetCompose();
+      // A reply clears its letter's debt: redraw the tags and the strip now.
+      tickFull();
       return;
     }
     if (response.status === 401) {

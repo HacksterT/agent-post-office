@@ -1,13 +1,15 @@
 import CoreGraphics
 
 /// The tile's size and the metrics it draws with, in tile view coordinates
-/// (origin bottom left). Four summary rows (the counts, or `All clear` centred
+/// (origin bottom left). Five summary rows (the counts, or `All clear` centred
 /// in their place) fill the space between the × row and the footer line. With
-/// no box rows it is the 158 by 158 tile with its larger fonts. With box rows
+/// no box rows it is the 158 by 184 tile with its larger fonts. With box rows
 /// it uses smaller fonts, adds one row per box after the summary rows, grows
 /// taller to fit them, and grows wider, up to 240 points, when the widest
 /// label needs it.
 public struct TileLayout: Equatable, Sendable {
+    /// The tile's least width, and the side of the square tile saved
+    /// positions from before `TilePosition` were made for.
     public static let side: CGFloat = 158
     public static let maxWidth: CGFloat = 240
     /// Where a row's light sits, and where its label starts.
@@ -20,9 +22,13 @@ public struct TileLayout: Equatable, Sendable {
     /// The × row above the rows and the footer line below them.
     public static let topMargin: CGFloat = QuitButton.inset + QuitButton.side
     public static let bottomMargin: CGFloat = 28
-    public static let summaryRows = 4
-    /// Every row's height: four of them fill a 158-point tile exactly.
+    public static let summaryRows = 5
+    /// Every row's height.
     public static let rowHeight: CGFloat = 26
+    /// The tile's least height: the five summary rows between the × row and
+    /// the footer line, 184 points.
+    public static let minHeight: CGFloat =
+        topMargin + CGFloat(summaryRows) * rowHeight + bottomMargin
 
     /// The label font size box labels are measured at for `widestLabel`.
     public static let compactLabelFontSize: CGFloat = 15
@@ -51,16 +57,16 @@ public struct TileLayout: Equatable, Sendable {
             statusFontSize = 20
         }
         let rows = CGFloat(Self.summaryRows + boxRows)
-        let height = max(Self.side, Self.topMargin + rows * rowHeight + Self.bottomMargin)
+        let height = max(Self.minHeight, Self.topMargin + rows * rowHeight + Self.bottomMargin)
         let needed = Self.labelX + widestLabel.rounded(.up) + Self.countReserve + Self.rightInset
         let width = boxRows > 0 ? min(Self.maxWidth, max(Self.side, needed)) : Self.side
         size = CGSize(width: width, height: height)
         firstRowMidY = height - Self.topMargin - rowHeight / 2
-        // Halfway between the second and the third of the four summary rows.
+        // The middle of the summary rows: the third of the five.
         statusMidY = firstRowMidY - CGFloat(Self.summaryRows - 1) * rowHeight / 2
     }
 
-    /// The vertical middle of row `index`: the summary rows are 0 to 3 and the
+    /// The vertical middle of row `index`: the summary rows are 0 to 4 and the
     /// box rows follow them.
     public func rowMidY(_ index: Int) -> CGFloat {
         firstRowMidY - CGFloat(index) * rowHeight
