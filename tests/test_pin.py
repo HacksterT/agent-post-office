@@ -392,6 +392,7 @@ def test_a_failing_command_leaves_the_lock_and_the_output(capsys, typed, stub):
     )
 
 
+@pytest.mark.raw_seed
 def test_the_failure_row_goes_to_the_checked_store(tmp_path, stub):
     command = stub("sys.exit(3)\n")
     other = db.connect(tmp_path / "other")

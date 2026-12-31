@@ -11,11 +11,10 @@ from postoffice import config
 
 SCHEMA_VERSION = 7
 
-# Boxes present in every new store (Phase 1).
+# Boxes present in every new store. Claude boxes are retired: a new store
+# starts with the owner only, and every other agent is added with admin.
 SEED_SQL = """
 INSERT OR IGNORE INTO boxes (box_id, display_name, notify_kind, active) VALUES
-  ('claude_code', 'Claude Code', 'none', 1),
-  ('claude_desktop', 'Claude Desktop', 'none', 1),
   ('troy', 'Troy', 'none', 1);
 """
 

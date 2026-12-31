@@ -451,6 +451,7 @@ def test_log_filters(capsys, argv, expected):
         ["review", "M01", "maybe"],
     ],
 )
+@pytest.mark.raw_seed
 def test_bad_arguments_exit_2_before_the_store_opens(capsys, postoffice_home, argv):
     with pytest.raises(SystemExit) as raised:
         cli.main(["postmaster", *argv])
@@ -458,6 +459,7 @@ def test_bad_arguments_exit_2_before_the_store_opens(capsys, postoffice_home, ar
     assert not (postoffice_home / "postoffice.db").exists()
 
 
+@pytest.mark.raw_seed
 def test_log_since_refuses_an_iso_week_date(capsys, postoffice_home):
     with pytest.raises(SystemExit) as raised:
         cli.main(["postmaster", "log", "--since", "2026-W01-1"])
@@ -593,6 +595,7 @@ def test_review_refusals_write_nothing(capsys, argv, text):
     assert counts() == before
 
 
+@pytest.mark.raw_seed
 def test_review_note_length_is_checked_before_the_store_opens(capsys, postoffice_home):
     code = cli.main(["postmaster", "review", "M01", "agree", "--note", "n" * 201])
     assert code == 1

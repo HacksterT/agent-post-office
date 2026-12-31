@@ -56,32 +56,33 @@ def test_connect_creates_store(tmp_path):
     conn.close()
 
 
+@pytest.mark.raw_seed
 def test_reconnect_is_idempotent(tmp_path):
     db.connect(tmp_path).close()
     conn = db.connect(tmp_path)
-    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 1
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
     conn.close()
 
 
+@pytest.mark.raw_seed
 def test_seed_is_not_reapplied(tmp_path):
     conn = db.connect(tmp_path)
     with conn:
         conn.execute("DELETE FROM boxes WHERE box_id = 'troy'")
     conn.close()
     conn = db.connect(tmp_path)
-    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 0
     conn.close()
 
 
+@pytest.mark.raw_seed
 def test_seed_boxes(tmp_path):
     conn = db.connect(tmp_path)
     rows = conn.execute(
         "SELECT box_id, display_name, active, notify_kind FROM boxes ORDER BY box_id"
     ).fetchall()
     assert rows == [
-        ("claude_code", "Claude Code", 1, "none"),
-        ("claude_desktop", "Claude Desktop", 1, "none"),
         ("troy", "Troy", 1, "none"),
     ]
     conn.close()
@@ -555,7 +556,7 @@ def test_new_store_is_owner_only_with_strict_umask(tmp_path, umask):
     conn = db.connect(home)
     assert mode(home) == 0o700
     assert mode(home / "postoffice.db") == 0o600
-    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 3
+    assert conn.execute("SELECT COUNT(*) FROM boxes").fetchone()[0] == 1
     conn.close()
 
 

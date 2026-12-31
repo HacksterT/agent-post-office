@@ -43,6 +43,7 @@ def test_shim_help_names_the_channels_flag(capsys):
     assert "ignored with -p" in out
 
 
+@pytest.mark.raw_seed
 def test_window_refuses_the_same_hosts_as_serve(capsys, tmp_path):
     assert cli.main(["serve", "--host", "0.0.0.0"]) == 1
     serve = capsys.readouterr()
@@ -53,6 +54,7 @@ def test_window_refuses_the_same_hosts_as_serve(capsys, tmp_path):
     assert not (tmp_path / "postoffice.db").exists()
 
 
+@pytest.mark.raw_seed
 @pytest.mark.parametrize("host", ["::1", "localhost", "127.0.0.1"])
 def test_window_accepts_loopback_hosts(capsys, tmp_path, host):
     assert cli.main(["window", "--host", host]) == 1

@@ -20,7 +20,7 @@ SCP_PATTERN = re.compile(r"(?:[^@/:]+@)?([^@/:]+):(.+)")
 
 # Boxes whose one identity serves many repos: a delivery to them is tagged
 # with the send's repo, and a task to them needs one.
-REPO_ADDRESSED_BOXES = frozenset({"claude_code"})
+REPO_ADDRESSED_BOXES = frozenset({"claude_code", "grok_build"})
 SUMMARY_MAX_LEN = 200
 MESSAGE_MAX_BYTES = 65536
 CHECK_DEFAULT_LIMIT = 20

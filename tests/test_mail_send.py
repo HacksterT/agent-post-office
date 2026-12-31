@@ -70,7 +70,7 @@ def test_repo_tags_only_repo_addressed_boxes(conn):
 
 
 def test_repo_addressed_boxes_constant():
-    assert frozenset({"claude_code"}) == mail.REPO_ADDRESSED_BOXES
+    assert frozenset({"claude_code", "grok_build"}) == mail.REPO_ADDRESSED_BOXES
 
 
 def test_task_to_claude_code_without_repo_is_repo_required(conn):
@@ -79,6 +79,20 @@ def test_task_to_claude_code_without_repo_is_repo_required(conn):
         send(conn, "troy", to=["claude_desktop", "claude_code"], kind="task")
     assert counts(conn) == before
     assert error.value.box == "claude_code"
+    assert error.value.repos == ["repo-a", "repo-b"]
+    assert str(error.value).startswith("repo_required:")
+
+
+def test_task_to_grok_build_without_repo_is_repo_required(conn):
+    conn.execute(
+        "INSERT INTO boxes (box_id, display_name, notify_kind, active)"
+        " VALUES ('grok_build', 'Grok Build', 'none', 1)"
+    )
+    before = counts(conn)
+    with pytest.raises(mail.RepoRequired) as error:
+        send(conn, "troy", to="grok_build", kind="task")
+    assert counts(conn) == before
+    assert error.value.box == "grok_build"
     assert error.value.repos == ["repo-a", "repo-b"]
     assert str(error.value).startswith("repo_required:")
 

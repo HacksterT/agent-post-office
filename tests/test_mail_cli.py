@@ -95,6 +95,7 @@ def failed(run: Run) -> str:
 def wired(url: str, shim: Shim) -> Shim:
     """The shim env with a claude_code token and POSTOFFICE_URL at the server."""
     shim.env["POSTOFFICE_TOKEN"] = shim.token()
+    shim.env["POSTOFFICE_BOX"] = "claude_code"
     shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
     return shim
 
@@ -178,7 +179,7 @@ def test_whoami(url, wired, plain_dir):
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
-        "protocol": 1,
+        "protocol": 2,
     }
     assert ok(run) == run.json()
 
@@ -190,7 +191,7 @@ def test_whoami_ignores_proxy_variables(url, wired, plain_dir, proxy):
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
-        "protocol": 1,
+        "protocol": 2,
     }
     assert proxy.accepted == 0
 
@@ -204,7 +205,7 @@ def test_whoami_in_a_repo_with_server_option(url, wired, repo_a, userinfo):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -216,7 +217,7 @@ def test_repo_dir_names_the_checkout(url, wired, repo_a, plain_dir):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -228,7 +229,7 @@ def test_relative_repo_dir_gives_no_repo(url, wired, repo_a):
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -665,8 +666,7 @@ def test_no_token(shim, plain_dir, command):
         with pytest.raises(BlockingIOError):
             sock.accept()
     assert line == (
-        "postoffice mail: no token (set POSTOFFICE_TOKEN, or run:"
-        " postoffice admin issue-token claude_code --keychain)"
+        "postoffice mail: no token (set POSTOFFICE_TOKEN, or run: set POSTOFFICE_BOX)"
     )
 
 
@@ -963,6 +963,7 @@ def test_troy_token_from_the_keychain_is_refused(url, shim, plain_dir):
     shim.fake_security(FAKE_SECURITY)
     shim.env["FAKE_KEYCHAIN_TOKEN"] = shim.token("troy")
     shim.env["EXPECT_BOX"] = "claude_code"
+    shim.env["POSTOFFICE_BOX"] = "claude_code"
     shim.env["POSTOFFICE_URL"] = f"{url}/mcp"
     run = run_mail(shim, plain_dir, "whoami")
     assert (run.code, run.stdout, run.stderr) == (2, "", f"{TROY_REFUSED}\n")

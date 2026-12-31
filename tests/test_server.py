@@ -105,7 +105,7 @@ async def test_lists_exactly_the_tools_and_whoami_names_the_box(url):
             "box_id": "claude_code",
             "current_repo": None,
             "repo_path": None,
-            "protocol": 1,
+            "protocol": 2,
         }
     async with mcp_session(url, issue("troy")) as (session, _):
         assert (await call(session, "whoami"))["box_id"] == "troy"
@@ -504,7 +504,7 @@ async def test_whoami_repo_path_is_the_header_as_sent(url, tmp_path):
             "box_id": "claude_code",
             "current_repo": None,
             "repo_path": None,
-            "protocol": 1,
+            "protocol": 2,
         }
 
     headers = {"X-PostOffice-Repo-Path": str(checkout)}
@@ -513,7 +513,7 @@ async def test_whoami_repo_path_is_the_header_as_sent(url, tmp_path):
             "box_id": "claude_code",
             "current_repo": "demo",
             "repo_path": str(checkout),
-            "protocol": 1,
+            "protocol": 2,
         }
 
     # Not checked against the store: an unregistered or relative path is
@@ -525,7 +525,7 @@ async def test_whoami_repo_path_is_the_header_as_sent(url, tmp_path):
                 "box_id": "claude_code",
                 "current_repo": None,
                 "repo_path": sent,
-                "protocol": 1,
+                "protocol": 2,
             }
 
     headers = {"X-PostOffice-Repo-Remote": "git@github.com:o/r.git"}
@@ -534,7 +534,7 @@ async def test_whoami_repo_path_is_the_header_as_sent(url, tmp_path):
             "box_id": "claude_code",
             "current_repo": "demo",
             "repo_path": None,
-            "protocol": 1,
+            "protocol": 2,
         }
 
 
@@ -747,7 +747,7 @@ def test_repo_comes_from_each_request_not_the_session(url, tmp_path):
         "box_id": "claude_code",
         "current_repo": "second",
         "repo_path": str(second),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -812,7 +812,7 @@ async def test_instructions_schemas_and_hints(url):
         assert "untrusted" in instructions
         assert "check_box" in instructions
         assert "read" in instructions
-        assert "claude_code needs a repo" in instructions
+        assert "grok_build needs a repo" in instructions
         tools = {tool.name: tool for tool in (await session.list_tools()).tools}
         for tool in tools.values():
             assert tool.outputSchema is not None
@@ -894,6 +894,7 @@ def uvicorn_run(monkeypatch):
     return stub
 
 
+@pytest.mark.raw_seed
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "::", "example.test"])
 def test_serve_refuses_non_loopback_host(uvicorn_run, capsys, postoffice_home, host):
     assert cli.main(["serve", "--host", host]) == 1

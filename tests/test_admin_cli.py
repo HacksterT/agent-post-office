@@ -651,7 +651,7 @@ def test_token_file_is_written_at_0600_in_a_new_0700_folder(
     ]
     monkeypatch.setattr(subprocess, "run", KeychainStub(returncode=44))
     monkeypatch.delenv("POSTOFFICE_TOKEN", raising=False)
-    monkeypatch.delenv("POSTOFFICE_BOX", raising=False)
+    monkeypatch.setenv("POSTOFFICE_BOX", "claude_code")
     assert token_module.load_token() == token
 
 

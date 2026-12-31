@@ -20,7 +20,7 @@ KEYCHAIN = ["security", "find-generic-password", "-s", "postoffice"]
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
     monkeypatch.delenv("POSTOFFICE_TOKEN", raising=False)
-    monkeypatch.delenv("POSTOFFICE_BOX", raising=False)
+    monkeypatch.setenv("POSTOFFICE_BOX", "claude_code")
 
 
 def stub_security(
@@ -50,7 +50,16 @@ def test_env_var_comes_first(monkeypatch, capsys):
     assert SECRET not in "".join(capsys.readouterr())
 
 
-def test_keychain_for_the_default_box(monkeypatch, capsys):
+def test_keychain_needs_postoffice_box(monkeypatch, capsys):
+    monkeypatch.delenv("POSTOFFICE_BOX", raising=False)
+    calls = stub_security(monkeypatch, stdout=SECRET.encode() + b"\n")
+    assert token.load_token() is None
+    assert calls == []
+    assert SECRET not in "".join(capsys.readouterr())
+
+
+def test_keychain_for_the_named_box(monkeypatch, capsys):
+    monkeypatch.setenv("POSTOFFICE_BOX", "claude_code")
     calls = stub_security(monkeypatch, stdout=SECRET.encode() + b"\n")
     assert token.load_token() == SECRET
     assert calls == [[*KEYCHAIN, "-a", "claude_code", "-w"]]
@@ -60,9 +69,16 @@ def test_keychain_for_the_default_box(monkeypatch, capsys):
 @pytest.mark.parametrize("empty", ["POSTOFFICE_TOKEN", "POSTOFFICE_BOX"])
 def test_empty_env_vars_count_as_unset(monkeypatch, empty):
     monkeypatch.setenv(empty, "")
-    calls = stub_security(monkeypatch, stdout=SECRET.encode() + b"\n")
-    assert token.load_token() == SECRET
-    assert calls == [[*KEYCHAIN, "-a", "claude_code", "-w"]]
+    if empty == "POSTOFFICE_TOKEN":
+        monkeypatch.setenv("POSTOFFICE_BOX", "claude_code")
+        calls = stub_security(monkeypatch, stdout=SECRET.encode() + b"\n")
+        assert token.load_token() == SECRET
+        assert calls == [[*KEYCHAIN, "-a", "claude_code", "-w"]]
+    else:
+        monkeypatch.delenv("POSTOFFICE_BOX", raising=False)
+        calls = stub_security(monkeypatch, stdout=SECRET.encode() + b"\n")
+        assert token.load_token() is None
+        assert calls == []
 
 
 def test_keychain_account_is_postoffice_box(monkeypatch):

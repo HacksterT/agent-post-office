@@ -39,6 +39,9 @@ disallow_incomplete_defs = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "raw_seed: see a new store's seed boxes, without the suite's historical test boxes",
+]
 
 [tool.ruff]
 extend-exclude = [".worktrees", "./data"]
