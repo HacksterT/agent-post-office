@@ -55,40 +55,10 @@ channel push:
   where postoffice is the shim's MCP server name in Claude Code's config.
   The flag is ignored with -p.
 """
-CLAUDE_CODE_SETUP = """\
-One-time wiring of Claude Code for every repo. Nothing here has been run or
-written; run each step yourself.
-
-1. Issue the claude_code token. The Keychain copy is what the shim and the
-   hook read; the git-ignored .env in your checkout is your record of it.
-
-postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env
-
-2. Add the shim as a user-scope MCP server named postoffice.
-
-claude mcp add --scope user postoffice -- postoffice shim
-
-3. Merge this into ~/.claude/settings.json to list waiting mail at session start.
-
-{
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "postoffice hook session-start"
-          }
-        ]
-      }
-    ]
-  }
-}
-
-4. Add this alias to your shell profile to start Claude Code with channel push.
-
-alias claude-po='claude --dangerously-load-development-channels server:postoffice'
-"""
+CLAUDE_CODE_RETIRED = (
+    "postoffice: Claude Code is retired on this post office; "
+    "setup claude-code no longer wires a mailbox\n"
+)
 
 
 Refused = admin.Refused
@@ -606,9 +576,9 @@ def run_shim(args: argparse.Namespace) -> int:
 
 
 def setup_claude_code() -> int:
-    """Print the Claude Code wiring; run and write nothing."""
-    print(CLAUDE_CODE_SETUP, end="")
-    return 0
+    """Refuse Claude Code wiring: that mailbox is retired."""
+    print(CLAUDE_CODE_RETIRED, end="", file=sys.stderr)
+    return 1
 
 
 def add_mail(groups: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -1066,7 +1036,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     agents = cmd.add_subparsers(dest="command", required=True)
     agents.add_parser(
-        "claude-code", help="print the one-time Claude Code wiring; writes nothing"
+        "claude-code", help="retired: Claude Code is no longer wired to a mailbox"
     )
     add_mail(groups)
 

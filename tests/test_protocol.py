@@ -18,7 +18,7 @@ def test_the_protocol_version_is_pinned():
     match on) means raising server.PROTOCOL_VERSION by one and updating this
     test, so the bump can't be forgotten silently.
     """
-    assert server.PROTOCOL_VERSION == 1
+    assert server.PROTOCOL_VERSION == 2
     assert type(server.PROTOCOL_VERSION) is int
     assert list(server.WhoAmI.__annotations__) == WHOAMI_KEYS
 

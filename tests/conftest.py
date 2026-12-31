@@ -53,6 +53,29 @@ def postoffice_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def historical_test_boxes(request, postoffice_home):
+    """Give most tests the local boxes they already address.
+
+    A new store now seeds only `troy`. The suite still uses `claude_code` and
+    `claude_desktop` as ordinary test boxes. Seed tests opt out with
+    `raw_seed` so they see the real new-store contents.
+    """
+    if request.node.get_closest_marker("raw_seed"):
+        return
+    connection = db.connect()
+    try:
+        with connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO boxes"
+                " (box_id, display_name, notify_kind, active) VALUES"
+                " ('claude_code', 'Claude Code', 'none', 1),"
+                " ('claude_desktop', 'Claude Desktop', 'none', 1)"
+            )
+    finally:
+        connection.close()
+
+
+@pytest.fixture(autouse=True)
 def user_home(tmp_path_factory, monkeypatch):
     """Point HOME at an empty temporary directory, away from the real token files.
 

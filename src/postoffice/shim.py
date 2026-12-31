@@ -737,10 +737,13 @@ class Shim:
                 return error(TROY_REFUSED)
             if self.off_machine:
                 return error(OFF_MACHINE)
-            return error(
-                "postoffice: no token (set POSTOFFICE_TOKEN, or run:"
-                f" postoffice admin issue-token {token.box_id()} --keychain)"
+            box = token.box_id()
+            hint = (
+                f"postoffice admin issue-token {box} --keychain"
+                if box
+                else "set POSTOFFICE_BOX"
             )
+            return error(f"postoffice: no token (set POSTOFFICE_TOKEN, or run: {hint})")
         try:
             if name == "get_file":
                 return await self.get_file(dict(arguments))

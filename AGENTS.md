@@ -338,7 +338,7 @@ sees it. The kind is only a label: it gives no extra rights, the post office
 runs nothing, and its content is untrusted like all mail.
 
 `whoami` returns `{"box_id", "current_repo", "repo_path", "protocol"}` on both doors (`repo_path` is described under Shim).
-`protocol` is `server.PROTOCOL_VERSION`, an integer (1 today) for the tool
+`protocol` is `server.PROTOCOL_VERSION`, an integer (2 today) for the tool
 surface agents depend on, separate from the package version and from each
 skill's own version. It is raised by one when a tool is added or removed,
 when a tool argument or result key is added, removed or changes meaning, or
@@ -828,7 +828,7 @@ its `/events` reader ignore proxy variables such as `HTTP_PROXY` and
 `ALL_PROXY` and go straight to the server URL, so the token never reaches a
 proxy. The
 token is `$POSTOFFICE_TOKEN`, else the Keychain item (service `postoffice`,
-account `$POSTOFFICE_BOX`, default `claude_code`), else the token file
+account `$POSTOFFICE_BOX`; there is no default box), else the token file
 `~/.config/postoffice/<box>.token` for that box, which is opened only when
 both gave nothing. The file counts only when the box id is valid, the folder
 (opened without following a symlink) is owned by the user and not writable
@@ -972,10 +972,9 @@ that cannot be parsed) is refused before any git, Keychain or network call:
 it exits 0 with empty stdout and `postoffice hook:
 refusing to send the token to a server off this machine` on stderr.
 
-`postoffice setup claude-code` only prints the one-time user-scope wiring
-(the `issue-token` command, `claude mcp add`, the hook JSON for
-`~/.claude/settings.json` and the channels alias); it runs and writes
-nothing. Setting up the Mac is in `docs/setup.md`, and the Phase 1 gate is
+`postoffice setup claude-code` refuses: Claude Code is retired and has no
+mailbox. It prints one line on stderr, writes nothing and exits 1. Setting
+up the Mac is in `docs/setup.md`, and the Phase 1 gate is
 `scripts/phase1-gate.md`.
 
 ## Mail command
@@ -1003,7 +1002,7 @@ it names that same URL (userinfo ignored, otherwise compared exactly); any
 other is refused before the token is loaded or any connection is made. A
 configured URL whose host is not `127.0.0.1`, `::1` or `localhost` is
 refused the same way, so the token never leaves this machine. The token is `$POSTOFFICE_TOKEN`, else the Keychain item for
-`$POSTOFFICE_BOX` (default `claude_code`), else that box's token file
+`$POSTOFFICE_BOX` (required; there is no default), else that box's token file
 `~/.config/postoffice/<box>.token`: the command loads it with the same
 `token.load_token` as the shim, so the file counts only under the shim's
 checks. The repo headers are those of the checkout directory, chosen as
@@ -1094,10 +1093,11 @@ refusal.
 
 The relay's only server request is `GET /events` (resolved against the
 configured URL without its userinfo) with the bearer token and no repo
-headers, so it follows only the box's untagged mail. Only `claude_code`
-deliveries are ever tagged (`mail.REPO_ADDRESSED_BOXES`): a letter addressed
-`claude_code@repo` is not pushed, while one addressed `grok@repo` or
-`hermes@repo` is delivered untagged and pushed with its `repo_id`. It learns
+headers, so it follows only the box's untagged mail. Only `claude_code` and
+`grok_build` deliveries are ever tagged (`mail.REPO_ADDRESSED_BOXES`): a
+letter addressed `grok_build@repo` is not pushed, while one addressed
+`grok@repo` or `hermes@repo` is delivered untagged and pushed with its
+`repo_id`. It learns
 the token's box from that response's `X-Postoffice-Box` header. It makes no
 tool call, opens no MCP session and reads no `.env` or data home. A dropped,
 refused or unreachable stream reconnects with the shim's backoff (1 s
@@ -1108,7 +1108,7 @@ doubling to 60 s, with jitter), through the same shared
 the process, are skipped.
 
 Each POST body is `json.dumps` of exactly `event` (`postoffice_mail`),
-`box` (`$POSTOFFICE_BOX`, default `claude_code`), `message_id`,
+`box` (`$POSTOFFICE_BOX`; there is no default), `message_id`,
 `thread_id`, `message_ids`, `sender_box`, `kind`, `repo_id`,
 `response_expected`, `at` (ISO 8601 UTC when the POST is built) and
 `count`; never the summary, `in_reply_to`, parts, files or the token. It is

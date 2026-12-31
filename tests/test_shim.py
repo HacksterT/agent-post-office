@@ -116,7 +116,7 @@ async def test_tools_and_whoami_in_a_repo(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -130,7 +130,7 @@ async def test_server_url_from_env(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -143,7 +143,7 @@ async def test_outside_a_repo_current_repo_is_null(url, repo_a, plain_dir, shim)
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -158,7 +158,7 @@ async def test_repo_dir_names_the_checkout(url, repo_a, plain_dir, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -173,7 +173,7 @@ async def test_relative_repo_dir_gives_no_repo(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": None,
         "repo_path": None,
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -191,22 +191,18 @@ async def test_keychain_token_for_postoffice_box(url, repo_a, shim):
         "box_id": "claude_desktop",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
 @pytest.mark.anyio
-async def test_keychain_default_box_is_claude_code(url, repo_a, shim):
+async def test_keychain_without_postoffice_box_has_no_token(url, repo_a, shim):
     shim.fake_security(FAKE_SECURITY)
     shim.env.update(EXPECT_BOX="claude_code", FAKE_KEYCHAIN_TOKEN=shim.token())
     async with shim.session(repo_a, "--server", f"{url}/mcp") as session:
         whoami = await shim.call(session, "whoami")
-    assert whoami.structuredContent == {
-        "box_id": "claude_code",
-        "current_repo": "repo-a",
-        "repo_path": str(repo_a),
-        "protocol": 1,
-    }
+    assert whoami.isError
+    assert "no token" in (whoami.content[0].text if whoami.content else "")
 
 
 @pytest.mark.anyio
@@ -214,10 +210,12 @@ async def test_keychain_default_box_is_claude_code(url, repo_a, shim):
 async def test_no_token(url, repo_a, shim, box):
     if box is not None:
         shim.env["POSTOFFICE_BOX"] = box
-    message = (
-        "postoffice: no token (set POSTOFFICE_TOKEN, or run:"
-        f" postoffice admin issue-token {box or 'claude_code'} --keychain)"
+    hint = (
+        f"postoffice admin issue-token {box} --keychain"
+        if box
+        else "set POSTOFFICE_BOX"
     )
+    message = f"postoffice: no token (set POSTOFFICE_TOKEN, or run: {hint})"
     async with shim.session(repo_a, "--server", f"{url}/mcp") as session:
         listed = [tool.name for tool in (await session.list_tools()).tools]
         results = [
@@ -368,7 +366,7 @@ async def test_other_token_works_whatever_the_box(url, repo_a, shim, box):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
 
 
@@ -446,7 +444,7 @@ async def test_localhost_url_works(url, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
     assert not checked.isError
     assert checked.structuredContent is not None
@@ -492,7 +490,7 @@ async def test_server_down_then_up(postoffice_home, repo_a, shim):
         "box_id": "claude_code",
         "current_repo": "repo-a",
         "repo_path": str(repo_a),
-        "protocol": 1,
+        "protocol": 2,
     }
     assert relisted["whoami"].outputSchema is not None
     assert gone.isError

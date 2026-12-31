@@ -218,10 +218,13 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         arguments = tool_arguments(args)
         token_value = token.load_token()
         if token_value is None:
-            raise Failed(
-                "no token (set POSTOFFICE_TOKEN, or run:"
-                f" postoffice admin issue-token {token.box_id()} --keychain)"
+            box = token.box_id()
+            hint = (
+                f"postoffice admin issue-token {box} --keychain"
+                if box
+                else "set POSTOFFICE_BOX"
             )
+            raise Failed(f"no token (set POSTOFFICE_TOKEN, or run: {hint})")
         headers = {"Authorization": f"Bearer {token_value}", **repo_headers}
         result = anyio.run(
             call_tool, shim.strip_userinfo(url), headers, name, arguments

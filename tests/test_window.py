@@ -800,8 +800,6 @@ def test_read_only_uri_with_a_space_in_the_home(tmp_path: Path, monkeypatch) -> 
         client.cookies.set("po_window", response.cookies["po_window"])
         assert [box["box_id"] for box in client.get("/api/boxes").json()] == [
             "troy",
-            "claude_code",
-            "claude_desktop",
         ]
 
 

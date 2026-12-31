@@ -3,7 +3,9 @@
 `load_token` serves the shim, the hook and `postoffice mail`. It takes, in
 order, a non-empty `$POSTOFFICE_TOKEN`; the Keychain item of `box_id()`;
 and, only when both gave nothing, `~/.config/postoffice/<box>.token`, for a
-box whose agent runs headless and can't use the login Keychain. The file counts only when it and
+box whose agent runs headless and can't use the login Keychain. `$POSTOFFICE_BOX`
+must name the box: there is no default, so a client that omits it cannot
+open another agent's mailbox. The file counts only when it and
 its folder are private to the current user (`load_file_token`). It is
 weaker than the Keychain: any process running as the user can read it.
 `load_keychain_token` reads one named box's Keychain item and ignores the env
@@ -23,14 +25,13 @@ from pathlib import Path
 
 from postoffice import ids
 
-DEFAULT_BOX = "claude_code"
 KEYCHAIN_TIMEOUT_SECONDS = 0.5
 TOKEN_FILE_MAX_BYTES = 4096
 
 
 def box_id() -> str:
-    """Return the box of the Keychain item: `$POSTOFFICE_BOX`, else claude_code."""
-    return os.environ.get("POSTOFFICE_BOX") or DEFAULT_BOX
+    """Return the box of the Keychain item: `$POSTOFFICE_BOX`, or empty if unset."""
+    return os.environ.get("POSTOFFICE_BOX") or ""
 
 
 def token_dir() -> Path:
@@ -49,6 +50,8 @@ def load_token() -> str | None:
     if token:
         return token
     box = box_id()
+    if not box:
+        return None
     return load_keychain_token(box) or load_file_token(box)
 
 

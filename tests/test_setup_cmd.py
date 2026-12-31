@@ -1,25 +1,9 @@
-"""`postoffice setup claude-code` prints the wiring and writes nothing."""
+"""`postoffice setup claude-code` refuses: Claude Code is retired."""
 
-import json
 import os
 import subprocess
 
 from tests.helpers import POSTOFFICE
-
-TOKEN_COMMAND = (
-    "postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env"
-)
-MCP_COMMAND = "claude mcp add --scope user postoffice -- postoffice shim"
-HOOK_SETTINGS = {
-    "hooks": {
-        "SessionStart": [
-            {"hooks": [{"type": "command", "command": "postoffice hook session-start"}]}
-        ]
-    }
-}
-ALIAS = (
-    "alias claude-po='claude --dangerously-load-development-channels server:postoffice'"
-)
 
 
 def run(tmp_path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -40,27 +24,13 @@ def run(tmp_path, *args: str) -> subprocess.CompletedProcess[str]:
     return finished
 
 
-def settings_block(lines: list[str]) -> tuple[int, object]:
-    """Return the index and parsed value of the block from `{` to `}`."""
-    start = lines.index("{")
-    end = lines.index("}", start)
-    return start, json.loads("\n".join(lines[start : end + 1]))
-
-
-def test_prints_the_four_items_in_order(tmp_path):
+def test_setup_claude_code_is_retired(tmp_path):
     finished = run(tmp_path, "setup", "claude-code")
-    assert finished.returncode == 0
-    assert finished.stderr == ""
-    lines = finished.stdout.splitlines()
-    token_at = lines.index(TOKEN_COMMAND)
-    mcp_at = lines.index(MCP_COMMAND)
-    settings_at, settings = settings_block(lines)
-    alias_at = lines.index(ALIAS)
-    assert token_at < mcp_at < settings_at < alias_at
-    assert settings == HOOK_SETTINGS
-    for at in (token_at, mcp_at, settings_at, alias_at):
-        assert lines[at - 1] == ""
-        assert lines[at - 2].strip()
+    assert finished.returncode == 1
+    assert finished.stdout == ""
+    assert "Claude Code is retired" in finished.stderr
+    assert "claude mcp add" not in finished.stderr
+    assert "issue-token claude_code" not in finished.stderr
 
 
 def test_help_lists_hook_and_setup(tmp_path):

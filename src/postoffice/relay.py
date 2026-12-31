@@ -644,9 +644,14 @@ def start(server: str | None, secret_file: str) -> tuple[str, dict[str, str], We
     webhook = parse_secret(read_secret_file(secret_file))
     token_value = token.load_token()
     if token_value is None:
+        box = token.box_id()
+        hint = (
+            f"postoffice admin issue-token {box} --keychain"
+            if box
+            else "set POSTOFFICE_BOX"
+        )
         raise Failed(
-            "no token (set POSTOFFICE_TOKEN, or run:"
-            f" postoffice admin issue-token {token.box_id()} --keychain)",
+            f"no token (set POSTOFFICE_TOKEN, or run: {hint})",
             "no_token",
         )
     events_url = urljoin(shim.strip_userinfo(url), "events")

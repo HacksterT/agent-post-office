@@ -848,7 +848,10 @@ def test_no_admin_route_changes_a_door_or_recipients(client, path):
     body = {"box_id": "x", "name": "X", "door": "tunnel"}
     assert post(client, "/api/admin/boxes", body).status_code == 200
     assert query("SELECT door FROM boxes WHERE box_id = 'x'") == [("internal",)]
-    assert query("SELECT box_id, door FROM boxes WHERE box_id != 'x'") == doors
+    assert (
+        query("SELECT box_id, door FROM boxes WHERE box_id != 'x' ORDER BY box_id")
+        == doors
+    )
     assert query("SELECT * FROM allowed_recipients") == []
 
 

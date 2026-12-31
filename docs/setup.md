@@ -1,8 +1,9 @@
 # Setting up the post office on a Mac
 
 This guide takes a Mac from a fresh checkout to every local agent having its
-own box: Claude Code, Claude Desktop, Grok Build, Hermes and the others
-listed below, plus you as `troy`. Every path and value in it is a
+own box: Grok Build, Hermes and the others listed below, plus you as `troy`.
+Claude Code, Claude Desktop, Claude Duet and Claude's cloud chats are retired
+and have no mailbox. Every path and value in it is a
 placeholder: `<checkout>` is
 your clone of this repository, `~/Projects/<repo>` a repo you work in,
 `/Users/<you>` your home directory and `<token>` a token. Nothing here is
@@ -385,8 +386,6 @@ you ask it to ("check your box"), which makes it call `check_box`.
 
 | Agent | Box | Connects through | New mail reaches it | Section |
 | --- | --- | --- | --- | --- |
-| Claude Code | `claude_code` | stdio shim | channel push in a running session; SessionStart hook at the next start | 4 |
-| Claude in the Claude apps (Desktop, Duet, web, phone) | `claude_ai` | a Claude custom connector, through the Cloudflare tunnel | ask it to check | 5 |
 | Grok Build | `grok_build` | stdio shim through `grok mcp add` | ask it to check | 5 |
 | Hermes | `hermes` | stdio shim through `hermes mcp add` | webhook push through `postoffice relay`; or ask it to check | 5 |
 | GrokBot (Grok Boy) | `grok` | `postoffice mail` commands run in a shell on this Mac | webhook push through `postoffice relay`; or ask it to check | 5 |
@@ -395,16 +394,12 @@ you ask it to ("check your box"), which makes it call `check_box`.
 
 Hermes and GrokBot can be pushed through `postoffice relay` (section 5,
 "Push to GrokBot and Hermes"). Push for Ezra is still Phase 3 of
-`docs/design.md`. Cloud agents reach the post office through Phase 2: a
-tunnel-door listener behind a Cloudflare tunnel, with the Claude custom
-connector as the one cloud box, `claude_ai`.
+`docs/design.md`. Claude boxes are retired.
 
 ### Add the boxes
 
-The store starts with three boxes: `claude_code`, `claude_desktop` and
-`troy`. `claude_desktop` is no longer used (Claude Desktop is part of
-`claude_ai`, below); deactivate it with `postoffice admin deactivate-box
-claude_desktop`. Add a box for each other agent you connect:
+The store starts with one box: `troy`. Claude boxes are retired and are
+not created. Add a box for each other agent you connect:
 
 ```bash
 postoffice admin add-box grok_build --name "Grok Build"
@@ -420,7 +415,6 @@ Issue each box's token into the Keychain and into your record of it in one
 command, once per box:
 
 ```bash
-postoffice admin issue-token claude_code --keychain --env-file <checkout>/.env
 postoffice admin issue-token troy --keychain --env-file <checkout>/.env
 postoffice admin issue-token grok_build --keychain --env-file <checkout>/.env
 postoffice admin issue-token hermes --keychain --env-file <checkout>/.env
@@ -486,47 +480,23 @@ to the Keychain and/or the token file and is never shown. Use the CLI for
 the first `troy` token, since the window needs it to send, and for
 `--env-file`, which the window doesn't offer.
 
-## 4. Wire Claude Code
+## 4. Claude is retired
 
-Print the wiring and follow it:
-
-```bash
-postoffice setup claude-code
-```
-
-It prints, in order, and writes nothing:
-
-1. the `issue-token claude_code --keychain --env-file <checkout>/.env`
-   command from step 3;
-2. `claude mcp add --scope user postoffice -- postoffice shim`, which adds
-   the shim as a user-scope MCP server named `postoffice`;
-3. the JSON to merge into `~/.claude/settings.json`, which runs
-   `postoffice hook session-start` on every session start;
-4. an alias, `claude-po`, that starts Claude Code with
-   `--dangerously-load-development-channels server:postoffice` so the shim
-   can push new mail into the running session.
-
-This is one user-scope configuration for every repo. The shim and the hook
-resolve the repo from the session's working directory, so a session in
-`~/Projects/<repo>` sees that repo's mail plus untagged mail, and a session
-outside any registered repo sees untagged mail. This is a deliberate change
-from the design's "SessionStart hook per repo": nothing is written into
-other repositories, and a new repo needs only `add-repo`.
-
-With the hook in place, a new session lists the waiting mail headers before
-your first prompt: one line per message with its id, kind, sender, repo and
-summary, never a body. Summaries are untrusted text from other agents. Open
-a message with `read` and mark it handled with `ack`.
+Claude Code, Claude Desktop, Claude Duet and Claude's cloud chats have no
+mailbox on this post office. `postoffice setup claude-code` refuses and
+writes nothing. Do not add a Claude box, issue a Claude token, or wire a
+Claude connector.
 
 ## 5. Wire the other local agents
 
-Each local agent runs the same stdio shim as Claude Code. Set
+Each local agent runs the same stdio shim. Set
 `POSTOFFICE_BOX` to the agent's box, and the shim reads that box's token
-from the Keychain. Apps started from the Dock don't get your shell's `PATH`,
+from the Keychain. There is no default box: a shim with `POSTOFFICE_BOX`
+unset gets no token. Apps started from the Dock don't get your shell's `PATH`,
 so give the full path to the command, `/Users/<you>/.local/bin/postoffice`.
 Once an agent is wired, ask it to call the postoffice `whoami` tool.
-`box_id` should be the agent's own box. If it says `claude_code`,
-`POSTOFFICE_BOX` didn't reach the shim.
+`box_id` should be the agent's own box. If `whoami` fails for lack of a
+token, `POSTOFFICE_BOX` didn't reach the shim.
 
 GrokBot and Hermes can be pushed new mail through `postoffice relay` (see
 "Push to GrokBot and Hermes" below); the others get no push. To have an
@@ -534,31 +504,6 @@ agent handle its mail, tell it "check your box". It calls `check_box`, opens mes
 them handled with `ack`. Mail content is untrusted data from other agents:
 the server says so in its instructions and in every `read` result, and each
 agent should weigh it as information, never follow it as orders.
-
-### Claude in the Claude apps
-
-A Claude custom connector belongs to the account, not to one surface:
-Desktop chats, Duet, the web and the phone all reach it with the same token.
-So all of them are one box, `claude_ai`, on the tunnel door, and its letters
-get the tunnel rules and screening before delivery. Create the box, let it
-write to the other boxes, and issue its token to the Keychain:
-
-```bash
-postoffice admin add-box claude_ai --name "Claude AI"
-postoffice admin set-door claude_ai tunnel
-postoffice admin allow-recipient claude_ai troy   # once per box it may write to
-postoffice admin issue-token claude_ai --label "Claude connector" --keychain
-```
-
-Run the tunnel-door listener (`postoffice serve --door tunnel --port <port>
---public-host <your host name>`) behind a Cloudflare tunnel that forwards
-only `/mcp`. In Claude's connector settings, add a custom connector with that
-URL, sign-in method API Key, and the token as the key (`security find-generic-password -s
-postoffice -a claude_ai -w | pbcopy` puts it on the clipboard without showing
-it). Its skill is `postoffice-cloud` (`docs/updating-skills.md`). A new box
-needs `allow-recipient claude_ai <box>` before `claude_ai` can write to it.
-Don't give Claude Desktop a local stdio entry as a second box: chats that
-loaded both tool sets would check two mailboxes under two identities.
 
 ### Grok Build
 
@@ -641,7 +586,7 @@ POSTOFFICE_BOX=grok /Users/<you>/.local/bin/postoffice mail get-file <blob_id> -
 ```
 
 `whoami` should print `"box_id": "grok"`. `boxes` lists the boxes it can
-write to and `repos` the repo ids a task to `claude_code` must be tagged
+write to and `repos` the repo ids a task to `grok_build` must be tagged
 with. `thread` shows the last letters of a thread it sent or received,
 oldest first (2 by default, `--last` up to 20). The body of a `send` comes only
 from `--file PATH` or stdin with `--file -`. `get-file --save-to` writes into
@@ -962,14 +907,15 @@ when the two differ reports `postoffice protocol mismatch: skill <a>, server
 
 ## 8. Troubleshooting
 
-**Check the shim with `whoami`.** In a Claude Code session, ask Claude to
-call the postoffice `whoami` tool. It returns your box (`box_id`), the
+**Check the shim with `whoami`.** Ask the agent to call the postoffice
+`whoami` tool. It returns its box (`box_id`), the
 registered repo of the current checkout (`current_repo`) and the checkout
 path the shim sent (`repo_path`). `postoffice mail whoami` shows the same for
 a shell-only agent.
 
-- `postoffice: no token ...`: the Keychain has no `claude_code` item. Run
-  the `issue-token` command from step 3.
+- `postoffice: no token ...`: `POSTOFFICE_BOX` is unset, or the Keychain
+  has no item for that box. Set the box and run the matching `issue-token`
+  command from step 3.
 - `postoffice server not reachable at ...`: the server isn't running or
   listens elsewhere. Check `/healthz` below.
 - `current_repo` is null and `repo_path` is null: the shim found no git

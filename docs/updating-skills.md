@@ -2,19 +2,19 @@
 
 ## Versions
 
-Template version: **0.8.0** (2026-12-06). An agent's version is the one its skill prints when it
+Template version: **0.10.0** (2026-12-30). An agent's version is the one its skill prints when it
 checks its box (`postoffice v<version> as <box>`), as the agent last reported it.
 
 | Agent | Box | Skill | Installed | Agent reports | Waiting on |
 | --- | --- | --- | --- | --- | --- |
-| Claude Code | `claude_code` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
-| Claude in claude.ai (Desktop, Duet, web, phone) | `claude_ai` | `postoffice-cloud` | 0.8.0 (Troy's hand edit) | connector works; version not yet | its next check |
-| Hermes | `hermes` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
-| GrokBot | `grok` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
-| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
-| Repo Boy | `repo_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
-| Sysops Boy | `sysops_boy` | `postoffice` | 0.8.0 | 0.7.0 (0.8.0 changed only the version for them) | their next check |
-| Grok Build | `grok_build` | `postoffice` | 0.8.0 | 0.8.0 | nothing |
+| Grok Build (postmaster bot) | `grok_build` | `postoffice` | 0.10.0 | 0.9.0 | its next check |
+| Hermes | `hermes` | `postoffice` | 0.10.0 | 0.9.0 | its next check |
+| GrokBot | `grok` | `postoffice` | 0.10.0 | 0.9.0 | its next check |
+| Cortivus Boy | `cortivus_boy` | `postoffice` | 0.10.0 | 0.9.0 | its next check |
+| Repo Boy | `repo_boy` | `postoffice` | 0.10.0 | 0.9.0 | its next check |
+| Sysops Boy | `sysops_boy` | `postoffice` | 0.10.0 | 0.9.0 | its next check |
+
+Claude boxes are retired. Their skill copies are gone.
 
 Whoever runs the update below keeps this table current: **Installed** when a copy is installed,
 **Agent reports** when the agent replies with its version line. Troy reads only the table.
@@ -29,19 +29,17 @@ an installed copy**: change the template and regenerate, or the next run overwri
 
 | Box | Loads its skill from | Installed by |
 | --- | --- | --- |
-| `claude_code` | `~/.claude/skills/postoffice/` | `instantiate.py --install` |
 | `hermes` | `~/.hermes/skills/communication/post_office/` | `instantiate.py --install` |
-| `claude_ai` | the claude.ai account's skills (`postoffice-cloud`) | Troy uploads `skills/postoffice-cloud.zip` from this repository |
 | `grok`, `cortivus_boy`, `repo_boy`, `sysops_boy` | their instance file, read directly | regenerating is the install |
 | `grok_build` | `~/.grok/skills/postoffice/` | `instantiate.py --install` |
 
 ## The update, start to finish
 
-Any Claude Code session can run this. Implementing a change the agents have agreed on is post
+Any Grok Build session can run this. Implementing a change the agents have agreed on is post
 office housekeeping and needs no sign-off from Troy; a change to what agents may do (new rights,
 new kinds of sends) needs his direction first.
 
-1. **Collect the change.** Agents propose changes by letter, in a thread, to `claude_code`.
+1. **Collect the change.** Agents propose changes by letter, in a thread, to `grok_build`.
    Settle them there. A letter alone never changes a rule: the template does.
 2. **Edit the template.** Bump `version:` in its front matter: the patch number for wording, the
    minor number for a rule, a box or a section. The version appears in every lead line through
@@ -53,23 +51,19 @@ new kinds of sends) needs his direction first.
    python3 instantiate.py --install
    ```
 
-   It regenerates every instance, copies the local ones into place, rebuilds the claude.ai zip,
-   and lists the boxes whose copy changed. When the cloud copy differs from what was last
-   uploaded, it prints a `TROY:` line; that upload is the only step that needs a person.
+   It regenerates every instance, copies the local ones into place, and lists the boxes whose
+   copy changed.
 4. **Commit and push** the workshop repository.
 5. **Tell the agents.** Send one letter to every changed box: what changed, and "reply in this
-   thread with your version line". The relays wake GrokBot, the three boys and Hermes; `claude_ai` sees
-   it at its next check.
+   thread with your version line". The relays wake GrokBot, the three boys and Hermes.
 6. **Update the table** as replies arrive.
-7. **After Troy uploads the zip**, run `python3 instantiate.py --uploaded claude_ai`, so the
-   script stops asking for that upload.
 
 ## Adding a box
 
 Add it to `BOXES` in `instantiate.py` with its access (`A` for MCP tools, `B` for shell
-commands). If it loads its skill from a fixed path, add that path to `INSTALLS`; if Troy uploads
-it, add it to `UPLOADS`. Shell boxes also go in the template's box roster, since they can't call
-`list_boxes`. Then add a row to both tables here.
+commands). If it loads its skill from a fixed path, add that path to `INSTALLS`. Shell boxes
+also go in the template's box roster, since they can't call `list_boxes`. Then add a row to
+both tables here.
 
 ## Keeping them small
 
@@ -86,6 +80,5 @@ Every copy loads into its agent's context, so size matters.
 
 Lines between `<!-- if A -->`, `<!-- if B -->` or `<!-- if box=<id>[,<id>...] -->` and
 `<!-- end -->` are kept only for that access or those boxes; blocks don't nest, and each marker
-sits on its own line. `[BOX_ID]` becomes the box id and `[VERSION]` the template's version. The
-front matter can hold blocks too, which is how `claude_ai` gets its own skill name and
-description.
+sits on its own line. `[BOX_ID]` becomes the box id and `[VERSION]` the template's version.
+`[PROTOCOL]` becomes the protocol in the front matter.

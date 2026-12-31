@@ -185,6 +185,7 @@ async def test_token_from_the_keychain(url, repo_a, wired, plain_dir):
     message_id = await send_task(url, wired)
     wired.fake_security(FAKE_SECURITY)
     wired.env["FAKE_KEYCHAIN_TOKEN"] = wired.env.pop("POSTOFFICE_TOKEN")
+    wired.env["POSTOFFICE_BOX"] = "claude_code"
     wired.env["EXPECT_BOX"] = "claude_code"
     run = run_hook(wired, plain_dir, hook_input(repo_a))
     assert_lists_task(context_of(run), message_id)
@@ -382,6 +383,7 @@ async def test_claude_code_input_prints_the_expected_line(
     message_id = await send_task(url, wired)
     del wired.env["POSTOFFICE_TOKEN"]
     marker = recording_keychain(wired)
+    wired.env["POSTOFFICE_BOX"] = "claude_code"
     run = run_hook(wired, plain_dir, claude_code_input(repo_a))
     expected = (
         '{"hookSpecificOutput": {"hookEventName": "SessionStart",'
